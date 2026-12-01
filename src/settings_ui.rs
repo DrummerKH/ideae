@@ -181,6 +181,15 @@ fn text_group(draft: &Draft, sizes: &Sizes, fonts: Vec<SharedString>, code_size:
         )
         .own(draft, key)
     };
+    let terminal_padding = {
+        let (read, write) = (draft.clone(), draft.clone());
+        SettingField::number_input(
+            NumberFieldOptions { min: f64::from(state::TERMINAL_PADDING.0), max: f64::from(state::TERMINAL_PADDING.1), step: 1. },
+            move |_| f64::from(read.borrow().terminal_padding),
+            move |value, _| write.borrow_mut().terminal_padding = value as u32,
+        )
+        .own(draft, "terminal_padding")
+    };
     SettingGroup::new()
         .title("Text")
         .item(SettingItem::new("Code font", font).description(
@@ -206,6 +215,7 @@ fn text_group(draft: &Draft, sizes: &Sizes, fonts: Vec<SharedString>, code_size:
             SettingItem::new("Line height in terminals", percent("terminal_line_height", |s| s.terminal_line_height, |s, v| s.terminal_line_height = v))
                 .description("The height of a terminal's cell, in percent of the font's."),
         )
+        .item(SettingItem::new("Padding in terminals", terminal_padding).description("Space between a terminal's text and its edges, in pixels."))
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -3410,7 +3410,7 @@ impl Workspace {
         if old.ligatures != new.ligatures {
             theme::set_ligatures(new.ligatures, cx);
         }
-        if (old.terminal_letter_spacing, old.terminal_line_height) != (new.terminal_letter_spacing, new.terminal_line_height) {
+        if theme::terminal_appearance(&old) != theme::terminal_appearance(&new) {
             let appearance = theme::terminal_appearance(&new);
             for view in self.views() {
                 view.update(cx, |t, cx| t.set_terminal_appearance(&appearance, cx));

@@ -156,6 +156,7 @@ pub fn terminal_appearance(settings: &crate::state::Settings) -> TerminalAppeara
     let (least, most) = crate::state::SPACING;
     let fraction = |percent: u32| percent.clamp(least, most) as f32 / 100. - 1.;
     TerminalAppearance::default()
+        .with_padding(px(settings.terminal_padding as f32))
         .with_cell_width_adjust(fraction(settings.terminal_letter_spacing))
         .with_cell_height_adjust(fraction(settings.terminal_line_height))
 }
@@ -410,5 +411,6 @@ mod tests {
         assert!((appearance.cell_height_adjust() - 0.03).abs() < 1e-6);
         let plain = terminal_appearance(&crate::state::Settings::default());
         assert_eq!((plain.cell_width_adjust(), plain.cell_height_adjust()), (0., 0.));
+        assert_eq!(plain.padding(), Some(gpui_kit::px(2.)), "as the theme had it");
     }
 }
