@@ -16,11 +16,15 @@ downloaded with a browser needs right click → Open the first time (or
 Ctrl.
 
 macOS gives permissions (Screen Recording, Accessibility, the microphone an
-agent's voice input uses) to a signature, and an ad-hoc one changes with
-every build, so they are asked for again after an update. The microphone is
-asked for only by an app whose `Info.plist` says what it is for: one
-installed before that was added gets it from `install.sh` run again, since an
-update from inside the app replaces the program, not the bundle around it.
+agent's voice input uses, Calendars, Reminders, Contacts, control of other
+apps by AppleScript) to a signature, and an ad-hoc one changes with every
+build, so they are asked for again after an update. A program in a terminal
+asks for them as ideae, and the microphone, Calendars, Reminders, Contacts
+and AppleScript are asked for only by an app whose `Info.plist` says what
+each is for; without that the program is refused and nothing is asked. One
+installed before these were added gets them from `install.sh` run again,
+since an update from inside the app replaces the program, not the bundle
+around it.
 
 Not there yet: clicks on notifications, the Kotlin language server install.
 

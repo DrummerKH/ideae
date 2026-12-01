@@ -51,6 +51,12 @@ cat > "$app/Contents/Info.plist" <<PLIST
     <key>CFBundleURLSchemes</key><array><string>$scheme</string></array>
   </dict></array>
   <key>NSMicrophoneUsageDescription</key><string>Programs in ideae's terminals, such as an agent's voice input, use the microphone.</string>
+  <key>NSCalendarsUsageDescription</key><string>Programs in ideae's terminals, such as an agent, read and change your calendars.</string>
+  <key>NSCalendarsFullAccessUsageDescription</key><string>Programs in ideae's terminals, such as an agent, read and change your calendars.</string>
+  <key>NSRemindersUsageDescription</key><string>Programs in ideae's terminals, such as an agent, read and change your reminders.</string>
+  <key>NSRemindersFullAccessUsageDescription</key><string>Programs in ideae's terminals, such as an agent, read and change your reminders.</string>
+  <key>NSContactsUsageDescription</key><string>Programs in ideae's terminals, such as an agent, read your contacts.</string>
+  <key>NSAppleEventsUsageDescription</key><string>Programs in ideae's terminals, such as an agent running AppleScript, control other apps.</string>
 </dict></plist>
 PLIST
 # A linked binary carries the linker's own ad-hoc signature, and a bundle
