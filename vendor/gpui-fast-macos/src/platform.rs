@@ -87,6 +87,13 @@ unsafe fn build_classes() {
                 sel!(applicationShouldHandleReopen:hasVisibleWindows:),
                 should_handle_reopen as extern "C-unwind" fn(_, Sel, *mut AnyObject, Bool) -> Bool,
             );
+            // ideae patch: no document to open untitled. Without this, a reopen with no
+            // window visible (a notification clicked while the window is minimized or on
+            // another Space) has AppKit show its Open panel.
+            decl.add_method(
+                sel!(applicationShouldOpenUntitledFile:),
+                should_open_untitled_file as extern "C-unwind" fn(_, Sel, *mut AnyObject) -> Bool,
+            );
             decl.add_method(
                 sel!(applicationWillTerminate:),
                 will_terminate as extern "C-unwind" fn(_, Sel, *mut AnyObject),
@@ -1388,6 +1395,10 @@ extern "C-unwind" fn should_handle_reopen(
         }
     }
     Bool::YES
+}
+
+extern "C-unwind" fn should_open_untitled_file(_: &AnyObject, _: Sel, _: *mut AnyObject) -> Bool {
+    Bool::NO
 }
 
 extern "C-unwind" fn will_terminate(this: &AnyObject, _: Sel, _: *mut AnyObject) {
