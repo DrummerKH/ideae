@@ -9,8 +9,8 @@ use std::sync::Arc;
 use gpui_kit::{
     App, ClipboardItem, Context, ElementId, EventEmitter, FocusHandle, Focusable, IntoElement,
     KeyDownEvent, KeyUpEvent, Keystroke, KeystrokeEvent, Modifiers, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, ScrollEvent, SharedString, Subscription,
-    Task, Window,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, ScrollDelta, ScrollEvent, SharedString,
+    Subscription, Task, TouchPhase, Window,
 };
 
 use crate::terminal::appearance::TerminalAppearance;
@@ -895,15 +895,40 @@ impl TerminalState {
             return;
         };
         let delta = event.delta.pixel_delta(geometry.cell.height).y / geometry.cell.height;
-        if self.reports_mouse(event.modifiers) {
+        if event.touch_phase == TouchPhase::Started {
             self.scroll.reset();
-            let action = if delta > 0.0 {
-                MouseAction::ScrollUp
-            } else {
-                MouseAction::ScrollDown
+        }
+        if self.reports_mouse(event.modifiers) {
+            // ideae patch: a trackpad's pixels make a report per whole line, as
+            // on the main screen: it sends many events of a pixel or two, and a
+            // report for each scrolled the program its own step every time. A
+            // wheel's notch is one report, as xterm and VTE send it, however
+            // many lines the platform counts in it (three on Linux).
+            let reports = match event.delta {
+                ScrollDelta::Pixels(_) => match self.scroll.push(delta) {
+                    Some(ScrollRequest::Lines(lines)) => lines,
+                    _ => 0,
+                },
+                ScrollDelta::Lines(_) => {
+                    self.scroll.reset();
+                    if delta > 0.0 {
+                        -1
+                    } else if delta < 0.0 {
+                        1
+                    } else {
+                        0
+                    }
+                }
             };
-            if delta != 0.0 {
-                self.report_mouse(action, None, event.modifiers, event.position, window, cx);
+            if reports != 0 {
+                let action = if reports < 0 {
+                    MouseAction::ScrollUp
+                } else {
+                    MouseAction::ScrollDown
+                };
+                for _ in 0..reports.unsigned_abs().min(64) {
+                    self.report_mouse(action, None, event.modifiers, event.position, window, cx);
+                }
             }
             return;
         }
