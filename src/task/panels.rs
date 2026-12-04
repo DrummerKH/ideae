@@ -160,6 +160,22 @@ impl TaskView {
                     )
                 } else if matches!(tab.kind, TabKind::Asleep) {
                     Tab::new().child(div().text_color(cx.theme().muted_foreground).child(label))
+                } else if let Some(icon) = self.tab_icon(tab, cx) {
+                    // A page's whole title under the pointer: its tab has room for its start only.
+                    let whole = match &tab.kind {
+                        TabKind::Browser(view) => Some(view.read(cx).whole_title()),
+                        _ => None,
+                    };
+                    Tab::new()
+                        .child(
+                            h_flex()
+                                .id(("tab-face", tab.id))
+                                .gap_1p5()
+                                .child(icon)
+                                .child(label)
+                                .when_some(whole, |face, whole| face.tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(whole.clone()).build(window, cx))),
+                        )
+                        .when(tab.preview, |tab| tab.italic())
                 } else {
                     Tab::new().label(label).when(tab.preview, |tab| tab.italic())
                 };
@@ -228,7 +244,8 @@ impl TaskView {
             label = format!("{glyph} {label}").into();
         }
         if matches!(tab.kind, TabKind::Browser(_)) && !tab.shown.is_empty() && tab.shown != "about:blank" {
-            label = short_title(&tab.shown).into();
+            // Its start: a page's title is no path, and its end is mostly the site's name.
+            label = truncate(tab.shown.trim(), 28).into();
         }
         if matches!(tab.kind, TabKind::File(_)) {
             if tab.dirty {
@@ -239,6 +256,24 @@ impl TaskView {
             label = format!("⚑ {label}").into();
         }
         label
+    }
+
+    /// The icon of a tab that is not a file's nor an agent's: a page's own, else what it is.
+    pub(super) fn tab_icon(&self, tab: &TabItem, cx: &App) -> Option<AnyElement> {
+        let drawn = |path: &'static str| svg().path(path).size(px(14.)).flex_none().text_color(cx.theme().muted_foreground).into_any_element();
+        if tab.agent.is_some() {
+            return None;
+        }
+        Some(match &tab.kind {
+            TabKind::Browser(view) => match view.read(cx).icon() {
+                Some(icon) => img(icon).size_4().flex_none().into_any_element(),
+                None => drawn("side-icons/globe.svg"),
+            },
+            TabKind::Changes => drawn("side-icons/diff.svg"),
+            TabKind::History => drawn("side-icons/history.svg"),
+            TabKind::Diff(_) => drawn("side-icons/git-compare.svg"),
+            _ => return None,
+        })
     }
 
     pub(super) fn render_structure(&self, cx: &mut Context<Self>) -> AnyElement {

@@ -32,6 +32,8 @@ pub struct ResizablePanelGroup {
     size: Option<Pixels>,
     children: Vec<ResizablePanel>,
     on_resize: Rc<dyn Fn(&Entity<ResizableState>, &mut Window, &mut App)>,
+    // ideae patch: told at every move of a drag, not only when it ends.
+    on_drag: Rc<dyn Fn(&Entity<ResizableState>, &mut Window, &mut App)>,
     handle_appearance: Option<ResizeHandleRenderer>,
 }
 
@@ -45,6 +47,7 @@ impl ResizablePanelGroup {
             state: None,
             size: None,
             on_resize: Rc::new(|_, _, _| {}),
+            on_drag: Rc::new(|_, _, _| {}),
             handle_appearance: None,
         }
     }
@@ -97,6 +100,16 @@ impl ResizablePanelGroup {
     /// - When the axis is vertical, the size is the width of the group.
     pub fn size(mut self, size: Pixels) -> Self {
         self.size = Some(size);
+        self
+    }
+
+    /// ideae patch: set the callback to be called at every move of a drag,
+    /// the sizes already changed (`on_resize` is called when the drag ends).
+    pub fn on_drag(
+        mut self,
+        on_drag: impl Fn(&Entity<ResizableState>, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_drag = Rc::new(on_drag);
         self
     }
 
@@ -205,6 +218,7 @@ impl RenderOnce for ResizablePanelGroup {
                 state: state.clone(),
                 axis: self.axis,
                 on_resize: self.on_resize.clone(),
+                on_drag: self.on_drag.clone(),
             })
     }
 }
@@ -416,6 +430,7 @@ impl RenderOnce for ResizablePanel {
 struct ResizePanelGroupElement {
     state: Entity<ResizableState>,
     on_resize: Rc<dyn Fn(&Entity<ResizableState>, &mut Window, &mut App)>,
+    on_drag: Rc<dyn Fn(&Entity<ResizableState>, &mut Window, &mut App)>,
     axis: Axis,
 }
 
@@ -474,6 +489,7 @@ impl Element for ResizePanelGroupElement {
         window.on_mouse_event({
             let state = self.state.clone();
             let axis = self.axis;
+            let on_drag = self.on_drag.clone();
             move |e: &MouseMoveEvent, phase, window, cx| {
                 if !phase.bubble() {
                     return;
@@ -500,7 +516,8 @@ impl Element for ResizePanelGroupElement {
                         ),
                     }
                     cx.notify();
-                })
+                });
+                on_drag(&state, window, cx);
             }
         });
 

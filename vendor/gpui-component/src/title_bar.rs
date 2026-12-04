@@ -13,7 +13,8 @@ use gpui::{
 use gpui_base::TestSupportExt as _;
 use smallvec::SmallVec;
 
-pub const TITLE_BAR_HEIGHT: Pixels = px(34.);
+// ideae patch: a third lower than 34px, the room of a row of text and its buttons.
+pub const TITLE_BAR_HEIGHT: Pixels = px(24.);
 #[cfg(target_os = "macos")]
 const TITLE_BAR_LEFT_PADDING: Pixels = px(80.);
 #[cfg(not(target_os = "macos"))]
@@ -61,7 +62,8 @@ impl TitleBar {
         TitlebarOptions {
             title: None,
             appears_transparent: true,
-            traffic_light_position: Some(gpui::point(px(9.0), px(9.0))),
+            // ideae patch: centered in the lower bar.
+            traffic_light_position: Some(gpui::point(px(9.0), px(5.0))),
         }
     }
 
@@ -210,7 +212,8 @@ impl RenderOnce for ControlIcon {
             .id(self.id())
             .test_support()
             .flex()
-            .w(TITLE_BAR_HEIGHT)
+            // ideae patch: as wide as before the bar was made lower, not narrower with it.
+            .w(px(34.))
             .h_full()
             .flex_shrink_0()
             .justify_center()

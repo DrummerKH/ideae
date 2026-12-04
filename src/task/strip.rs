@@ -49,7 +49,7 @@ impl AssetSource for Assets {
             "lock-open", "variable", "arrow-down-a-z", "house", "square-plus", "archive-restore", "archive",
             "git-branch-minus", "settings", "message-circle-question-mark", "copy", "folder-open", "square-terminal",
             "pencil", "trash", "file-plus", "pin", "pin-off", "columns-2", "rows-2", "pause", "star", "star-off",
-            "external-link", "rotate-ccw", "git-compare", "eye", "clock", "bot", "git-fork", "minus", "scissors", "clipboard-paste", "lightbulb", "send", "bookmark", "wand-sparkles", "database", "table", "layers",
+            "external-link", "rotate-ccw", "git-compare", "eye", "clock", "bot", "git-fork", "minus", "scissors", "clipboard-paste", "lightbulb", "send", "bookmark", "wand-sparkles", "database", "table", "layers", "ellipsis", "search",
         );
         Ok(Some(ours.into()))
     }
@@ -474,8 +474,7 @@ impl TaskView {
         cx.notify();
     }
 
-    /// One panel: its name, what acts on it, the way to put it away, and
-    /// what it shows.
+    /// One panel: its name, what acts on it, and what it shows.
     fn render_panel(&self, pane: RightPane, cx: &mut Context<Self>) -> AnyElement {
         let name = match pane {
             RightPane::Changes if !self.files.is_empty() => {
@@ -497,15 +496,8 @@ impl TaskView {
             .text_xs()
             .text_color(cx.theme().muted_foreground)
             .child(div().flex_1().min_w_0().truncate().child(name))
-            .children(self.panel_tools(pane, cx))
-            .child(Button::new(("side-hide", pane as usize)).xsmall().ghost().label("×").tooltip("Hide the panel").on_click(cx.listener(move |this, _, _, cx| {
-                if this.side_peek == Some(pane) {
-                    this.side_peek = None;
-                    cx.notify();
-                } else {
-                    this.close_panel(pane, cx);
-                }
-            })));
+            // No × of its own: its mark in the strip hides it, and one over the task goes as the pointer leaves.
+            .children(self.panel_tools(pane, cx));
         let panel = v_flex()
             .size_full()
             .min_h_0()
@@ -519,10 +511,10 @@ impl TaskView {
             }))
             .child(title);
         match pane {
-            RightPane::Run => panel.child(self.render_run_panel(cx)),
+            RightPane::Run => panel.child(with_scrollbar(self.render_run_panel(cx), &self.run_scroll)),
             RightPane::Database => panel.child(self.render_db_panel(cx)),
-            RightPane::Http => panel.child(self.render_http_panel(cx)),
-            RightPane::Tabs => panel.child(self.render_tab_list(cx)),
+            RightPane::Http => panel.child(with_scrollbar(self.render_http_panel(cx), &self.http_scroll)),
+            RightPane::Tabs => panel.child(with_scrollbar(self.render_tab_list(cx), &self.tabs_scroll)),
             RightPane::Files => panel.child(self.render_tree(cx)),
             RightPane::Structure => panel.child(self.render_structure(cx)),
             RightPane::Changes => panel.child(self.render_change_lists(cx)).child(self.render_commit_box(cx)),
@@ -622,4 +614,9 @@ mod shortcut_tests {
             assert!(shortcut.action().partial_eq(&ShowSidePanel(ix)), "{} for {}", shortcut.id, pane.name());
         }
     }
+}
+
+/// What scrolls, with its bar over its right edge, as the other panels have it.
+fn with_scrollbar(content: AnyElement, scroll: &ScrollHandle) -> AnyElement {
+    div().relative().flex_1().min_h_0().child(content).child(gpui_kit::component::scroll::Scrollbar::vertical(scroll)).into_any_element()
 }

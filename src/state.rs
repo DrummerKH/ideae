@@ -12,6 +12,8 @@ pub struct State {
     pub sidebar_width: Option<f32>,
     /// The sidebar is a narrow rail that opens under the pointer.
     pub sidebar_rail: bool,
+    /// The rail's width, as it was dragged.
+    pub rail_width: Option<f32>,
     pub side_panel_width: Option<f32>,
     /// The side panels of the lower half (a bit each; not set, Structure
     /// and Run), and how high it is.
@@ -263,6 +265,9 @@ pub struct Settings {
     /// The worktrees agents make for themselves are listed, folded under
     /// the task they came from.
     pub show_side_worktrees: bool,
+    /// How much room a row of the sidebar takes: "compact" (one line a
+    /// task), "default", "comfortable" (a title on two lines).
+    pub sidebar_density: String,
     /// What the agent said shows under its task in Needs you, in the row's
     /// tooltip and in the notification.
     pub show_said: bool,
@@ -399,6 +404,7 @@ impl Default for Settings {
             fetch_minutes: 5,
             preview_tabs: true,
             show_side_worktrees: true,
+            sidebar_density: "default".into(),
             show_said: true,
             tab_limit: 12,
             tabs_in_side: false,

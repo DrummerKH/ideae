@@ -609,8 +609,7 @@ impl TaskView {
                     .on_click(cx.listener(|this, _, window, cx| this.create_services_file(window, cx))),
             ),
         );
-        // With the bar the other panels show while they are scrolled.
-        div().relative().flex_1().min_h_0().child(panel).child(gpui_kit::component::scroll::Scrollbar::vertical(&self.run_scroll)).into_any_element()
+        panel.into_any_element()
     }
 }
 

@@ -60,6 +60,7 @@ impl TaskView {
                 (icon, marked_label(label, mark, false, cx))
             }
             TabKind::Binary(_) => (crate::file_icons::icon(crate::file_icons::file_kept(&tab.title), cx).into_any_element(), StyledText::new(label)),
+            _ if let Some(icon) = self.tab_icon(tab, cx) => (icon, StyledText::new(label)),
             _ => {
                 let path = match (&tab.kind, tab.agent) {
                     (_, Some(Who::Question(_))) => "side-icons/message-circle-question-mark.svg",
@@ -88,7 +89,7 @@ impl TaskView {
     pub(super) fn render_tab_list(&self, cx: &mut Context<Self>) -> AnyElement {
         let split = self.tabs.iter().any(|t| t.pane != Pane::MAIN);
         let keyboard = self.side_has_focus.get() && self.keyed == RightPane::Tabs;
-        let mut list = v_flex().id("tab-list").test_support().flex_1().min_h_0().overflow_y_scroll().py_1().gap_px();
+        let mut list = v_flex().id("tab-list").test_support().size_full().overflow_y_scroll().track_scroll(&self.tabs_scroll).py_1().gap_px();
         let mut last = None;
         for (n, (ix, pane)) in self.listed_tabs().into_iter().enumerate() {
             if split && last != Some(pane) {

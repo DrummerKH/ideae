@@ -120,6 +120,7 @@ src/browser.rs     Web tabs: a headless Chrome per task (its profile kept, IDEAE
                    the user's own Chrome (`Owner::User`, one per space, `user_mark` of a project) with no port at all, its tabs in tasks
   pipe.rs          that Chrome over --remote-debugging-pipe: one connection, replies by id, events by session, the browser's to every channel
   seed.rs          a new task's Chrome signed in to the project's stands only: hosts served from this machine (noted by tabs), resolving here, named; cookies (SQLite) and local storage (LevelDB) filtered
+  favicon.rs       a page's icon for its tab: loaded by its Chrome (Network.loadNetworkResource), made small, kept in memory and in favicons/ beside the state
 src/procs.rs       starting helper programs (no console on Windows), ending child sessions on quit
 src/daemon/        the window's side of daemons (`ideae --daemon`, unix): this machine's (client.rs) and other machines' over ssh (remote.rs: link, pings,
                    dialled again; install.rs: ideae-server put there, its hooks' files); Exit/Ctrl+Q ends them, the window's × leaves them

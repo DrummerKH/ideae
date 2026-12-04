@@ -328,7 +328,8 @@ impl TaskView {
         let asked = self.question_touched.clone();
         let editing = self.agent_editing.clone();
         let (menu_view, menu_root) = (view.clone(), root.clone());
-        div().flex_1().min_h_0().child(
+        let top_view = view.clone();
+        div().id("files-tree").flex_1().min_h_0().child(
             tree(&self.tree, move |ix, entry, selected, _, cx| {
                 let item = entry.item();
                 let row = ListItem::new(ix).w_full().py_0p5().px_2().pl(px(16.) * entry.depth() + px(4.)).selected(selected);
@@ -399,6 +400,19 @@ impl TaskView {
                 this.rename_selected(window, cx);
             }
         }))
+        // Below the rows, which take a right click as their own: what is made there is at the top.
+        .context_menu(move |menu, _, _| {
+            use gpui_kit::component::menu::PopupMenuItem;
+            let icon = crate::sidebar::menu_icon;
+            let new = |dir: bool| {
+                let view = top_view.clone();
+                move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                    let _ = view.update(cx, |task, cx| task.new_entry_dialog(String::new(), dir, window, cx));
+                }
+            };
+            menu.item(PopupMenuItem::new("New file…").icon(icon("file-plus")).on_click(new(false)))
+                .item(PopupMenuItem::new("New folder…").icon(icon("folder-plus")).on_click(new(true)))
+        })
     }
 }
 

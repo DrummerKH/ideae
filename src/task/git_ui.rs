@@ -138,23 +138,33 @@ impl TaskView {
                 h_flex()
                     .gap_1()
                     .items_start()
-                    .child(div().flex_1().min_w_0().child(gpui_kit::component::input::Textarea::new(&self.commit_input).small()))
-                    // Under Write, where the buttons below have no room for it.
-                    .child(v_flex().flex_none().items_start().gap_1().child(
-                        Button::new("suggest-message")
-                            .small()
-                            .ghost()
-                            .label("✦ Write")
-                            .disabled(!self.git_can(GitCommand::WriteMessage))
-                            .tooltip(if staged > 0 {
-                                "Have the agent for quick questions write the commit message for the staged changes, into the box"
-                            } else {
-                                "Have the agent for quick questions write the commit message for all the changes, into the box"
-                            })
-                            .on_click(cx.listener(|this, _, window, cx| this.suggest_message(window, cx))),
-                    ).when(self.can_amend(), |column| {
+                    // Write is over the box's corner while the pointer is on the box: one thing less beside it.
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .relative()
+                            .group("commit-box")
+                            .child(gpui_kit::component::input::Textarea::new(&self.commit_input).small())
+                            .child(
+                                div().absolute().top_0p5().right_0p5().invisible().group_hover("commit-box", |d| d.visible()).child(
+                                    Button::new("suggest-message")
+                                        .xsmall()
+                                        .ghost()
+                                        .child(svg().path("side-icons/wand-sparkles.svg").size(px(14.)).text_color(cx.theme().muted_foreground))
+                                        .disabled(!self.git_can(GitCommand::WriteMessage))
+                                        .tooltip(if staged > 0 {
+                                            "Write: the agent for quick questions writes the commit message for the staged changes, into the box"
+                                        } else {
+                                            "Write: the agent for quick questions writes the commit message for all the changes, into the box"
+                                        })
+                                        .on_click(cx.listener(|this, _, window, cx| this.suggest_message(window, cx))),
+                                ),
+                            ),
+                    )
+                    .when(self.can_amend(), |row| {
                         let view = cx.weak_entity();
-                        column.child(
+                        row.child(
                             gpui_kit::component::checkbox::Checkbox::new("amend")
                                 .small()
                                 .label("Amend")
@@ -165,7 +175,7 @@ impl TaskView {
                                     let _ = view.update(cx, |this, cx| this.toggle_amend(window, cx));
                                 }),
                         )
-                    })),
+                    }),
             )
             .child(
                 h_flex()
@@ -1363,7 +1373,7 @@ pub(super) fn short_title(title: &str) -> String {
     truncate(tail, 24)
 }
 
-fn truncate(s: &str, max: usize) -> String {
+pub(super) fn truncate(s: &str, max: usize) -> String {
     if s.chars().count() <= max {
         s.to_string()
     } else {

@@ -11,6 +11,7 @@
 //! The user's own browser (`Owner::User`), one per space, is spoken to over
 //! a pipe instead (`pipe.rs`): it has no port, nothing an agent could call.
 
+pub mod favicon;
 mod pipe;
 mod seed;
 
@@ -511,7 +512,9 @@ fn chrome(owner: &Owner) -> Result<Arc<Chrome>> {
     SYSTEM_CALM.store(system_asks_less_motion(), Ordering::Relaxed);
     let mut command = crate::procs::command(program);
     command
-        .args(["--headless=new", "--no-first-run", "--no-default-browser-check", "--hide-scrollbars"])
+        .args(["--headless=new", "--no-first-run", "--no-default-browser-check"])
+        // A tab's page has its scrollbars, as Chrome draws them on the desktop: where it scrolls, how far, dragged. A picture has none.
+        .args(matches!(owner, Owner::Pictures).then_some("--hide-scrollbars"))
         .args(if calm() { &["--force-prefers-reduced-motion", "--disable-smooth-scrolling"][..] } else { &[] })
         .args(cookie_key(owner))
         .args(as_ordinary(program))
@@ -1190,6 +1193,8 @@ enum In {
     },
     Url(String),
     Title(String),
+    /// The address of the page's icon, empty when it has none.
+    Icon(String),
     Loading(bool),
     Dialog(Dialog),
     DialogClosed,
@@ -1440,8 +1445,18 @@ const PAGE_SCRIPT: &str = r##"(() => {
     return "default";
   };
   if (window === window.top) {
-    let title = null;
-    const tell = () => { if (document.title !== title) { title = document.title; send({ title }); } };
+    let title = null, icon = null;
+    // Its icon: the first the page names, else where a site keeps one.
+    const iconOf = () => {
+      const link = document.querySelector('link[rel~="icon" i][href]');
+      if (link) return link.href;
+      return /^https?:$/.test(location.protocol) ? location.origin + "/favicon.ico" : "";
+    };
+    const tell = () => {
+      if (document.title !== title) { title = document.title; send({ title }); }
+      const now = iconOf();
+      if (now !== icon) { icon = now; send({ icon }); }
+    };
     const watch = () => {
       tell();
       if (document.head) new MutationObserver(tell).observe(document.head, { subtree: true, childList: true, characterData: true });
@@ -1834,6 +1849,8 @@ fn read_message(mut msg: Value, target: &str, main_frame: &mut String, in_tx: &a
             };
             if let Some(title) = payload["title"].as_str() {
                 In::Title(title.to_string())
+            } else if let Some(icon) = payload["icon"].as_str() {
+                In::Icon(icon.to_string())
             } else if payload["passkey"] == true {
                 In::Passkey
             } else if payload["caret"].is_object() {
@@ -2146,6 +2163,42 @@ fn call(out: &mpsc::Sender<Out>, method: &'static str, params: Value) -> Option<
     let (tx, rx) = mpsc::channel();
     out.send(Out::Call(method, params, tx)).ok()?;
     rx.recv_timeout(Duration::from_secs(5)).ok()
+}
+
+/// What is at `href`, loaded by the page's Chrome as the page would load
+/// it: from its cache when it has it, with the page's cookies, no CORS.
+fn icon_from_chrome(out: &mpsc::Sender<Out>, href: &str) -> Option<Vec<u8>> {
+    let tree = call(out, "Page.getFrameTree", json!({}))?;
+    let frame = tree["frameTree"]["frame"]["id"].as_str()?.to_string();
+    let options = json!({ "disableCache": false, "includeCredentials": true });
+    let loaded = call(out, "Network.loadNetworkResource", json!({ "frameId": frame, "url": href, "options": options }))?;
+    let resource = &loaded["resource"];
+    let stream = resource["stream"].as_str().map(String::from);
+    let ok = resource["success"] == true && resource["httpStatusCode"].as_f64().is_none_or(|s| (200. ..300.).contains(&s));
+    let mut body = Vec::new();
+    if let (true, Some(stream)) = (ok, &stream) {
+        loop {
+            let Some(chunk) = call(out, "IO.read", json!({ "handle": stream, "size": 65536 })) else { break };
+            let data = chunk["data"].as_str().unwrap_or_default();
+            if chunk["base64Encoded"] == true {
+                // A chunk not read: no icon, but the stream is closed all the same.
+                let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(data) else {
+                    body.clear();
+                    break;
+                };
+                body.extend(bytes);
+            } else {
+                body.extend_from_slice(data.as_bytes());
+            }
+            if chunk["eof"] != false || body.len() > favicon::MOST {
+                break;
+            }
+        }
+    }
+    if let Some(stream) = stream {
+        let _ = out.send(Out::Command("IO.close", json!({ "handle": stream })));
+    }
+    (ok && !body.is_empty() && body.len() <= favicon::MOST).then_some(body)
 }
 
 fn element_at(out: &mpsc::Sender<Out>, x: f32, y: f32, full: bool) -> Option<Value> {
@@ -2589,6 +2642,10 @@ pub struct BrowserView {
     _offer: Task<()>,
     url: SharedString,
     page_title: SharedString,
+    /// The page's icon for its tab, and where it is from.
+    icon: Option<Arc<Image>>,
+    icon_href: String,
+    _icon: Task<()>,
     loading: bool,
     port: Option<u16>,
     frame: Option<Arc<RenderImage>>,
@@ -2923,6 +2980,9 @@ impl BrowserView {
             _offer: Task::ready(()),
             url: url.into(),
             page_title: SharedString::default(),
+            icon: None,
+            icon_href: String::new(),
+            _icon: Task::ready(()),
             loading,
             port: None,
             frame: None,
@@ -3055,6 +3115,7 @@ impl BrowserView {
                 self.page_title = title.into();
                 cx.emit(BrowserEvent::Navigated);
             }
+            In::Icon(href) => self.set_icon(href, cx),
             In::Loading(loading) => {
                 // Told at the load event and at the main frame's stop: probed once.
                 let was = std::mem::replace(&mut self.loading, loading);
@@ -3125,6 +3186,39 @@ impl BrowserView {
             self.url_input.update(cx, |input, cx| input.set_value(url, window, cx));
         }
         cx.emit(BrowserEvent::Navigated);
+    }
+
+    /// The page's icon, once it was fetched: none while it is, or when the page has none.
+    pub fn icon(&self) -> Option<Arc<Image>> {
+        self.icon.clone()
+    }
+
+    fn set_icon(&mut self, href: String, cx: &mut Context<Self>) {
+        if href == self.icon_href {
+            return;
+        }
+        self.icon_href = href.clone();
+        if let Some(icon) = favicon::kept(&href) {
+            self.icon = icon;
+            self._icon = Task::ready(());
+            cx.emit(BrowserEvent::Navigated);
+            return;
+        }
+        // The one before stays until this one is had: a page of the same site is not left without one meanwhile.
+        let out = self.out.clone();
+        self._icon = cx.spawn(async move |this, cx| {
+            let icon = cx.background_spawn(async move { favicon::load(&href, |href| icon_from_chrome(&out, href)) }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.icon = icon;
+                cx.emit(BrowserEvent::Navigated);
+            });
+        });
+    }
+
+    /// The page's title and its address, for a tooltip.
+    pub fn whole_title(&self) -> SharedString {
+        let title = self.title();
+        if self.page_title.trim().is_empty() || title.as_ref() == self.url.as_ref() { title } else { format!("{title}\n{}", self.url).into() }
     }
 
     /// The page's title, else its address without the scheme.

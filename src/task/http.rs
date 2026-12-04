@@ -947,7 +947,7 @@ impl TaskView {
     pub(super) fn render_http_panel(&self, cx: &mut Context<Self>) -> AnyElement {
         let muted = cx.theme().muted_foreground;
         let (files, sent) = (self.http_files.clone(), self.http_sent.clone());
-        let mut panel = v_flex().id("http-panel").size_full().overflow_y_scroll().py_1().text_sm();
+        let mut panel = v_flex().id("http-panel").size_full().overflow_y_scroll().track_scroll(&self.http_scroll).py_1().text_sm();
         if files.is_empty() && sent.is_empty() {
             return panel
                 .child(

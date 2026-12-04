@@ -1091,9 +1091,11 @@ mod tests {
             assert!(window.try_find(SharedString::from(format!("folded-question-{}-1", repo.display()))).is_some(), "under the folded project");
         })
         .unwrap();
-        // The sidebar narrowed to its rail lists them too.
+        // The sidebar narrowed to its rail lists them too: in its Needs you, and under the project once
+        // unfolded (folded, the rail has the project's name alone, as the list has).
         step(cx, &mut |w, _, cx| {
             w.sidebar_rail = true;
+            w.projects[0].collapsed = false;
             cx.notify();
         });
         cx.update_window(handle.into(), |_, window, cx| {

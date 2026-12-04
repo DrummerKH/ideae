@@ -732,7 +732,11 @@ whose it is.
   larger, and hides what git ignores (keys, local settings) until asked for.
 - Focus mode (Shift+Esc) puts one pane over the whole window.
 - Dragged narrow, the sidebar becomes a rail that still says what each task
-  is doing and what it holds, and opens whole when the pointer rests on it.
+  is doing and what it holds; the row under the pointer grows to the whole of
+  it, as a dock's icon does. The rail is dragged wider for longer names, and
+  past its widest it is the sidebar again, while the pointer still drags. Its
+  rows scroll under its buttons and follow Rows (compact, default,
+  comfortable) as the sidebar's do.
 - Power save mode stops the language servers, the background fetch and the
   load readout; on a battery running low the app suggests it once.
 - While an agent works, or a setup or a check runs, the system does not go to

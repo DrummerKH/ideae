@@ -30,6 +30,9 @@ pub struct Entry {
     archived: bool,
     /// The list has a column for `mark`.
     marked: bool,
+    /// What of the detail a query finds it by, when not all of it: a task's
+    /// project, not the words of its state ("paused", "archived").
+    found_by: Option<SharedString>,
 }
 
 impl Entry {
@@ -43,6 +46,7 @@ impl Entry {
             dim: false,
             archived: false,
             marked: false,
+            found_by: None,
         }
     }
 
@@ -100,7 +104,7 @@ impl Palette {
                 .enumerate()
                 .filter_map(|(ix, e)| {
                     let by_label = crate::finder::score(&e.label, &query);
-                    let by_detail = crate::finder::score(&format!("{} {}", e.label, e.detail), &query).map(|s| s - 1000);
+                    let by_detail = crate::finder::score(&format!("{} {}", e.label, e.found_by.as_ref().unwrap_or(&e.detail)), &query).map(|s| s - 1000);
                     by_label.max(by_detail).map(|s| (s, ix))
                 })
                 .collect();
@@ -430,6 +434,7 @@ impl Workspace {
             path: PathBuf,
             title: String,
             detail: String,
+            project: String,
             mark: Option<(&'static str, Hsla)>,
             paused: bool,
             /// A question asked aside in the task, and whether it was closed.
@@ -457,7 +462,7 @@ impl Workspace {
                         (None, true)
                     }
                 };
-                tasks.push(Row { when: t.last_active, path: t.path.clone(), title: self.task_title(pi, ti, cx), detail: detail.join(" · "), mark, paused, question: None });
+                tasks.push(Row { when: t.last_active, path: t.path.clone(), title: self.task_title(pi, ti, cx), detail: detail.join(" · "), project: p.name.clone(), mark, paused, question: None });
             }
             // Its questions, open ones with the tasks, closed ones found as archived tasks are.
             for (ti, t) in p.tasks.iter().enumerate() {
@@ -476,7 +481,8 @@ impl Workspace {
                     }
                     detail.push_str(&if closed { format!(" · closed {}", crate::sidebar::ago(q.closed)) } else { format!(" · {}", crate::sidebar::ago(when)) });
                     let mark = status.or(Some(("?", hsla(0., 0., 0.55, 1.))));
-                    tasks.push(Row { when, path: t.path.clone(), title: format!("? {}", q.title), detail, mark, paused: closed, question: Some((q.id, closed)) });
+                    let project = if t.main { p.name.clone() } else { format!("{} {}", p.name, self.task_title(pi, ti, cx)) };
+                    tasks.push(Row { when, path: t.path.clone(), title: format!("? {}", q.title), detail, project, mark, paused: closed, question: Some((q.id, closed)) });
                 }
             }
         }
@@ -502,6 +508,7 @@ impl Workspace {
                 })
                 .detail(row.detail);
                 entry.mark = row.mark;
+                entry.found_by = Some(row.project.into());
                 entry.dim = row.paused;
                 // Closed, it comes when looked for, after the rest.
                 entry.archived = matches!(question, Some((_, true)));
@@ -541,12 +548,14 @@ impl Workspace {
                         None => format!("{project} · archived {}", crate::sidebar::ago(item.meta.archived)),
                     };
                     let mark = if item.deferred.is_some() { "◷" } else { "↺" };
+                    let found_by = SharedString::from(project.clone());
                     let mut entry = Entry::new(title, move |window, cx| {
                         let item = item.clone();
                         let _ = this.update(cx, |w, cx| w.restore_dialog(item, window, cx));
                     })
                     .detail(detail);
                     entry.mark = Some((mark, hsla(0., 0., 0.55, 1.)));
+                    entry.found_by = Some(found_by);
                     entry.dim = true;
                     entry.archived = true;
                     entry.marked = true;

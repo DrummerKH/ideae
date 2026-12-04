@@ -318,6 +318,17 @@ fn pages(
         })
         .own(draft, "present_zoom")
     };
+    let density = {
+        let (read, write) = (draft.clone(), draft.clone());
+        let options = [("compact", "Compact: one line a task"), ("default", "Default"), ("comfortable", "Comfortable: a title on two lines")]
+            .into_iter()
+            .map(|(v, label)| (SharedString::from(v), SharedString::from(label)))
+            .collect();
+        SettingField::dropdown(options, move |_| read.borrow().sidebar_density.clone().into(), move |value, _| {
+            write.borrow_mut().sidebar_density = value.to_string()
+        })
+        .own(draft, "sidebar_density")
+    };
     let rail_open = {
         let (read, write) = (draft.clone(), draft.clone());
         let options = [(250, "A quarter of a second"), (500, "Half a second"), (750, "750 ms"), (1000, "A second"), (1500, "A second and a half"), (0, "Never")]
@@ -422,6 +433,7 @@ fn pages(
                 )),
         ).group(
             SettingGroup::new().title("Sidebar")
+                .item(SettingItem::new("Density", density).description("How much room each task takes in the sidebar; its ⋯ menu has it too."))
                 .item(switch(
                     draft,
                     "show_side_worktrees",
@@ -431,8 +443,8 @@ fn pages(
                     |s, v| s.show_side_worktrees = v,
                 ))
                 .item(
-                    SettingItem::new("The narrow sidebar opens after", rail_open)
-                        .description("Dragged to its narrowest, the sidebar becomes a rail of tasks. Rest the pointer on the rail this long and the full sidebar opens over the task."),
+                    SettingItem::new("A side panel opens after", rail_open)
+                        .description("Rest the pointer on a panel's mark in the strip at the window's right edge this long and the panel comes over the task."),
                 ),
         ).group(
             SettingGroup::new().title("Title bar")

@@ -114,6 +114,71 @@ pub(crate) fn dial(id: &'static str, fill: f32, color: Hsla, ink: Hsla, size: im
 /// The width of the sidebar as a rail, and how narrow the whole one is
 /// dragged to become it.
 pub const RAIL: Pixels = px(96.);
+/// Where the shown row of the rail and its whole are, as last drawn.
+#[derive(Default)]
+pub(crate) struct RailGeom {
+    row: std::cell::Cell<Option<Bounds<Pixels>>>,
+    whole: std::cell::Cell<Option<Bounds<Pixels>>>,
+    inside: std::cell::Cell<bool>,
+}
+
+impl RailGeom {
+    fn row_setter(self: &std::rc::Rc<Self>) -> impl FnOnce(Bounds<Pixels>, &mut Window, &mut App) + 'static {
+        let geom = self.clone();
+        move |bounds, _, _| geom.row.set(Some(bounds))
+    }
+}
+
+/// Tells where its parent was laid out, as the frame is drawn.
+fn drawn_at(f: impl FnOnce(Bounds<Pixels>, &mut Window, &mut App) + 'static) -> impl IntoElement {
+    canvas(move |bounds, window, cx| f(bounds, window, cx), |_, _, _, _| {}).absolute().top_0().left_0().size_full()
+}
+
+/// How narrow and how wide a rail is dragged: past the widest it is the
+/// sidebar; at the narrowest its top's four buttons still fit.
+pub const RAIL_MIN: Pixels = px(96.);
+pub const RAIL_MAX: Pixels = px(220.);
+
+/// A row of the rail: a task in one of its parts, or a project's name.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RailKey {
+    Task(usize, usize, &'static str),
+    Project(usize),
+}
+
+/// How much room a row takes, as Settings and the sidebar's ⋯ menu have it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Density {
+    Compact,
+    Default,
+    Comfortable,
+}
+
+pub(crate) fn density() -> Density {
+    crate::state::with_settings(|s| match s.sidebar_density.as_str() {
+        "compact" => Density::Compact,
+        "comfortable" => Density::Comfortable,
+        _ => Density::Default,
+    })
+}
+
+/// How the ⋯ menu sorts the projects, once.
+#[derive(Clone, Copy)]
+pub(crate) enum SortBy {
+    Name,
+    Path,
+    /// The latest you were in one of its tasks.
+    Used,
+    /// Commits on any branch in the last 30 days.
+    Active,
+}
+
+fn set_density(to: &'static str, cx: &mut App) {
+    let mut settings = crate::state::settings();
+    settings.sidebar_density = to.into();
+    crate::state::set_settings(settings);
+    cx.refresh_windows();
+}
 pub const RAIL_BELOW: Pixels = px(120.);
 
 /// "now", "5m", "3h", "2d", "2w", "4mo".
@@ -444,6 +509,7 @@ impl Workspace {
                                 .on_click(cx.listener(|this, _, _, cx| this.fold_idle_projects(cx))),
                         ),
                     )
+                    .child(div().invisible().group_hover("sidebar-top", |s| s.visible()).child(self.view_button("sidebar-view", cx)))
                     // Not while presenting: the window shows what was chosen, and nothing is added to it by a stray click.
                     .when(!self.is_presenting(), |row| {
                         row.child(
@@ -468,7 +534,14 @@ impl Workspace {
                         )
                     }),
             )
-            .child(div().id("sidebar-list").flex_1().min_h_0().overflow_y_scroll().child(list));
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(div().id("sidebar-list").size_full().overflow_y_scroll().track_scroll(&self.sidebar_scroll).child(list))
+                    .child(gpui_kit::component::scroll::Scrollbar::vertical(&self.sidebar_scroll)),
+            );
         crate::zoom::rem_scaled(factor, sidebar)
     }
 
@@ -486,15 +559,120 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Whether something in a project is at work: an agent working or asking,
-    /// a task being made or ended, or the task in view. An agent done with its
-    /// turn, a tab left open, is not.
+    /// Whether something in a project is at work: an agent running, done
+    /// with its turn too (not paused), a
+    /// task being made or ended, or the task in view. Paused ones are not.
     fn at_work(&self, pi: usize, cx: &App) -> bool {
         self.projects[pi].tasks.iter().any(|t| {
-            t.busy.is_some()
-                || self.active.as_deref() == Some(t.path.as_path())
-                || t.view.as_ref().is_some_and(|v| matches!(v.read(cx).agent.status, AgentStatus::Working | AgentStatus::NeedsInput(_)))
+            t.busy.is_some() || self.active.as_deref() == Some(t.path.as_path()) || t.view.as_ref().is_some_and(|v| v.read(cx).agent_is_up())
         })
+    }
+
+    /// The ⋯ of the sidebar's top: how the projects are sorted, how much
+    /// room a task takes, and whether agents' own worktrees are listed.
+    fn view_button(&self, id: &'static str, cx: &mut Context<Self>) -> impl IntoElement {
+        let this = cx.weak_entity();
+        Button::new(id)
+            .xsmall()
+            .ghost()
+            .child(svg().path("side-icons/ellipsis.svg").size(spx(15.)).text_color(cx.theme().muted_foreground))
+            .tooltip("Sort the projects, how much room a task takes")
+            .dropdown_menu(move |menu, window, cx| {
+                let now = density();
+                let sides = crate::state::with_settings(|s| s.show_side_worktrees);
+                let this = this.clone();
+                menu.submenu("Sort projects", window, cx, move |menu, _, _| {
+                    let sort = |by: SortBy| {
+                        let this = this.clone();
+                        move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                            let _ = this.update(cx, |w, cx| w.sort_projects(by, cx));
+                        }
+                    };
+                    menu.item(PopupMenuItem::new("Recently used").on_click(sort(SortBy::Used)))
+                        .item(PopupMenuItem::new("Most active: commits in 30 days").on_click(sort(SortBy::Active)))
+                        .separator()
+                        .item(PopupMenuItem::new("By name").on_click(sort(SortBy::Name)))
+                        .item(PopupMenuItem::new("By path").on_click(sort(SortBy::Path)))
+                })
+                .submenu("Rows", window, cx, move |menu, _, _| {
+                    let dense = |to: &'static str| move |_: &ClickEvent, _: &mut Window, cx: &mut App| set_density(to, cx);
+                    menu.item(PopupMenuItem::new("Compact").checked(now == Density::Compact).on_click(dense("compact")))
+                        .item(PopupMenuItem::new("Default").checked(now == Density::Default).on_click(dense("default")))
+                        .item(PopupMenuItem::new("Comfortable").checked(now == Density::Comfortable).on_click(dense("comfortable")))
+                })
+                .separator()
+                .item(PopupMenuItem::new("Worktrees made by agents").checked(sides).on_click(move |_, _, cx| {
+                    let mut settings = crate::state::settings();
+                    settings.show_side_worktrees = !sides;
+                    crate::state::set_settings(settings);
+                    cx.refresh_windows();
+                }))
+            })
+    }
+
+    /// The projects sorted once, as the ⋯ menu asks; dragging one puts it
+    /// elsewhere again. Most active is read from git in the background:
+    /// commits on any branch in the last 30 days, the recently used first
+    /// among equals.
+    pub(crate) fn sort_projects(&mut self, by: SortBy, cx: &mut Context<Self>) {
+        let used = |p: &crate::workspace::Project| std::cmp::Reverse(p.tasks.iter().map(|t| t.last_active).max().unwrap_or(0));
+        match by {
+            SortBy::Name => self.order_projects(|p| p.name.to_lowercase(), cx),
+            SortBy::Path => self.order_projects(|p| p.path.to_string_lossy().to_lowercase(), cx),
+            SortBy::Used => self.order_projects(used, cx),
+            SortBy::Active => {
+                let paths: Vec<std::path::PathBuf> = self.projects.iter().map(|p| p.path.clone()).collect();
+                cx.spawn(async move |this, cx| {
+                    let counts: std::collections::HashMap<std::path::PathBuf, u64> = cx
+                        .background_spawn(async move {
+                            paths
+                                .into_iter()
+                                .map(|path| {
+                                    let n = crate::hostfs::run(&path, "git", &["rev-list", "--count", "--all", "--since=30.days.ago"], &[], None)
+                                        .ok()
+                                        .filter(|out| out.success())
+                                        .and_then(|out| String::from_utf8_lossy(&out.stdout).trim().parse().ok())
+                                        .unwrap_or(0);
+                                    (path, n)
+                                })
+                                .collect()
+                        })
+                        .await;
+                    let _ = this.update(cx, |w, cx| w.order_projects(|p| (std::cmp::Reverse(counts.get(&p.path).copied().unwrap_or(0)), used(p)), cx));
+                })
+                .detach();
+            }
+        }
+    }
+
+    fn order_projects<K: Ord>(&mut self, key: impl Fn(&crate::workspace::Project) -> K, cx: &mut Context<Self>) {
+        for to in 0..self.projects.len() {
+            let from = (to..self.projects.len()).min_by_key(|&i| key(&self.projects[i])).unwrap_or(to);
+            self.move_project(from, to, cx);
+        }
+        self.save_later(cx);
+    }
+
+    /// The divider dragged, and let go when `done`: narrower than a sidebar
+    /// goes it is a rail, wider than a rail goes the sidebar, at once.
+    pub(crate) fn sidebar_dragged(&mut self, width: Pixels, done: bool, cx: &mut Context<Self>) {
+        let was = self.sidebar_rail;
+        if self.sidebar_rail && width > RAIL_MAX {
+            self.sidebar_rail = false;
+        } else if !self.sidebar_rail && width < RAIL_BELOW {
+            self.sidebar_rail = true;
+        }
+        if self.sidebar_rail {
+            self.rail_width = width.clamp(RAIL_MIN, RAIL_MAX);
+        } else {
+            self.sidebar_width = width;
+        }
+        if done {
+            self.save_later(cx);
+        }
+        if done || was != self.sidebar_rail {
+            cx.notify();
+        }
     }
 
     /// The sidebar as a rail when it was dragged that narrow, and while
@@ -543,11 +721,54 @@ impl Workspace {
     pub fn render_rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
         let dialed = crate::state::with_settings(|s| s.context_dial);
-        let mut rail = v_flex().id("sidebar-rail").w(RAIL).h_full().flex_none().items_center().py_2().gap_0p5().overflow_hidden().border_r_1().border_color(cx.theme().border);
+        // The top's buttons stay; under them the rows scroll, as many projects as a laptop's height does not hold.
+        let mut top: Option<AnyElement> = None;
+        let mut rail = v_flex().id("sidebar-rail-rows").w_full().items_center().pb_2().gap_0p5();
         // As the list has them, above the projects: what waits for you, then what is starred.
         let heading = |name: &'static str, color: Hsla| div().w_full().px_2().pt_1().text_size(px(10.)).font_weight(FontWeight::SEMIBOLD).text_color(color).child(name);
         let waiting = self.active_rows(cx);
         let proposals: Vec<_> = self.proposals().into_iter().filter(|p| self.find(&p.1).is_some_and(|(pi, ti)| self.shows(pi, ti))).collect();
+        // What the sidebar's top has, in a row: the search (Recent tasks, which finds any), fold, ⋯, a project.
+        if !self.is_presenting() {
+            let icon = |name: &str| svg().path(SharedString::from(format!("side-icons/{name}.svg"))).size(px(14.)).text_color(muted);
+            top = Some(
+
+                h_flex()
+                    .w_full()
+                    .px_1()
+                    .pb_1()
+                    .justify_between()
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        Button::new("rail-search")
+                            .xsmall()
+                            .ghost()
+                            .child(icon("search"))
+                            .tooltip(format!("Find a task: Recent tasks ({})", crate::keymap::label("recent")))
+                            .on_click(cx.listener(|this, _, window, cx| this.recent_tasks(window, cx))),
+                    )
+                    .child(
+                        Button::new("rail-fold")
+                            .xsmall()
+                            .ghost()
+                            .child(icon("chevrons-down-up"))
+                            .tooltip("Fold the projects where nothing is at work; again, unfold all")
+                            .on_click(cx.listener(|this, _, _, cx| this.fold_idle_projects(cx))),
+                    )
+                    .child(self.view_button("rail-view", cx))
+                    .child(
+                        Button::new("rail-add-project")
+                            .xsmall()
+                            .ghost()
+                            .child(icon("folder-plus"))
+                            .tooltip("Add a project")
+                            .on_click(cx.listener(|this, _, window, cx| this.add_project_dialog(window, cx))),
+                    )
+                    .into_any_element(),
+            );
+        }
         if !waiting.is_empty() || !proposals.is_empty() {
             rail = rail.child(heading("NEEDS YOU", hsla(0.08, 0.9, 0.55, 1.)));
             // A task an agent proposes: its title; a click brings the list, where it is started or declined.
@@ -598,6 +819,16 @@ impl Workspace {
             if tasks.is_empty() {
                 continue;
             }
+            // As in the list: a folded project is its name, its paused tasks wait out of the way
+            // unless its Paused line is open there.
+            let folded = project.collapsed;
+            let paused_open = self.open_paused.contains(&project.path);
+            let tasks: Vec<usize> = if folded {
+                Vec::new()
+            } else {
+                tasks.into_iter().filter(|&ti| paused_open || !self.waits_paused(pi, ti) || self.active.as_deref() == Some(project.tasks[ti].path.as_path())).collect()
+            };
+            let running = project.tasks.iter().filter(|t| t.view.as_ref().is_some_and(|v| v.read(cx).runs_own_agent())).count();
             // A name is cut where the rail ends, not after so many letters. Under the pointer the project's
             // archived tasks and its + are over the name's end, and a right click has its menu, as in the list:
             // a task is made and a project seen to without the sidebar opening.
@@ -612,10 +843,25 @@ impl Workspace {
                     .relative()
                     .w_full()
                     .px_2()
-                    .pt_1()
+                    .map(|head| match density() {
+                        Density::Compact => head.pt_0p5(),
+                        Density::Default => head.pt_1(),
+                        Density::Comfortable => head.pt_2(),
+                    })
                     .text_size(px(10.))
                     .text_color(muted)
+                    .cursor_pointer()
                     .child(div().flex_1().min_w_0().truncate().child(project.name.clone()))
+                    // Folded: how many run in it, and the mark that it opens.
+                    .when(folded, |head| head.child(div().flex_none().pl_0p5().child(if running > 0 { format!("{running}▸") } else { "▸".into() })))
+                    .on_hover(cx.listener(move |this, hovered: &bool, _, cx| this.rail_hover(RailKey::Project(pi), *hovered, cx)))
+                    .when(self.rail_flyout == Some(RailKey::Project(pi)), |head| head.child(drawn_at(self.rail_geom.row_setter())))
+                    .children(self.rail_flyout(RailKey::Project(pi), cx))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.projects[pi].collapsed = !this.projects[pi].collapsed;
+                        this.save_later(cx);
+                        cx.notify();
+                    }))
                     .when(!presenting, |head| {
                         head.child(
                             h_flex()
@@ -655,17 +901,175 @@ impl Workspace {
                 rail = self.render_rail_questions(rail, pi, ti, QuestionRows::All, "project", cx);
             }
         }
-        rail.test_support()
-            .on_hover(cx.listener(|this, hovered: &bool, window, cx| this.peek_sidebar(*hovered, window, cx)))
-            // The wait is for a pointer that rests: one on its way down the rail to a task
-            // is not asking for the sidebar, and on a touchpad that way takes a while.
-            .on_mouse_move(cx.listener(|this, _: &MouseMoveEvent, window, cx| {
-                if !this.sidebar_peek && this.peek_moved.elapsed() > std::time::Duration::from_millis(40) {
-                    this.peek_moved = std::time::Instant::now();
-                    this.peek_wait = Task::ready(());
-                    this.peek_sidebar(true, window, cx);
+        // Not the whole sidebar over the task for a pointer that rests: the row under it grows, as a dock's icon does.
+        v_flex()
+            .id("sidebar-rail")
+            .test_support()
+            .size_full()
+            .pt_2()
+            .border_r_1()
+            .border_color(cx.theme().border)
+            .children(top)
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(
+                        div()
+                            .id("sidebar-rail-scroll")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.rail_scroll)
+                            .on_scroll(cx.listener(|this, _: &ScrollEvent, _, cx| this.rail_scrolled(cx)))
+                            .child(rail),
+                    )
+                    .child(gpui_kit::component::scroll::Scrollbar::vertical(&self.rail_scroll)),
+            )
+    }
+
+    /// The pointer on a row of the rail: the row is shown whole at once
+    /// when another was (going down the rail), else after a moment, so a
+    /// pointer passing by brings nothing. Off the row that was to come, it
+    /// does not; off the one shown is told by where the pointer is
+    /// (`rail_pointer`), not by the row: a row gone from under it, as when a
+    /// dialog opens, never says it was left.
+    pub(crate) fn rail_hover(&mut self, key: RailKey, on: bool, cx: &mut Context<Self>) {
+        if on {
+            self.rail_hovered = Some(key);
+        } else if self.rail_hovered == Some(key) {
+            self.rail_hovered = None;
+        }
+        // Scrolling: rows pass under the pointer; the one it rests on is shown when the rail stops.
+        if self.rail_scrolling {
+            return;
+        }
+        if !on {
+            if self.rail_flyout_coming == Some(key) {
+                self.rail_flyout_coming = None;
+                self.rail_flyout_wait = Task::ready(());
+            }
+            return;
+        }
+        if self.rail_flyout == Some(key) {
+            return;
+        }
+        self.rail_geom.inside.set(true);
+        if self.rail_flyout.is_some() {
+            self.rail_flyout_wait = Task::ready(());
+            self.rail_flyout_coming = None;
+            self.rail_flyout = Some(key);
+            cx.notify();
+            return;
+        }
+        self.rail_flyout_coming = Some(key);
+        self.rail_flyout_wait = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(120)).await;
+            let _ = this.update(cx, |this, cx| {
+                this.rail_flyout = Some(key);
+                this.rail_flyout_coming = None;
+                cx.notify();
+            });
+        });
+    }
+
+    /// The rail scrolled (a wheel, two fingers on a touchpad): the row goes
+    /// from under a pointer that has not moved, so its whole goes too; the
+    /// row the pointer is on when the scrolling stops is shown then.
+    fn rail_scrolled(&mut self, cx: &mut Context<Self>) {
+        self.rail_scrolling = true;
+        self.rail_flyout_coming = None;
+        if self.rail_flyout.take().is_some() {
+            cx.notify();
+        }
+        self.rail_flyout_wait = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(350)).await;
+            let _ = this.update(cx, |this, cx| {
+                this.rail_scrolling = false;
+                if let Some(key) = this.rail_hovered {
+                    this.rail_geom.inside.set(true);
+                    this.rail_flyout = Some(key);
+                    cx.notify();
                 }
-            }))
+            });
+        });
+    }
+
+    /// The pointer moved on or off the shown row and its whole: off both
+    /// for a moment (the way from one to the other is short) and no menu
+    /// of it up, the whole is gone.
+    fn rail_pointer(&mut self, inside: bool, cx: &mut Context<Self>) {
+        if self.rail_flyout.is_none() || self.rail_flyout_coming.is_some() {
+            return;
+        }
+        if inside {
+            self.rail_flyout_wait = Task::ready(());
+            return;
+        }
+        self.rail_flyout_wait = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(180)).await;
+            menu_waited_out(cx).await;
+            let _ = this.update(cx, |this, cx| {
+                if !this.rail_geom.inside.get() {
+                    this.rail_flyout = None;
+                    cx.notify();
+                }
+            });
+        });
+    }
+
+    /// The row of the list for a row of the rail, over the task at its
+    /// place: all of its title, what goes on, its links, its menu.
+    fn rail_flyout(&self, key: RailKey, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.rail_flyout != Some(key) {
+            return None;
+        }
+        let whole = match key {
+            RailKey::Task(pi, ti, section) => self.render_task(pi, ti, if section == "waiting" { Place::Front } else { Place::List }, cx),
+            RailKey::Project(pi) => self.render_project(pi, true, cx),
+        };
+        let width = px(320.);
+        let (geom, this) = (self.rail_geom.clone(), cx.weak_entity());
+        // Beside the rail at the row's height, not over it: the rest of the rail stays under the pointer.
+        Some(
+            div().absolute().top_0().left_full().child(deferred(
+                anchored().snap_to_window_with_margin(px(4.)).child(
+                    div()
+                        .id("rail-flyout")
+                        .test_support()
+                        .w(width)
+                        .bg(cx.theme().background)
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .rounded_md()
+                        .shadow_lg()
+                        .overflow_hidden()
+                        .occlude()
+                        .child(drawn_at({
+                            let geom = geom.clone();
+                            move |bounds, _, _| geom.whole.set(Some(bounds))
+                        }))
+                        // Every move of the pointer while it is shown, wherever it goes in the window.
+                        .child(canvas(|_, _, _| {}, move |_, _, window, _| {
+                            let (geom, this) = (geom.clone(), this.clone());
+                            window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
+                                if !phase.bubble() {
+                                    return;
+                                }
+                                let on = |b: Option<Bounds<Pixels>>| b.is_some_and(|b| b.contains(&e.position));
+                                let inside = on(geom.row.get()) || on(geom.whole.get());
+                                if geom.inside.replace(inside) != inside {
+                                    let _ = this.update(cx, |w, cx| w.rail_pointer(inside, cx));
+                                }
+                            });
+                        }).absolute().size_0())
+                        .child(whole),
+                ),
+            )
+            .with_priority(1))
+            .into_any_element(),
+        )
     }
 
     /// A task's open questions in the rail: its mark, what it does, as much
@@ -750,23 +1154,14 @@ impl Workspace {
                     }
                     None => (None, false),
                 };
-                let mut notes = self.rail_notes(pi, ti, cx);
                 // Out of its project's own part of the rail, a task is told whose it is: "main" is in every one.
                 let whose: Option<String> = (section != "project").then(|| project.name.chars().take(8).collect());
-                if section != "project" {
-                    notes.insert(0, (project.name.clone(), None));
-                }
                 let (doing, figures) = (self.rail_doing(pi, ti, cx), self.rail_figures(pi, ti, cx));
                 let menu = self.task_menu(pi, ti, cx);
-                let never_opens = crate::state::with_settings(|s| s.rail_open_ms) == 0;
-                // In the tooltip too, when it is not one of the notes: what the agent does, or how long ago.
-                if let Some((doing, _)) = doing.as_ref().filter(|(doing, _)| !notes.iter().any(|(note, _)| note == doing)) {
-                    notes.push((doing.clone(), None));
-                }
-                let told: SharedString = match notes.is_empty() {
-                    true => title.clone().into(),
-                    false => format!("{title}\n{}", notes.iter().map(|(note, _)| note.as_str()).collect::<Vec<_>>().join(" · ")).into(),
-                };
+                // Compact, a task is its name; comfortable, its name has two lines and more room around it.
+                let density = density();
+                let key = RailKey::Task(pi, ti, section);
+                let flyout = self.rail_flyout(key, cx);
                 // Finished or asking while out of view: the line at its side has the color of that, as in the list.
                 let side = match (in_hand, unseen, glyph) {
                     (true, ..) => cx.theme().primary,
@@ -778,7 +1173,11 @@ impl Workspace {
                         .id(SharedString::from(format!("rail-{section}-{}", path.display())))
                         .w_full()
                         .px_2()
-                        .py_0p5()
+                        .map(|row| match density {
+                            Density::Compact => row.py_px(),
+                            Density::Default => row.py_0p5(),
+                            Density::Comfortable => row.py_1(),
+                        })
                         .cursor_pointer()
                         .border_l_4()
                         .border_color(side)
@@ -797,7 +1196,7 @@ impl Workspace {
                                     div()
                                         .flex_1()
                                         .min_w_0()
-                                        .truncate()
+                                        .map(|name| if density == Density::Comfortable { name.line_clamp(2).text_ellipsis() } else { name.truncate() })
                                         .text_size(px(12.))
                                         .when(paused, |name| name.text_color(muted))
                                         .when(unseen && !in_hand, |name| name.font_weight(FontWeight::SEMIBOLD))
@@ -806,7 +1205,7 @@ impl Workspace {
                                 .when(dialed && fill > 0., |row| row.child(context_dial(fill, px(12.), cx))),
                         )
                         // What goes on in it, in a line of its own: the one thing most worth knowing, all the width its.
-                        .when(doing.is_some() || whose.is_some(), |row| {
+                        .when(density != Density::Compact && (doing.is_some() || whose.is_some()), |row| {
                             row.child(
                                 h_flex()
                                     .w_full()
@@ -820,16 +1219,17 @@ impl Workspace {
                             )
                         })
                         // Its figures in another: signs and numbers, short enough to be there together.
-                        .when(!figures.is_empty(), |row| {
+                        .when(density != Density::Compact && !figures.is_empty(), |row| {
                             row.child(
                                 h_flex().w_full().pl(px(14.)).gap_1p5().overflow_hidden().text_size(px(10.)).line_height(px(12.)).children(
                                     figures.into_iter().map(|(figure, color)| div().flex_none().text_color(color.unwrap_or(muted)).child(figure)),
                                 ),
                             )
                         })
-                        // A tooltip only on a rail that never opens: where it does, the pointer resting
-                        // brings the whole list, and a tooltip would be left over it.
-                        .when(never_opens, |row| row.tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(told.clone()).build(window, cx)))
+                        .relative()
+                        .on_hover(cx.listener(move |this, hovered: &bool, _, cx| this.rail_hover(key, *hovered, cx)))
+                        .when(self.rail_flyout == Some(key), |row| row.child(drawn_at(self.rail_geom.row_setter())))
+                        .children(flyout)
                         .on_click(cx.listener(move |this, _, window, cx| {
                             // Gone to a task: the rail did its work, and does not open over it.
                             this.peek_wait = Task::ready(());
@@ -910,49 +1310,6 @@ impl Workspace {
             figures.push(("★".into(), None));
         }
         figures
-    }
-
-    /// All there is to say of a task in the rail, for its tooltip: the few
-    /// things that are worth going to it for, the most pressing first.
-    pub(crate) fn rail_notes(&self, pi: usize, ti: usize, cx: &App) -> Vec<(String, Option<Hsla>)> {
-        let task = &self.projects[pi].tasks[ti];
-        let mut notes: Vec<(String, Option<Hsla>)> = Vec::new();
-        if let Some(busy) = &task.busy {
-            notes.push((busy.to_string(), None));
-        }
-        match &task.view {
-            Some(view) => {
-                let view = view.read(cx);
-                if matches!(view.agent.status, AgentStatus::NeedsInput(_)) {
-                    notes.push(("asks".into(), Some(hsla(0.08, 0.9, 0.55, 1.))));
-                }
-                // How the project's setup and check went: a failure first of all.
-                let mut marks = view.auto_marks();
-                marks.sort_by_key(|(mark, _)| !mark.starts_with('✗'));
-                notes.extend(marks.into_iter().map(|(mark, color)| (mark.to_string(), Some(color))));
-                let (changes, unpushed) = (view.change_count(), view.unpushed());
-                if changes > 0 {
-                    notes.push((format!("±{changes}"), None));
-                }
-                if unpushed > 0 {
-                    notes.push((format!("↑{unpushed}"), None));
-                }
-                let services = view.running_services(cx).len();
-                if services > 0 {
-                    notes.push((if services == 1 { "▶".into() } else { format!("▶{services}") }, Some(gpui_kit::green())));
-                }
-            }
-            None if task.busy.is_none() => notes.push(("paused".into(), None)),
-            None => {}
-        }
-        let pr_status = self.projects[pi].values().pull_requests;
-        if let Some(pr) = task.pr.as_ref().filter(|pr| pr.open_feedback > 0 && pr_status) {
-            notes.push((format!("{} review", pr.open_feedback), None));
-        }
-        if task.starred {
-            notes.push(("★".into(), None));
-        }
-        notes
     }
 
     fn task_matches(&self, pi: usize, ti: usize, query: &str, cx: &App) -> bool {
@@ -1227,11 +1584,15 @@ impl Workspace {
         let (presenting, in_hand) = (self.is_presenting(), self.active_project() == Some(pi));
         h_flex()
             .id(SharedString::from(format!("project-{}", p.path.display())))
+            .relative()
             .group(group.clone())
             .pl_3()
             .pr_1()
-            .pt_2()
-            .pb_1()
+            .map(|s| match density() {
+                Density::Compact => s.pt_1().pb_0p5(),
+                Density::Default => s.pt_2().pb_1(),
+                Density::Comfortable => s.pt_3().pb_1p5(),
+            })
             .gap_1()
             .when(!first, |s| s.mt_1().border_t_1().border_color(cx.theme().border))
             .cursor_pointer()
@@ -1272,12 +1633,15 @@ impl Workspace {
                         .child(text),
                 )
             })
+            // Folded, what is inside it at the right edge; that it opens, the pointer tells.
             .when(p.collapsed, |s| {
-                s.when(questions > 0, |s| s.child(div().text_xs().child(format!("? {questions}")))).child(div().text_xs().child(if running > 0 { format!("{running} running ▸") } else { "▸".into() }))
+                s.when(questions > 0, |s| s.child(div().text_xs().child(format!("? {questions}")))).when(running > 0, |s| s.child(div().text_xs().pr_2().child(format!("{running} running"))))
             })
             .child(
                 h_flex()
                     .gap_0p5()
+                    // Folded, its buttons are over that end under the pointer, not keeping room of their own.
+                    .when(p.collapsed, |b| b.absolute().right_1().top_0().bottom_0().pl_1().bg(cx.theme().background).invisible().when(!presenting, |b| b.group_hover(group.clone(), |b| b.visible())))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     // The project's archived tasks: to find one and bring it back.
                     .child(
@@ -1452,6 +1816,12 @@ impl Workspace {
                     .test_support()
                     .pl(spx(26.))
                     .pr_1()
+                    // Room of its own, as a task's row has: not stuck to the line above.
+                    .map(|s| match density() {
+                        Density::Compact => s,
+                        Density::Default => s.py_0p5(),
+                        Density::Comfortable => s.py_1(),
+                    })
                     .gap_1p5()
                     .items_center()
                     .text_xs()
@@ -1755,11 +2125,16 @@ impl Workspace {
         let click_path = path.clone();
         let drop_path = path.clone();
         let id = SharedString::from(format!("{}task-{}", if in_active { "active-" } else { "" }, path.display()));
+        let density = density();
         let mut row = v_flex()
             .id(id)
             .pl(if listed || ((t.side.is_some() || t.spawned_by.is_some()) && place == Place::List) { spx(26.) } else { spx(12.) })
             .pr_3()
-            .py_1()
+            .map(|s| match density {
+                Density::Compact => s.py_0p5(),
+                Density::Default => s.py_1(),
+                Density::Comfortable => s.py_1p5(),
+            })
             .cursor_pointer()
             .border_l_4()
             .border_color(transparent_black())
@@ -1784,7 +2159,7 @@ impl Workspace {
                             .min_w_0()
                             .text_size(spx(13.))
                             .line_height(spx(18.))
-                            .truncate()
+                            .map(|s| if density == Density::Comfortable { s.line_clamp(2).text_ellipsis() } else { s.truncate() })
                             .when(!running, |s| s.text_color(muted))
                             .child(label.clone()),
                     )
@@ -1830,15 +2205,13 @@ impl Workspace {
                     }),
             )
             // Always there, and of one height: the list does not jump as agents start and stop.
-            .map(|s| {
-                s.child(
-                    h_flex()
-                        .pl(spx(18.))
-                        .gap_1p5()
-                        .min_w_0()
-                        .h(spx(15.))
-                        .text_size(spx(11.))
-                        .line_height(spx(15.))
+            // Compact, a task is its one line.
+            .when(density != Density::Compact, |s| {
+                let line = || h_flex().pl(spx(18.)).gap_1p5().min_w_0().h(spx(15.)).text_size(spx(11.)).line_height(spx(15.));
+                // Comfortable, the links (request, ticket, checks) are a line of their own, cut by nothing.
+                let links = pr.is_some() || ticket.is_some() || !overlaps.is_empty() || !auto_marks.is_empty();
+                let chips = |row: Div| {
+                    row
                         .when_some(pr, |row, pr| {
                             use crate::pr::{Checks, PrState};
                             let color = match (pr.state, pr.checks) {
@@ -1925,10 +2298,17 @@ impl Workspace {
                             )
                         })
                         .children(auto_marks.into_iter().map(|(mark, color)| div().flex_none().text_color(color).child(mark)))
-                        // What may be cut off, then what may not.
-                        .child(div().flex_1().min_w_0().truncate().text_color(muted).child(details.join(" · ")))
-                        .when(!fixed.is_empty(), |row| row.child(div().flex_none().max_w(relative(0.6)).truncate().text_color(muted).child(fixed.join(" · ")))),
-                )
+                };
+                // What may be cut off, then what may not.
+                let tail = |row: Div| {
+                    row.child(div().flex_1().min_w_0().truncate().text_color(muted).child(details.join(" · ")))
+                        .when(!fixed.is_empty(), |row| row.child(div().flex_none().max_w(relative(0.6)).truncate().text_color(muted).child(fixed.join(" · "))))
+                };
+                if density == Density::Comfortable {
+                    s.child(tail(line())).when(links, |s| s.child(chips(line().mt_0p5())))
+                } else {
+                    s.child(tail(chips(line())))
+                }
             })
             .when_some(needs, |s, message| {
                 s.child(div().pl(spx(18.)).text_xs().truncate().text_color(hsla(0.08, 0.9, 0.55, 1.)).child(message))
@@ -1942,7 +2322,7 @@ impl Workspace {
                         .min_w_0()
                         .text_size(spx(11.))
                         .line_height(spx(15.))
-                        .line_clamp(if asks { 2 } else { 3 })
+                        .line_clamp(if asks { 2 } else { 3 } + usize::from(density == Density::Comfortable))
                         .text_ellipsis()
                         .text_color(if asks { hsla(0.08, 0.9, 0.55, 0.9) } else { muted.opacity(0.9) })
                         .child(lead),

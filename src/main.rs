@@ -232,34 +232,35 @@ impl Render for Workspace {
             )
             .child(
                 div().relative().flex_1().min_h_0().child(
-                    if rail {
-                        // The tasks as a rail, the task next to it; the whole sidebar opens over the task for the pointer.
-                        h_flex().size_full().child(self.render_rail(cx)).child(div().flex_1().min_w_0().h_full().child(content)).into_any_element()
+                    if rail && !self.sidebar_rail {
+                        // Presenting: the rail, as wide as it was, for the time the presentation lasts.
+                        h_flex()
+                            .size_full()
+                            .child(div().w(self.rail_width).h_full().flex_none().child(self.render_rail(cx)))
+                            .child(div().flex_1().min_w_0().h_full().child(content))
+                            .into_any_element()
                     } else {
-                        h_resizable("workspace")
-                            .on_resize({
-                                let this = cx.weak_entity();
-                                move |state, _, cx| {
-                                    if let Some(width) = state.read(cx).sizes().first().copied() {
-                                        let _ = this.update(cx, |w, cx| {
-                                            // Dragged as narrow as it goes: it is a rail from here, and the width it had is kept for when it opens.
-                                            if width < sidebar::RAIL_BELOW {
-                                                w.sidebar_rail = true;
-                                                cx.notify();
-                                            } else {
-                                                w.sidebar_width = width;
-                                            }
-                                        });
-                                    }
+                        // One divider for both: dragged narrow the sidebar is a rail, dragged wide the rail is
+                        // the sidebar, and it is seen while dragging, not once the pointer lets go.
+                        let dragged = |done: bool| {
+                            let this = cx.weak_entity();
+                            move |state: &Entity<gpui_kit::component::resizable::ResizableState>, _: &mut Window, cx: &mut App| {
+                                if let Some(width) = state.read(cx).sizes().first().copied() {
+                                    let _ = this.update(cx, |w, cx| w.sidebar_dragged(width, done, cx));
                                 }
-                            })
+                            }
+                        };
+                        h_resizable("workspace")
+                            .with_state(&self.sidebar_split)
+                            .on_drag(dragged(false))
+                            .on_resize(dragged(true))
                             .child(
                                 resizable_panel()
-                                    .size(self.sidebar_width)
-                                    .size_range(px(100.)..px(520.))
+                                    .size(if rail { self.rail_width } else { self.sidebar_width })
+                                    .size_range(sidebar::RAIL_MIN..px(520.))
                                     // Keeps its width when the window resizes.
                                     .fixed()
-                                    .child(self.render_sidebar(cx)),
+                                    .child(if rail { self.render_rail(cx).into_any_element() } else { self.render_sidebar(cx).into_any_element() }),
                             )
                             .child(resizable_panel().child(content))
                             .into_any_element()
@@ -285,20 +286,6 @@ impl Render for Workspace {
                             .child(
                                 v_flex()
                                     .size_full()
-                                    // The way back to a sidebar that stays; not while presenting, where the rail is the point.
-                                    .when(!presenting, |peek| {
-                                        peek.child(h_flex().flex_none().justify_end().px_2().pt_1().child(
-                                            Button::new("sidebar-keep")
-                                                .xsmall()
-                                                .ghost()
-                                                .label("keep open")
-                                                .tooltip("The sidebar stays, as before it was dragged narrow")
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    (this.sidebar_rail, this.sidebar_peek) = (false, false);
-                                                    cx.notify();
-                                                })),
-                                        ))
-                                    })
                                     .child(div().flex_1().min_h_0().child(self.render_sidebar(cx))),
                             ),
                     )

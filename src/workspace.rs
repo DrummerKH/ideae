@@ -337,8 +337,20 @@ pub struct Workspace {
     pub(crate) peek_wait: Task<()>,
     /// Whether the pointer is on the rail or the sidebar open from it, as last told.
     pub(crate) peek_hovered: bool,
-    /// When the pointer last moved on the rail: the sidebar opens once it rests.
-    pub(crate) peek_moved: std::time::Instant,
+    /// The rail's width, as dragged between its narrowest and the sidebar's.
+    pub rail_width: Pixels,
+    /// The divider between the sidebar (or the rail) and the task: one for both, so a drag goes on as one becomes the other.
+    pub(crate) sidebar_split: Entity<gpui_kit::component::resizable::ResizableState>,
+    /// The row of the rail shown whole under the pointer, as a dock's icon grows, and its wait.
+    pub(crate) rail_flyout: Option<crate::sidebar::RailKey>,
+    pub(crate) rail_flyout_wait: Task<()>,
+    pub(crate) rail_flyout_coming: Option<crate::sidebar::RailKey>,
+    /// Where the shown row of the rail and its whole were drawn, and whether the pointer was last on either.
+    pub(crate) rail_geom: std::rc::Rc<crate::sidebar::RailGeom>,
+    /// The row of the rail under the pointer, and whether the rail is being scrolled.
+    pub(crate) rail_hovered: Option<crate::sidebar::RailKey>,
+    pub(crate) rail_scrolling: bool,
+    pub rail_scroll: ScrollHandle,
     /// Told that the battery runs low, this time it runs down.
     battery_told: bool,
     awake: crate::awake::Awake,
@@ -351,6 +363,8 @@ pub struct Workspace {
     pub sysmon: Entity<crate::sysmon::SysMon>,
     /// Filters the sidebar's tasks.
     pub search: Entity<InputState>,
+    /// The sidebar's list, for its scrollbar.
+    pub sidebar_scroll: ScrollHandle,
     /// The state as last written, to write only changes.
     /// The state as last written, and the number of the save that wrote it:
     /// a write that comes after a later one is dropped.
@@ -896,12 +910,21 @@ impl Workspace {
             sidebar_peek: false,
             peek_wait: Task::ready(()),
             peek_hovered: false,
-            peek_moved: std::time::Instant::now(),
+            rail_width: px(saved.rail_width.unwrap_or(f32::from(crate::sidebar::RAIL))).clamp(crate::sidebar::RAIL_MIN, crate::sidebar::RAIL_MAX),
+            sidebar_split: cx.new(|_| gpui_kit::component::resizable::ResizableState::default()),
+            rail_flyout: None,
+            rail_flyout_wait: Task::ready(()),
+            rail_flyout_coming: None,
+            rail_geom: Default::default(),
+            rail_hovered: None,
+            rail_scrolling: false,
+            rail_scroll: ScrollHandle::new(),
             battery_told: false,
             awake: Default::default(),
             window_left: None,
             desk: Default::default(),
             told_unlisted: saved.told_unlisted,
+            sidebar_scroll: ScrollHandle::new(),
             search: {
                 let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search tasks…"));
                 cx.subscribe(&search, |_, _, _: &InputEvent, cx| cx.notify()).detach();
@@ -1298,6 +1321,7 @@ impl Workspace {
             appearance: Some(self.appearance.label().to_lowercase()),
             sidebar_width: Some(f32::from(self.sidebar_width)),
             sidebar_rail: self.sidebar_rail,
+            rail_width: Some(f32::from(self.rail_width)),
             side_panel_width: cx.try_global::<SidePanelWidth>().map(|w| f32::from(w.0)),
             side_lower: cx.try_global::<crate::task::SideLayout>().map(|layout| layout.below),
             side_tabs_above: cx.try_global::<crate::task::SideLayout>().is_some_and(|layout| !layout.tabs_below()),

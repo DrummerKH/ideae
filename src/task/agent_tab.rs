@@ -383,6 +383,11 @@ impl TaskView {
         self.agent.launch.is_none() || self.agent_ix(Who::Main).is_some()
     }
 
+    /// An agent of its own is started and not paused: a task with none to start does not count.
+    pub fn agent_is_up(&self) -> bool {
+        self.agent.launch.is_some() && self.agent_ix(Who::Main).is_some()
+    }
+
     /// A question's agent is not running: told at once, not looked for.
     pub fn question_sleeps(&mut self, id: u32) {
         if let Some(q) = self.questions.iter_mut().find(|q| q.id == id) {

@@ -394,10 +394,18 @@ impl TaskView {
                 .into_any_element();
         }
         let view = cx.weak_entity();
-        uniform_list("db-panel", lines.len(), move |range, _, cx| range.map(|ix| draw_line(&lines[ix], ix, &view, cx)).collect())
-            .size_full()
-            .py_1()
-            .text_sm()
+        div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .child(
+                uniform_list("db-panel", lines.len(), move |range, _, cx| range.map(|ix| draw_line(&lines[ix], ix, &view, cx)).collect())
+                    .size_full()
+                    .py_1()
+                    .text_sm()
+                    .track_scroll(&self.db_scroll),
+            )
+            .child(gpui_kit::component::scroll::Scrollbar::vertical(&self.db_scroll))
             .into_any_element()
     }
 }
