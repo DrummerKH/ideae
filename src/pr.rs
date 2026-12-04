@@ -22,14 +22,26 @@ pub enum PrState {
     Closed,
 }
 
+/// What its reviewers said: nothing yet, approved, or changes asked for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Review {
+    #[default]
+    Waiting,
+    Approved,
+    ChangesRequested,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pr {
     pub number: u64,
     pub url: String,
     pub state: PrState,
     pub checks: Checks,
-    /// Review threads nobody resolved yet, and reviews asking for changes.
+    /// Review threads on lines nobody resolved yet: what is left to answer.
     pub open_feedback: usize,
+    pub review: Review,
+    /// It cannot be merged as it is: its branch and its base change the same lines.
+    pub conflicts: bool,
 }
 
 impl Pr {

@@ -236,6 +236,7 @@ impl TaskView {
             }
         }
         self.branch_info = info;
+        self.ensure_views();
         // Pushed meanwhile: what is pushed is not amended.
         if !self.can_amend() {
             self.amend = None;

@@ -9,7 +9,7 @@ use std::path::Path;
 use serde_json::Value;
 
 use super::{CodeHost, IntError, ListedPr};
-use crate::pr::{Checks, Feedback, Pr, PrState, Thread};
+use crate::pr::{Checks, Feedback, Pr, PrState, Review, Thread};
 
 pub struct GitLab {
     /// What runs `glab`: the program, or a stand-in in the tests.
@@ -73,7 +73,7 @@ impl CodeHost for GitLab {
                 continue;
             }
             let query = format!(
-                "query{{project(fullPath:{}){{mergeRequests(sourceBranches:{},first:100,sort:CREATED_DESC){{nodes{{iid webUrl state draft sourceBranch headPipeline{{status}} discussions(first:100){{nodes{{resolvable resolved}}}}}}}}}}}}",
+                "query{{project(fullPath:{}){{mergeRequests(sourceBranches:{},first:100,sort:CREATED_DESC){{nodes{{iid webUrl state draft sourceBranch conflicts detailedMergeStatus approvedBy{{nodes{{username}}}} headPipeline{{status}} discussions(first:100){{nodes{{resolvable resolved}}}}}}}}}}}}",
                 serde_json::to_string(&self.path).unwrap_or_default(),
                 serde_json::to_string(&asked).unwrap_or_default()
             );
@@ -243,7 +243,15 @@ fn parse_listed(v: &Value) -> Option<Pr> {
     } else {
         0
     };
-    Some(Pr { number, url: v["webUrl"].as_str()?.to_string(), state, checks: checks(v["headPipeline"]["status"].as_str()), open_feedback })
+    let review = if v["detailedMergeStatus"].as_str().is_some_and(|s| s.eq_ignore_ascii_case("requested_changes")) {
+        Review::ChangesRequested
+    } else if v["approvedBy"]["nodes"].as_array().is_some_and(|by| !by.is_empty()) {
+        Review::Approved
+    } else {
+        Review::Waiting
+    };
+    let conflicts = v["conflicts"].as_bool() == Some(true);
+    Some(Pr { number, url: v["webUrl"].as_str()?.to_string(), state, checks: checks(v["headPipeline"]["status"].as_str()), open_feedback, review, conflicts })
 }
 
 /// One as the REST API tells of it.
@@ -254,6 +262,8 @@ fn parse_rest(v: &Value) -> Option<Pr> {
         state: state(v["state"].as_str()?, v["draft"].as_bool() == Some(true) || v["work_in_progress"].as_bool() == Some(true)),
         checks: checks(v["head_pipeline"]["status"].as_str().or(v["pipeline"]["status"].as_str())),
         open_feedback: 0,
+        review: if v["detailed_merge_status"].as_str() == Some("requested_changes") { Review::ChangesRequested } else { Review::Waiting },
+        conflicts: v["has_conflicts"].as_bool() == Some(true),
     })
 }
 
@@ -366,6 +376,12 @@ mod tests {
         assert_eq!(parse_listed(&merged).map(|pr| (pr.state, pr.checks)), Some((PrState::Merged, Checks::None)));
         assert_eq!(checks(Some("RUNNING")), Checks::Pending);
         assert_eq!(checks(Some("SUCCESS")), Checks::Passed);
+        // What its reviewers decided, and a conflict.
+        let review = |rest: &str| parse_listed(&serde_json::from_str(&format!(r#"{{"iid":"4","webUrl":"u","state":"opened","draft":false{rest}}}"#)).unwrap()).unwrap();
+        assert_eq!(review("").review, crate::pr::Review::Waiting);
+        assert_eq!(review(r#","approvedBy":{"nodes":[{"username":"a"}]}"#).review, crate::pr::Review::Approved);
+        assert_eq!(review(r#","approvedBy":{"nodes":[{"username":"a"}]},"detailedMergeStatus":"REQUESTED_CHANGES""#).review, crate::pr::Review::ChangesRequested);
+        assert!(review(r#","conflicts":true"#).conflicts && !review(r#","conflicts":false"#).conflicts);
     }
 
     #[test]

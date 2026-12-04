@@ -1,11 +1,53 @@
 use super::*;
 use gpui_kit::component::menu::PopupMenuItem;
 
+/// Air: the ground of the task's bars above its content, the sidebar's.
+pub(super) fn bar_ground(cx: &App) -> Hsla {
+    cx.theme().muted
+}
+
+/// Air: a card over the task's content (the branch's, a pane's): a little lighter than the ground, framed as the
+/// sidebar's blocks are.
+pub(super) fn pane_card(cx: &App) -> Div {
+    v_flex().bg(crate::theme::air_head(cx)).border_1().border_color(crate::theme::air_frame(cx)).rounded(px(5.))
+}
+
+/// Air: a path in a tab's head, from the task's folder: its folders quieter than its name.
+pub(super) fn path_words(path: &std::path::Path, root: &std::path::Path, cx: &App) -> Div {
+    let within = path.strip_prefix(root).unwrap_or(path);
+    let name = within.file_name().unwrap_or_default().to_string_lossy().to_string();
+    let folders = within.parent().filter(|dir| !dir.as_os_str().is_empty()).map(|dir| format!("{}/", dir.display()));
+    h_flex()
+        .flex_1()
+        .min_w_0()
+        .overflow_hidden()
+        .text_sm()
+        .children(folders.map(|dir| div().flex_shrink_1().min_w_0().truncate().text_color(cx.theme().muted_foreground).child(crate::copying::text("head-folders", dir))))
+        .child(div().flex_none().font_weight(FontWeight::MEDIUM).child(crate::copying::text("head-name", name)))
+}
+
+/// Air: a card's lower tier, the head of the tab in front, parted from the tabs by the frame's line.
+pub(super) fn head_tier(cx: &App) -> Div {
+    div().min_h(px(35.)).flex().items_center().border_t_1().border_color(crate::theme::air_frame(cx))
+}
+
 impl TaskView {
-    pub(super) fn render_tabs(&self, pane: Pane, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn render_tabs(&self, pane: Pane, cx: &mut Context<Self>) -> AnyElement {
         let shown = self.shown_in(pane);
-        let in_pane = self.in_pane(pane);
+        let air = crate::state::air();
+        let mut in_pane = self.in_pane(pane);
+        // Air: the task's own first, the agent, Changes and History, apart from what is open (files, terminals,
+        // pages), which come after a line as they were put, and scroll. Each pane has the task's all, wherever they
+        // are: one chosen comes to it.
+        let mut views: Vec<usize> = Vec::new();
+        if air {
+            views = (0..self.tabs.len()).filter(|&ix| view_rank(&self.tabs[ix]).is_some()).collect();
+            views.sort_by_key(|&ix| view_rank(&self.tabs[ix]));
+            in_pane.retain(|ix| !views.contains(ix));
+        }
         let selected = in_pane.iter().position(|&ix| Some(self.tabs[ix].id) == shown).unwrap_or(0);
+        // Where the keys go: the only pane, or the one worked in of several.
+        let in_focus = self.current == pane || !self.tabs.iter().any(|t| t.pane != Pane::MAIN);
         let right = pane.right;
         // The tab in front to the right column, the one it opens when there is none.
         let to_right = shown.and_then(|id| self.ix_of(id)).and_then(|ix| {
@@ -13,8 +55,128 @@ impl TaskView {
         });
         let map = in_pane.clone();
         let menu_tab = self.menu_tab.clone();
+        // Air: the row is on the pane's card, under the branch's: the tabs its segments, the one in front lighter.
+        let theme = cx.theme();
+        // The toolbar's words; the tab in front of the ground of what it shows, a step into the card, and in the
+        // pane the keys go to its line too, the sidebar's stripe laid under the words. Under the pointer, a step up.
+        let (seg_text, seg_front, clear) = (theme.foreground, theme.background, theme.transparent);
+        let seg_hover = crate::theme::air_hover(cx);
+        let seg_line = theme.primary;
+        let underline = move |front: bool| {
+            (front && in_focus).then(|| div().absolute().left(px(10.)).right(px(10.)).bottom(px(2.)).h(px(2.)).rounded_full().bg(seg_line))
+        };
+        let group_ground = crate::theme::air_group(cx);
+        // Air: buttons, as bright as what can be clicked.
+        let icon_color = crate::theme::air_ink(cx);
+        let icon = move |path: &'static str| svg().path(path).size(px(14.)).text_color(icon_color);
+        let new_terminal = Button::new("new-terminal")
+            .small()
+            .ghost()
+            .map(|button| match air {
+                true => button.child(icon("side-icons/square-terminal.svg")),
+                false => button.label("+"),
+            })
+            .tooltip("New terminal here")
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.current = pane;
+                this.new_terminal(window, cx)
+            }));
+        let new_browser = {
+            let this = cx.entity().downgrade();
+            let root = self.root.clone();
+            Button::new("new-browser")
+                .small()
+                .ghost()
+                .child(svg().path("side-icons/globe.svg").size(px(14.)).text_color(if air { crate::theme::air_ink(cx) } else { cx.theme().muted_foreground }))
+                .tooltip("New browser tab here")
+                .dropdown_menu(move |menu, _, _| {
+                    let open = |user: bool| {
+                        let this = this.clone();
+                        move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                            let _ = this.update(cx, |t, cx| {
+                                t.current = pane;
+                                if user { t.new_user_browser(window, cx) } else { t.new_browser(window, cx) }
+                            });
+                        }
+                    };
+                    let whose = crate::browser::user_mark(&root).name;
+                    menu.item(PopupMenuItem::new("The task's browser: for its stands, driven by its agent too").on_click(open(false)))
+                        .item(PopupMenuItem::new(format!("Your own browser ({whose}): your logins, out of agents' reach")).on_click(open(true)))
+                })
+        };
+        // Air: the task's own, each a tab as the open ones, then a line of the frame's color: what is open after it.
+        let frame = crate::theme::air_frame(cx);
+        let context_on_tab = crate::state::with_settings(|s| s.context_on_tab);
+        let task_block = (air && !views.is_empty()).then(|| {
+            h_flex()
+                .id("task-views")
+                .flex_none()
+                .h_full()
+                // As far apart as from the card's edges above and below; twice that from the line.
+                .gap(px(2.))
+                .items_center()
+                .children(views.iter().map(|&ix| {
+                    let tab = &self.tabs[ix];
+                    let (id, front, label) = (tab.id, shown == Some(tab.id), self.tab_label(tab));
+                    let menu_tab = self.menu_tab.clone();
+                    let content: AnyElement = if tab.agent == Some(Who::Main) {
+                        let (root, who, fill) = (self.root.clone(), self.agent.session_ref(), self.context_fill);
+                        let asleep = matches!(tab.kind, TabKind::Asleep);
+                        h_flex()
+                            .id("agent-usage")
+                            .gap_1p5()
+                            .when(asleep, |agent| agent.text_color(cx.theme().muted_foreground))
+                            .child(self.agent_tab_word())
+                            .when(fill > 0. && context_on_tab, |agent| agent.child(crate::sidebar::context_dial(fill, px(12.), cx)))
+                            .tooltip(move |_, cx| cx.new(|cx| crate::usage::UsageTooltip::new(root.clone(), who.clone(), cx)).into())
+                            .into_any_element()
+                    } else {
+                        div().child(label.clone()).into_any_element()
+                    };
+                    let dragged = DraggedTab { tab_id: id, title: label };
+                    div()
+                        .id(("view-tab", id))
+                        .relative()
+                        .h(px(30.))
+                        .px(px(12.))
+                        .flex()
+                        .items_center()
+                        .rounded(px(4.))
+                        .cursor_pointer()
+                        .text_sm()
+                        .text_color(seg_text)
+                        .when(front, |segment| segment.bg(seg_front))
+                        .when(!front, |segment| segment.bg(group_ground).hover(|s| s.bg(seg_hover)))
+                        .child(content)
+                        .children(underline(front))
+                        .on_mouse_down(MouseButton::Right, move |_, _, _| menu_tab.set(Some(id)))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            let Some(ix) = this.ix_of(id) else { return };
+                            if this.tabs[ix].pane == pane {
+                                this.activate(ix, window, cx);
+                            } else {
+                                this.move_to(ix, pane, window, cx);
+                            }
+                        }))
+                        .on_drag(dragged, |dragged, _, _, cx| {
+                            start_drag(Drag::Tab);
+                            cx.new(|_| dragged.clone())
+                        })
+                }))
+                .child(div().flex_none().w(px(1.)).h(px(16.)).ml(px(2.)).mr(px(4.)).bg(frame))
+        });
+        let (mut new_terminal, mut new_browser) = (Some(new_terminal), Some(new_browser));
         let bar = TabBar::new(["tabs-left", "tabs-left-below", "tabs-right", "tabs-right-below"][pane.ix()])
-            .selected_index(selected)
+            // Its buttons 2 from the card's edges all round, as from its top and bottom; as high with no tab of its own as with some.
+            .when(air, |bar| bar.underline().line(clear).px(px(2.)).h(px(34.)))
+            // In Air the pane out of focus is told by its row's words, the card stays as it is.
+            .when(air && !in_focus, |bar| bar.opacity(0.7))
+            // Air: a new terminal or page comes after the last tab, where they open.
+            .when(air, |bar| bar.last_empty_space(h_flex().gap(px(2.)).children(new_terminal.take()).children(new_browser.take())))
+            // Air: the task's own before the open ones, standing while they scroll.
+            .when_some(task_block, |bar, block| bar.prefix(block))
+            // Air draws the one in front in its segment, not with the bar's sliding line.
+            .when(!air, |bar| bar.selected_index(selected))
             .on_click(cx.listener(move |this, pos: &usize, window, cx| {
                 let Some(&ix) = map.get(*pos) else { return };
                 // The tab bar takes the clicks for itself, so a double click is
@@ -36,11 +198,15 @@ impl TaskView {
             }))
             .suffix(
                 h_flex()
+                    .when(air, |row| row.gap(px(2.)))
                     .child(
                         Button::new("zoom")
                             .small()
                             .ghost()
-                            .label(if self.zoomed.is_some() { "⤡" } else { "⤢" })
+                            .map(|button| match air {
+                                true => button.child(icon(if self.zoomed.is_some() { "side-icons/minimize-2.svg" } else { "side-icons/maximize-2.svg" })),
+                                false => button.label(if self.zoomed.is_some() { "⤡" } else { "⤢" }),
+                            })
                             .selected(self.zoomed.is_some())
                             .tooltip(match crate::keymap::label("focus_mode") {
                                 keys if keys.is_empty() => "Focus mode: this pane over everything (double-click a tab)".to_string(),
@@ -48,46 +214,17 @@ impl TaskView {
                             })
                             .on_click(crate::learn::clicked("focus_mode", cx.listener(move |this, _, window, cx| this.toggle_zoom(pane, window, cx)))),
                     )
-                    .child(
-                        Button::new("new-terminal")
-                            .small()
-                            .ghost()
-                            .label("+")
-                            .tooltip("New terminal here")
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.current = pane;
-                                this.new_terminal(window, cx)
-                            })),
-                    )
-                    .child({
-                        let this = cx.entity().downgrade();
-                        let root = self.root.clone();
-                        Button::new("new-browser")
-                            .small()
-                            .ghost()
-                            .child(svg().path("side-icons/globe.svg").size(px(14.)).text_color(cx.theme().muted_foreground))
-                            .tooltip("New browser tab here")
-                            .dropdown_menu(move |menu, _, _| {
-                                let open = |user: bool| {
-                                    let this = this.clone();
-                                    move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-                                        let _ = this.update(cx, |t, cx| {
-                                            t.current = pane;
-                                            if user { t.new_user_browser(window, cx) } else { t.new_browser(window, cx) }
-                                        });
-                                    }
-                                };
-                                let whose = crate::browser::user_mark(&root).name;
-                                menu.item(PopupMenuItem::new("The task's browser: for its stands, driven by its agent too").on_click(open(false)))
-                                    .item(PopupMenuItem::new(format!("Your own browser ({whose}): your logins, out of agents' reach")).on_click(open(true)))
-                            })
-                    })
+                    .children(new_terminal)
+                    .children(new_browser)
                     .when(!right && !pane.below, |bar| {
                         bar.child(
                             Button::new("split")
                                 .small()
                                 .ghost()
-                                .label("◫")
+                                .map(|button| match air {
+                                    true => button.child(icon("side-icons/columns-2.svg")),
+                                    false => button.label("◫"),
+                                })
                                 .disabled(to_right.is_none())
                                 .tooltip("Move this tab to the right (or down, by dragging it to a pane's lower edge or from its right-click menu)")
                                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -98,12 +235,20 @@ impl TaskView {
                         )
                     })
                     .when(right || pane.below, |bar| {
-                        let tip = if pane.below { "Join: move these tabs to the pane above" } else { "Join: move these tabs back to the left" };
+                        let tip = match (air, pane.below) {
+                            (true, true) => "Close this pane: its tabs go to the pane above",
+                            (true, false) => "Close this pane: its tabs go to the left",
+                            (false, true) => "Join: move these tabs to the pane above",
+                            (false, false) => "Join: move these tabs back to the left",
+                        };
                         bar.child(
                             Button::new("join")
                                 .small()
                                 .ghost()
-                                .label("▣")
+                                .map(|button| match air {
+                                    true => button.child(icon(if pane.below { "side-icons/panel-bottom-close.svg" } else { "side-icons/panel-right-close.svg" })),
+                                    false => button.label("▣"),
+                                })
                                 .tooltip(tip)
                                 .on_click(cx.listener(move |this, _, window, cx| this.join_pane(pane, window, cx))),
                         )
@@ -113,19 +258,39 @@ impl TaskView {
                 let label = self.tab_label(tab);
                 let closable = closable(tab);
                 let dragged = DraggedTab { tab_id: tab.id, title: label.clone() };
+                let front = shown == Some(tab.id);
+                let wrap = |content: AnyElement| -> AnyElement {
+                    match air {
+                        true => h_flex()
+                            .relative()
+                            .h(px(30.))
+                            .px(px(12.))
+                            .rounded(px(4.))
+                            .text_color(seg_text)
+                            .when(front, |segment| segment.bg(seg_front))
+                            // The others on the ground of the Changes and History group: tabs to click, not words.
+                            .when(!front, |segment| segment.bg(group_ground).hover(|s| s.bg(seg_hover)))
+                            .child(content)
+                            .children(underline(front))
+                            .into_any_element(),
+                        false => content,
+                    }
+                };
+                // The agent's own: in Air it is with the task's views, before the rest.
                 let item = if tab.agent == Some(Who::Main) {
                     let root = self.root.clone();
                     let who = self.agent.session_ref();
                     let fill = self.context_fill;
                     let dialed = fill > 0. && crate::state::with_settings(|s| s.context_on_tab);
-                    Tab::new().child(
+                    Tab::new().child(wrap(
                         h_flex()
                             .id("agent-usage")
                             .gap_1p5()
                             .child(label)
                             .when(dialed, |tab| tab.child(crate::sidebar::context_dial(fill, px(12.), cx)))
-                            .tooltip(move |_, cx| cx.new(|cx| crate::usage::UsageTooltip::new(root.clone(), who.clone(), cx)).into()),
-                    )
+                            .tooltip(move |_, cx| cx.new(|cx| crate::usage::UsageTooltip::new(root.clone(), who.clone(), cx)).into())
+                            .into_any_element(),
+                    ))
                 } else if let TabKind::File(file) = &tab.kind {
                     // As in the Files panel: the icon of its kind, and its name in the color of what git knows of it.
                     let mark = file.read(cx).path.strip_prefix(&self.root).ok().and_then(|path| self.tree_marks.get(path.to_string_lossy().as_ref()).copied());
@@ -133,7 +298,7 @@ impl TaskView {
                         Some(_) => marked_label(label, mark, false, cx),
                         None => StyledText::new(label),
                     };
-                    Tab::new().child(h_flex().gap_1p5().child(crate::file_icons::icon(crate::file_icons::file_kept(&tab.title), cx)).child(name)).when(tab.preview, |tab| tab.italic())
+                    Tab::new().child(wrap(h_flex().gap_1p5().child(crate::file_icons::icon(crate::file_icons::file_kept(&tab.title), cx)).child(name).into_any_element())).when(tab.preview, |tab| tab.italic())
                 } else if matches!(tab.agent, Some(Who::Question(_))) {
                     // Its own name, not what its terminal calls itself; what it does by a mark of its own.
                     let name: SharedString = tab.title.trim_start_matches("? ").to_string().into();
@@ -148,7 +313,7 @@ impl TaskView {
                     };
                     let dialed = fill > 0. && crate::state::with_settings(|s| s.context_on_tab);
                     let (root, who) = (self.root.clone(), tab.agent.and_then(|who| self.agent_of(who)).and_then(|a| a.session_ref()));
-                    Tab::new().child(
+                    Tab::new().child(wrap(
                         h_flex()
                             .id(("question-usage", tab.id))
                             .tooltip(move |_, cx| cx.new(|cx| crate::usage::UsageTooltip::new(root.clone(), who.clone(), cx)).into())
@@ -156,10 +321,11 @@ impl TaskView {
                             .child(svg().path("side-icons/message-circle-question-mark.svg").size(px(14.)).flex_none().text_color(color))
                             .children(status.map(|(glyph, mark)| div().text_color(mark).child(glyph)))
                             .child(div().when(asleep, |d| d.text_color(color)).child(name))
-                            .when(dialed, |tab| tab.child(crate::sidebar::context_dial(fill, px(12.), cx))),
-                    )
+                            .when(dialed, |tab| tab.child(crate::sidebar::context_dial(fill, px(12.), cx)))
+                            .into_any_element(),
+                    ))
                 } else if matches!(tab.kind, TabKind::Asleep) {
-                    Tab::new().child(div().text_color(cx.theme().muted_foreground).child(label))
+                    Tab::new().child(wrap(div().text_color(cx.theme().muted_foreground).child(label).into_any_element()))
                 } else if let Some(icon) = self.tab_icon(tab, cx) {
                     // A page's whole title under the pointer: its tab has room for its start only.
                     let whole = match &tab.kind {
@@ -167,15 +333,18 @@ impl TaskView {
                         _ => None,
                     };
                     Tab::new()
-                        .child(
+                        .child(wrap(
                             h_flex()
                                 .id(("tab-face", tab.id))
                                 .gap_1p5()
                                 .child(icon)
                                 .child(label)
-                                .when_some(whole, |face, whole| face.tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(whole.clone()).build(window, cx))),
-                        )
+                                .when_some(whole, |face, whole| face.tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(whole.clone()).build(window, cx)))
+                                .into_any_element(),
+                        ))
                         .when(tab.preview, |tab| tab.italic())
+                } else if air {
+                    Tab::new().child(wrap(div().child(label).into_any_element())).when(tab.preview, |tab| tab.italic())
                 } else {
                     Tab::new().label(label).when(tab.preview, |tab| tab.italic())
                 };
@@ -203,13 +372,21 @@ impl TaskView {
                     // of its own, so the tabs are as wide as their names and the row is quieter.
                     // A tab is closed without it too: the middle button, its menu, the key.
                     let group = SharedString::from(format!("tab-{}", tab.id));
-                    let ground = if self.is_shown(tab.id) { cx.theme().tab_active } else { cx.theme().tab_bar };
+                    let ground = match air {
+                        // Shown under the pointer, on the segment as the pointer makes it.
+                        true if front => seg_front,
+                        true => seg_hover,
+                        false if self.is_shown(tab.id) => cx.theme().tab_active,
+                        false => cx.theme().tab_bar,
+                    };
                     item.group(group.clone()).suffix(
                         h_flex()
                             .absolute()
                             .top_0()
                             .bottom_0()
                             .right_0()
+                            // Air: over the segment's end, inside its round corners.
+                            .when(air, |cross| cross.top(px(2.)).bottom(px(2.)).right(px(0.)).rounded_r(px(4.)))
                             .pl_1()
                             .pr_0p5()
                             .bg(ground)
@@ -224,7 +401,72 @@ impl TaskView {
                     item
                 }
             }));
-        div().id(["tab-bar-left", "tab-bar-left-below", "tab-bar-right", "tab-bar-right-below"][pane.ix()]).w_full().child(bar).context_menu(tab_menu(cx.weak_entity(), menu_tab, pane))
+        let menu = tab_menu(cx.weak_entity(), menu_tab, pane);
+        let id = ["tab-bar-left", "tab-bar-left-below", "tab-bar-right", "tab-bar-right-below"][pane.ix()];
+        if !air {
+            return div().id(id).w_full().child(bar).context_menu(menu).into_any_element();
+        }
+        // Air: a card of the pane's own under the branch's, as far from it as from what it shows: the tabs, and
+        // under a line the head of the one in front (who the agent is and what it does, a file's path).
+        let head = self.render_head(pane, cx);
+        let (left, right) = self.pane_insets(pane);
+        div()
+            .id(id)
+            .w_full()
+            .bg(bar_ground(cx))
+            .pl(left)
+            .pr(right)
+            .pt(self.over_pane(pane))
+            .pb(super::panes::gap())
+            .child(pane_card(cx).child(div().id(("tabs-tier", pane.ix())).child(bar).context_menu(menu)).children(head.map(|head| head_tier(cx).child(head))))
+            .into_any_element()
+    }
+
+    /// Air: the head of the tab a pane shows, under its tabs: the agent's line, a question's, a file's path and
+    /// its language server. None for a tab that has no more to say than its name.
+    pub(super) fn render_head(&self, pane: Pane, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let ix = self.shown_in(pane).and_then(|id| self.ix_of(id))?;
+        let tab = &self.tabs[ix];
+        match (&tab.kind, tab.agent) {
+            (TabKind::File(file), _) => Some(file.update(cx, |file, cx| file.render_header(true, cx))),
+            (TabKind::Binary(binary), _) => {
+                let binary = binary.read(cx);
+                let path = binary.picture.is_some().then(|| binary.path.clone())?;
+                Some(self.render_picture_head(&path, cx))
+            }
+            (TabKind::Asleep, Some(Who::Main)) => None,
+            (_, Some(Who::Main)) => self.render_agent_head(ix, cx),
+            (_, Some(Who::Question(_))) => self.render_question_bar(ix, true, cx),
+            _ => None,
+        }
+    }
+
+    /// Air: an image's head: its path, and where else to open it.
+    fn render_picture_head(&self, path: &std::path::Path, cx: &mut Context<Self>) -> AnyElement {
+        let (open, reveal) = (path.to_path_buf(), path.to_path_buf());
+        super::agent_tab::head_line()
+            .justify_between()
+            .child(path_words(path, &self.root, cx))
+            .child(
+                h_flex()
+                    .flex_none()
+                    .gap_1()
+                    .child(Button::new("open-system").xsmall().ghost().label("Open in the system app").on_click(move |_, _, cx| cx.open_with_system(&open)))
+                    .child(Button::new("reveal").xsmall().ghost().label("Reveal in file manager").on_click(move |_, _, cx| super::file_tree::reveal(reveal.clone(), false, cx))),
+            )
+            .into_any_element()
+    }
+
+    /// Air: the agent's tab, its status and letter and a word: the rest is said in its head.
+    fn agent_tab_word(&self) -> SharedString {
+        let mut label = "Agent".to_string();
+        if let Some(letter) = self.agent_letter() {
+            label = format!("[{letter}] {label}");
+        }
+        if let Some((glyph, _)) = status_glyph(&self.agent.status) {
+            label = format!("{glyph} {label}");
+        }
+        label.into()
     }
 
     /// What a tab is called in its row: the agent's status and letter, what a

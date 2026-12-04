@@ -245,6 +245,10 @@ impl Render for BinaryView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (path, reveal) = (self.path.clone(), self.path.clone());
         if let Some(picture) = &self.picture {
+            // Air: its buttons are in its tab's head (`TaskView::render_head`).
+            if crate::state::air() {
+                return v_flex().size_full().child(div().flex_1().min_h_0().child(picture.clone()));
+            }
             return v_flex()
                 .size_full()
                 .child(
@@ -773,6 +777,9 @@ pub struct TaskView {
     tabs_placed: bool,
     /// How full the agent's context is, from 0 to 1, as the workspace last read it.
     pub context_fill: f32,
+    /// What the task is called in the list, told by the workspace as it draws the task: the agent's head says
+    /// that, not what the agent's terminal calls itself.
+    pub list_title: std::cell::RefCell<SharedString>,
     told_action: Option<(bool, String)>,
     /// Wakes the refresh loop: file events, actions, the fallback tick.
     refresh_tx: async_channel::Sender<()>,
@@ -1197,6 +1204,7 @@ impl TaskView {
             action: None,
             told_action: None,
             context_fill: 0.,
+            list_title: Default::default(),
             narrow: false,
             side_over: false,
             tabs_placed: false,
@@ -1875,6 +1883,26 @@ impl TaskView {
         }
     }
 
+    /// Air: the task's views are always among its tabs, Changes and History too: one closed before (in Classic)
+    /// comes back, at the end of the first pane, where its row shows it first. Not in a plain folder, nor before its
+    /// branch is read.
+    pub(super) fn ensure_views(&mut self) {
+        if !crate::state::air() || self.branch_info.plain || self.branch_info.head.is_empty() {
+            return;
+        }
+        for (title, kind) in [("Changes", TabKind::Changes), ("History", TabKind::History)] {
+            if !self.tabs.iter().any(|t| std::mem::discriminant(&t.kind) == std::mem::discriminant(&kind)) {
+                self.tabs.push(TabItem::new(title, kind));
+            }
+        }
+    }
+
+    /// The window's style changed (`Settings::style`): in Air, the task's views come back among its tabs.
+    pub fn set_air(&mut self, cx: &mut Context<Self>) {
+        self.ensure_views();
+        cx.notify();
+    }
+
     pub fn set_terminal_appearance(&mut self, appearance: &gpui_cn::terminal::TerminalAppearance, cx: &mut Context<Self>) {
         for tab in self.all_tabs() {
             if let TabKind::Terminal(view) = &tab.kind {
@@ -2249,6 +2277,8 @@ impl TaskView {
                 })
             }
             Some(TabKind::ServerLog(_) | TabKind::Resources(_)) => self.remove_tab(ix, window, cx),
+            // Air: the task's views stay.
+            Some(TabKind::Changes | TabKind::History) if !closable(&self.tabs[ix]) => {}
             Some(TabKind::File(_) | TabKind::Browser(_) | TabKind::Binary(_) | TabKind::Diff(_) | TabKind::Changes | TabKind::History) => {
                 self.remember_closed(ix, cx);
                 self.remove_tab(ix, window, cx)
@@ -2381,18 +2411,22 @@ impl TaskView {
     }
 
     /// Out of the tabs, and given back: a question's, kept while hidden.
+    /// The diff of Changes laid out and coloured goes: it is made again from what the task keeps when Changes is
+    /// next looked at.
+    fn release_changes(&mut self, cx: &mut Context<Self>) {
+        let diff = self.changes.read(cx).diff.clone();
+        diff.update(cx, |state, cx| state.set_files([], cx));
+        self.changes.update(cx, |changes, cx| {
+            changes.set_hunks(Rc::default(), cx);
+            changes.first_lines = Rc::default();
+        });
+        self.diff_stale = true;
+    }
+
     fn take_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> TabItem {
         let removed = self.tabs.remove(ix);
-        // The diff laid out and coloured goes with its tab; it is made
-        // again from what the task keeps when the tab is next looked at.
         if matches!(removed.kind, TabKind::Changes) {
-            let diff = self.changes.read(cx).diff.clone();
-            diff.update(cx, |state, cx| state.set_files([], cx));
-            self.changes.update(cx, |changes, cx| {
-                changes.set_hunks(Rc::default(), cx);
-                changes.first_lines = Rc::default();
-            });
-            self.diff_stale = true;
+            self.release_changes(cx);
         }
         // The server keeps every text it was given until told otherwise.
         if let TabKind::File(file) = &removed.kind {
@@ -2772,13 +2806,20 @@ impl Render for TaskView {
             .on_action(cx.listener(|this, _: &ShowBranches, window, cx| this.branches_dialog(window, cx)))
             .on_action(cx.listener(|this, _: &CompareFileWith, window, cx| this.compare_open_file(window, cx)))
             .map(|view| {
-                let main = v_flex().size_full().min_w_0().child(self.render_branch(cx)).children(self.render_off_default(cx)).children(self.render_off_own(cx)).child(div().flex_1().min_h_0().child(content));
+                // Air: what is told of the branch above its card.
+                let main = match crate::state::air() {
+                    true => v_flex().size_full().min_w_0().children(self.render_off_default(cx)).children(self.render_off_own(cx)).child(self.render_branch(cx)),
+                    false => v_flex().size_full().min_w_0().child(self.render_branch(cx)).children(self.render_off_default(cx)).children(self.render_off_own(cx)),
+                }
+                .child(div().flex_1().min_h_0().child(content));
                 let held = self.side != [None, None];
                 // Narrow, the side would leave the task too little: it is over it, on asking.
                 let body: AnyElement = if narrow || !held {
                     main.into_any_element()
                 } else {
                     h_resizable("task")
+                        // Air: no line, as between the sidebar and the task; a grip in the middle of the room between.
+                        .when(crate::state::air(), |group| group.with_handle_appearance(panes::grip()))
                         .on_resize(|state, _, cx| {
                             if let Some(width) = state.read(cx).sizes().get(1).copied() {
                                 cx.set_global(SidePanelWidth(width));
@@ -2787,10 +2828,22 @@ impl Render for TaskView {
                         .child(resizable_panel().child(main))
                         .child(
                             resizable_panel()
-                                .size(cx.try_global::<SidePanelWidth>().map_or(px(300.), |w| w.0))
-                                .size_range(px(200.)..px(640.))
+                                // Air: 460 px at first, from 360 to 560 px.
+                                .map(|panel| match crate::state::air() {
+                                    true => panel.size(cx.try_global::<SidePanelWidth>().map_or(px(460.), |w| w.0.clamp(px(360.), px(560.)))).size_range(px(360.)..px(560.)),
+                                    false => panel.size(cx.try_global::<SidePanelWidth>().map_or(px(300.), |w| w.0)).size_range(px(200.)..px(640.)),
+                                })
                                 .fixed()
-                                .child(self.render_side(cx)),
+                                // Air: off the grip as far as the task's cards are on its other side.
+                                .child(match crate::state::air() {
+                                    true => div()
+                                        .size_full()
+                                        .pl(panes::beside())
+                                        .bg(panels::bar_ground(cx))
+                                        .child(div().size_full().bg(cx.theme().background).child(self.render_side(cx)))
+                                        .into_any_element(),
+                                    false => self.render_side(cx),
+                                }),
                         )
                         .into_any_element()
                 };
@@ -3645,9 +3698,20 @@ mod diff_update_tests {
 }
 
 /// A tab's ×, a middle click on it and its Close: every tab but the agent's
-/// (a terminal or a chat).
+/// (a terminal or a chat), and in Air the task's views.
 fn closable(tab: &TabItem) -> bool {
-    !matches!(tab.agent, Some(Who::Main))
+    !matches!(tab.agent, Some(Who::Main)) && !(crate::state::air() && view_rank(tab).is_some())
+}
+
+/// Air: where a view of the task stands at the start of its pane's row, always there: its agent, Changes,
+/// History. None for the rest, the documents after them.
+fn view_rank(tab: &TabItem) -> Option<u8> {
+    match &tab.kind {
+        _ if tab.agent == Some(Who::Main) => Some(0),
+        TabKind::Changes => Some(1),
+        TabKind::History => Some(2),
+        _ => None,
+    }
 }
 
 /// Close others, to the right and all close without asking: files, pictures,
@@ -3655,6 +3719,7 @@ fn closable(tab: &TabItem) -> bool {
 /// tabs, files with unsaved edits and terminals stay.
 fn closed_in_bulk(tab: &TabItem, cx: &App) -> bool {
     !tab.pinned
+        && closable(tab)
         && match &tab.kind {
             TabKind::File(f) => !f.read(cx).dirty && f.read(cx).saving.is_none() && !f.read(cx).sql_busy() && !f.read(cx).sql_holds(cx),
             TabKind::Binary(_) | TabKind::Browser(_) | TabKind::Diff(_) | TabKind::ServerLog(_) | TabKind::Resources(_) | TabKind::Changes | TabKind::History => true,

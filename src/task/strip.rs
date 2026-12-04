@@ -49,7 +49,9 @@ impl AssetSource for Assets {
             "lock-open", "variable", "arrow-down-a-z", "house", "square-plus", "archive-restore", "archive",
             "git-branch-minus", "settings", "message-circle-question-mark", "copy", "folder-open", "square-terminal",
             "pencil", "trash", "file-plus", "pin", "pin-off", "columns-2", "rows-2", "pause", "star", "star-off",
-            "external-link", "rotate-ccw", "git-compare", "eye", "clock", "bot", "git-fork", "minus", "scissors", "clipboard-paste", "lightbulb", "send", "bookmark", "wand-sparkles", "database", "table", "layers", "ellipsis", "search", "server", "check", "loader-circle", "file-x", "activity",
+            "external-link", "rotate-ccw", "git-compare", "eye", "clock", "bot", "git-fork", "minus", "scissors", "clipboard-paste", "lightbulb", "send", "bookmark", "wand-sparkles", "database", "table", "layers", "notepad-text", "chevron-down", "chevron-right", "ellipsis", "search", "server", "check", "loader-circle", "file-x", "activity",
+            "git-pull-request", "git-pull-request-draft", "git-pull-request-closed", "git-merge", "message-square", "git-branch",
+            "maximize-2", "minimize-2", "panel-right-close", "panel-bottom-close", "panel-right",
         );
         Ok(Some(ours.into()))
     }
@@ -552,8 +554,8 @@ impl TaskView {
             .track_focus(&self.side_focus)
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| this.side_key(e, window, cx)))
             .size_full()
-            .border_l_2()
-            .border_color(border)
+            // Air: no line between the task and its side: they are apart by their grounds and the room between.
+            .when(!crate::state::air(), |side| side.border_l_2().border_color(border))
             .child(halves)
             .into_any_element()
     }

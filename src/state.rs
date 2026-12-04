@@ -272,6 +272,13 @@ pub struct Settings {
     /// How much room a row of the sidebar takes: "compact" (one line a
     /// task), "default", "comfortable" (a title on two lines).
     pub sidebar_density: String,
+    /// How the window is laid out: "" Classic, dense; "air" Air, with more
+    /// room, the sidebar's rows as cards sorted into questions, tasks and
+    /// reviews, and the task's parts plates on a darker ground.
+    pub style: String,
+    /// Air: pixels between a grip that is dragged (between regions, two
+    /// columns, a pane and the one under it) and the plates either side.
+    pub grip_room: u32,
     /// What the agent said shows under its task in Needs you, in the row's
     /// tooltip and in the notification.
     pub show_said: bool,
@@ -372,6 +379,22 @@ pub const SPACING: (u32, u32) = (50, 200);
 
 /// The pixels a terminal's padding may be.
 pub const TERMINAL_PADDING: (u32, u32) = (0, 48);
+/// Air: the room beside a grip, its least and most.
+pub const GRIP_ROOM: (u32, u32) = (0, 16);
+
+/// Air: half the room between two plates a grip parts: the room beside the grip and half the grip's 4.
+pub fn grip_half() -> f32 {
+    with_settings(|s| s.grip_room) as f32 + 2.
+}
+
+/// Air: the room between two plates, a grip parting them or not.
+pub fn plate_gap() -> f32 {
+    grip_half() * 2.
+}
+
+/// Air: the room between the window's edges (its sides, its title bar, its foot; the strip of the side's marks on the
+/// right) and the plates there. The right panel is a region of that edge, against the strip, not a plate off it.
+pub const AIR_EDGE: f32 = 10.;
 
 impl Default for Settings {
     fn default() -> Self {
@@ -411,6 +434,8 @@ impl Default for Settings {
             preview_tabs: true,
             show_side_worktrees: true,
             sidebar_density: "default".into(),
+            style: String::new(),
+            grip_room: 4,
             show_said: true,
             tab_limit: 12,
             tabs_in_side: false,
@@ -503,6 +528,7 @@ impl Settings {
         self.terminal_letter_spacing = self.terminal_letter_spacing.clamp(SPACING.0, SPACING.1);
         self.terminal_line_height = self.terminal_line_height.clamp(SPACING.0, SPACING.1);
         self.terminal_padding = self.terminal_padding.clamp(TERMINAL_PADDING.0, TERMINAL_PADDING.1);
+        self.grip_room = self.grip_room.clamp(GRIP_ROOM.0, GRIP_ROOM.1);
     }
 
     pub fn dark_theme(&self) -> &str {
@@ -685,6 +711,11 @@ pub fn settings() -> Settings {
     let loaded = load().settings;
     *SETTINGS.write().unwrap() = Some(loaded.clone());
     loaded
+}
+
+/// Whether the window is drawn in the Air style (`Settings::style`).
+pub fn air() -> bool {
+    with_settings(|s| s.style == "air")
 }
 
 /// One thing out of the settings, without a copy of them all.
@@ -1066,6 +1097,20 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 
 fn is_zero<T: Default + PartialEq>(n: &T) -> bool {
     *n == T::default()
+}
+
+#[cfg(test)]
+mod air_tests {
+    use super::*;
+
+    /// Air's room beside a grip: 4 at first, kept within its range.
+    #[test]
+    fn the_room_beside_a_grip_is_in_its_range() {
+        assert_eq!(serde_json::from_str::<Settings>("{}").unwrap().grip_room, 4);
+        let mut set: Settings = serde_json::from_str(r#"{"grip_room":40}"#).unwrap();
+        set.normalize();
+        assert_eq!(set.grip_room, GRIP_ROOM.1);
+    }
 }
 
 #[cfg(test)]

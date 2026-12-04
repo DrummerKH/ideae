@@ -382,6 +382,8 @@ pub struct Workspace {
     pub search: Entity<InputState>,
     /// The sidebar's list, for its scrollbar.
     pub sidebar_scroll: ScrollHandle,
+    /// The look the window's buttons were last placed for (macOS): Air's title bar is higher.
+    pub(crate) buttons_for_air: Option<bool>,
     /// The state as last written, to write only changes.
     /// The state as last written, and the number of the save that wrote it:
     /// a write that comes after a later one is dropped.
@@ -943,7 +945,7 @@ impl Workspace {
             hook_socket,
             _bridge: bridge,
             appearance,
-            sidebar_width: px(saved.sidebar_width.unwrap_or(260.)),
+            sidebar_width: px(saved.sidebar_width.unwrap_or(if saved.settings.style == "air" { 460. } else { 260. })),
             sidebar_rail: saved.sidebar_rail,
             sidebar_peek: false,
             peek_wait: Task::ready(()),
@@ -964,6 +966,7 @@ impl Workspace {
             desk: Default::default(),
             told_unlisted: saved.told_unlisted,
             sidebar_scroll: ScrollHandle::new(),
+            buttons_for_air: None,
             search: {
                 let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search tasks…"));
                 cx.subscribe(&search, |_, _, _: &InputEvent, cx| cx.notify()).detach();
@@ -3531,6 +3534,12 @@ impl Workspace {
             for view in self.views() {
                 view.update(cx, |t, cx| t.reload_gutters(cx));
             }
+        }
+        if old.style != new.style {
+            for view in self.views() {
+                view.update(cx, |t, cx| t.set_air(cx));
+            }
+            cx.refresh_windows();
         }
         if old.diff_ignore_whitespace != new.diff_ignore_whitespace {
             cx.set_global(crate::task::DiffWhitespace);

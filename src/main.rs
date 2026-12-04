@@ -109,6 +109,16 @@ const RAIL_WINDOW: Pixels = px(900.);
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // macOS: the window's buttons in the middle of the title bar, Air's higher one or Classic's; placed again only
+        // when the look changes.
+        #[cfg(target_os = "macos")]
+        {
+            let air = crate::state::air();
+            if self.buttons_for_air != Some(air) {
+                self.buttons_for_air = Some(air);
+                window.set_traffic_light_position(gpui_kit::point(px(9.), px(if air { 9. } else { 5. })));
+            }
+        }
         // Focus mode: the task's zoomed pane floats over the whole window, a
         // few pixels in from its edges so the rest still shows around it.
         let zoomed_pane = self.active_view().and_then(|task| task.update(cx, |t, cx| t.render_zoomed(cx)));
@@ -120,6 +130,16 @@ impl Render for Workspace {
         let quiet = presenting && shown.present_hide_readouts;
         self.sync_sysmon(&shown, window, cx);
         let rail = self.sidebar_is_rail() || window.viewport_size().width < RAIL_WINDOW;
+        // Air: the agent's head says what the list calls the task in view.
+        if let Some((pi, ti)) = self.active.as_ref().filter(|_| crate::state::air()).and_then(|a| self.find(a)) {
+            if let Some(view) = self.projects[pi].tasks[ti].view.as_ref() {
+                let title = self.task_title(pi, ti, cx);
+                let view = view.read(cx);
+                if view.list_title.borrow().as_ref() != title.as_str() {
+                    view.list_title.replace(title.into());
+                }
+            }
+        }
         let content = match (self.active_group.clone(), self.active_view()) {
             (Some(group), _) => self.render_group(&group, cx),
             // A variant has its siblings above it.
@@ -132,6 +152,8 @@ impl Render for Workspace {
             .bg(cx.theme().background)
             .child(
                 TitleBar::new()
+                    // Air: the title bar as high as before it was made lower (34, not 24), its buttons in its middle.
+                    .when(crate::state::air(), |bar| bar.h(px(34.)))
                     .on_close_window({
                         let this = cx.weak_entity();
                         move |_, window, cx| {
@@ -262,15 +284,35 @@ impl Render for Workspace {
                         };
                         h_resizable("workspace")
                             .with_state(&self.sidebar_split)
+                            // Air: no line between the sidebar and the task: the room between them parts them, a grip
+                            // in its middle.
+                            .when(crate::state::air(), |group| {
+                                group.with_handle_appearance(gpui_kit::component::resizable::resize_handle_appearance_grip())
+                            })
                             .on_drag(dragged(false))
                             .on_resize(dragged(true))
                             .child(
                                 resizable_panel()
                                     .size(if rail { self.rail_width } else { self.sidebar_width })
-                                    .size_range(sidebar::RAIL_MIN..px(520.))
+                                    // Air, up to 560 px.
+                                    .size_range(sidebar::RAIL_MIN..px(if crate::state::air() { 560. } else { 520. }))
                                     // Keeps its width when the window resizes.
                                     .fixed()
-                                    .child(if rail { self.render_rail(cx).into_any_element() } else { self.render_sidebar(cx).into_any_element() }),
+                                    .child(if rail {
+                                        self.render_rail(cx).into_any_element()
+                                    } else {
+                                        let air = crate::state::air();
+                                        // Air: its cards and blocks are its own room (8, with its zoom, in whole pixels) off
+                                        // its sides: moved so they are the window's edge room off its left edge and half the
+                                        // room between plates off the grip's middle, whatever the zoom.
+                                        let inset = crate::sidebar::air_inset(cx);
+                                        let (left, right) = (px(crate::state::AIR_EDGE) - inset, px(crate::state::grip_half()) - inset);
+                                        div()
+                                            .size_full()
+                                            .when(air, |sidebar| sidebar.relative().bg(cx.theme().muted))
+                                            .child(div().map(|inner| if air { inner.absolute().top_0().bottom_0().left(left).right(right) } else { inner.size_full() }).child(self.render_sidebar(cx)))
+                                            .into_any_element()
+                                    }),
                             )
                             .child(resizable_panel().child(content))
                             .into_any_element()

@@ -52,6 +52,50 @@ pub fn resize_handle_appearance() -> ResizeHandleRenderer {
     Rc::new(|handle, window, cx| Some(render_resize_handle(handle, window, cx)))
 }
 
+/// ideae patch: a grip in the middle of the room between two regions: no hairline, a short thick line always
+/// there to take hold of, brighter under the pointer and while it is held.
+pub fn resize_handle_appearance_grip() -> ResizeHandleRenderer {
+    Rc::new(|handle, window, cx| Some(render_grip(handle, window, cx)))
+}
+
+const GRIP_LENGTH: Pixels = px(100.);
+const GRIP_THICKNESS: Pixels = px(4.);
+
+fn render_grip(handle: &ResizeHandleContext, window: &mut Window, cx: &mut App) -> AnyElement {
+    let axis = handle.axis();
+    let target = match handle.state() {
+        ResizeHandleState::Idle => 0.3,
+        ResizeHandleState::Hovered => 0.55,
+        ResizeHandleState::Pressed => 0.7,
+        ResizeHandleState::Dragging => 0.85,
+    };
+    let motion = cx.theme().motion_tokens();
+    let policy = Transition::new(motion.duration_fast).easing(motion.easing_move.clone());
+    let opacity = transition("resizable-handle-grip-opacity", target, policy, window, cx).clamp(0., 1.);
+    let grip = div()
+        .flex_none()
+        .rounded(cx.theme().radius_full())
+        .bg(cx.theme().muted_foreground)
+        .opacity(opacity)
+        // Centred on the boundary itself, where the handle's pixel starts: as far from either side's edge.
+        .map(|grip| match axis {
+            Axis::Horizontal => grip.w(GRIP_THICKNESS).h(GRIP_LENGTH).ml(GRIP_THICKNESS * -0.5),
+            _ => grip.h(GRIP_THICKNESS).w(GRIP_LENGTH).mt(GRIP_THICKNESS * -0.5),
+        });
+    div()
+        .flex_none()
+        .flex()
+        .map(|line| match axis {
+            Axis::Horizontal => line.w(px(1.)).h_full().items_center(),
+            _ => line.h(px(1.)).w_full().items_start().justify_center(),
+        })
+        .child(match handle.edge() {
+            Some(_) => deferred(grip).into_any_element(),
+            None => grip.into_any_element(),
+        })
+        .into_any_element()
+}
+
 /// How long the indicator is at each level of engagement, and how solid.
 ///
 /// Idle draws nothing. The hairline is the resting appearance of a divider, and
