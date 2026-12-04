@@ -172,7 +172,7 @@ pub struct Family {
 
 /// The themes built in; the first is the one to start with. All but Ayu
 /// are the files of gpui-component (Apache-2.0), as they are there.
-pub const FAMILIES: [Family; 11] = [
+pub const FAMILIES: [Family; 12] = [
     Family { name: "Ayu", light: "Ayu Light", dark: "Ayu Dark", file: include_str!("../themes/ayu.json") },
     Family { name: "Catppuccin", light: "Catppuccin Latte", dark: "Catppuccin Mocha", file: include_str!("../themes/catppuccin.json") },
     Family { name: "Gruvbox", light: "Gruvbox Light", dark: "Gruvbox Dark", file: include_str!("../themes/gruvbox.json") },
@@ -184,6 +184,9 @@ pub const FAMILIES: [Family; 11] = [
     Family { name: "Rosé Pine", light: "Rosé Pine Dawn", dark: "Rosé Pine", file: include_str!("../themes/rose-pine.json") },
     Family { name: "Tokyo Night", light: "Tokyo Night Day", dark: "Tokyo Night", file: include_str!("../themes/tokyonight.json") },
     Family { name: "Islands", light: "Islands Light", dark: "Islands Dark", file: include_str!("../themes/islands.json") },
+    // The window in neutral grays, the code in Darcula's colors (orange keywords, yellow functions, purple fields,
+    // green strings); no light side of its own: One Light's.
+    Family { name: "Darcula", light: "One Light", dark: "Darcula", file: include_str!("../themes/darcula.json") },
 ];
 
 /// The families of the light and the dark side.
@@ -263,12 +266,13 @@ pub fn apply(appearance: Appearance, window: &mut Window, cx: &mut App) {
 
 /// Terminal colors for the current UI theme: its background and foreground,
 /// so the terminal sits flush with the panes, and Ayu's 16-color palette
-/// (Ghostty's "Ayu" / "Ayu Light").
+/// (Ghostty's "Ayu" / "Ayu Light") or Darcula's.
 pub fn terminal_colors(cx: &App) -> TerminalColors {
     let theme = Theme::global(cx);
     let palette = match (family(cx), theme.mode.is_dark()) {
         ("Ayu", true) => AYU_DARK.to_string(),
         ("Ayu", false) => AYU_LIGHT.to_string(),
+        ("Darcula", true) => DARCULA.to_string(),
         // The theme's own six colors, and their bright ones where it has them.
         _ => {
             let dim = theme.muted_foreground;
@@ -314,6 +318,29 @@ palette = 14=#95e6cb
 palette = 15=#ffffff
 cursor-color = #e6b450
 selection-background = #1b3a5b
+";
+
+/// Darcula's terminal: bright colors on its gray, as the screen shows them (sRGB).
+const DARCULA: &str = "\
+palette = 0=#000000
+palette = 1=#fd6c67
+palette = 2=#097e00
+palette = 3=#cdcb00
+palette = 4=#5597ef
+palette = 5=#fe76ff
+palette = 6=#39cbcc
+palette = 7=#bbbbbb
+palette = 8=#686868
+palette = 9=#fe8885
+palette = 10=#74fa61
+palette = 11=#fffb00
+palette = 12=#7faff4
+palette = 13=#fe9cff
+palette = 14=#6fdada
+palette = 15=#d4d4d4
+cursor-color = #c2c1c1
+selection-background = #00b7e3
+selection-foreground = #bbbbbb
 ";
 
 const AYU_LIGHT: &str = "\

@@ -758,7 +758,8 @@ whose it is.
   cannot be known. The app needs no X11 library but libxkbcommon on a Wayland
   system: libxcb and libxkbcommon-x11 are loaded only under X11.
 - Themes: Ayu, Catppuccin, Gruvbox, Solarized, Everforest, Flexoki, GitHub, One,
-  Rosé Pine, Tokyo Night and JetBrains' Islands, each light and dark. Settings has
+  Rosé Pine, Tokyo Night and JetBrains' Islands, each light and dark, and Darcula,
+  dark, with a terminal palette of its own (One Light its light side). Settings has
   the light one and the dark one apart, and whether the window is light, dark or
   follows the system.
 - Text (Settings → General): the code font (Fira Code or JetBrains Mono, which

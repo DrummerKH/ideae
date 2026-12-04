@@ -12,6 +12,7 @@ The others are made here from the colors of the originals, the window's and the 
 - `rose-pine.json`: [Rosé Pine](https://github.com/rose-pine) and its Dawn (MIT, `LICENSE-MIT`)
 - `tokyonight.json`: Night and Day of [tokyonight.nvim](https://github.com/folke/tokyonight.nvim) (Apache-2.0)
 - `islands.json`: Islands Light and Dark of [IntelliJ](https://github.com/JetBrains/intellij-community/tree/master/platform/platform-resources/src/themes/islands) (Apache-2.0), with its Light and Islands Dark editor schemes
+- `darcula.json`: the window in neutral grays, the code in the colors of the Darcula editor scheme of [IntelliJ](https://github.com/JetBrains/intellij-community) (Apache-2.0); its light side is One Light
 
 A theme is offered in the app when it is listed in `FAMILIES` in
 `src/theme.rs`, with the names of its light and its dark side.
