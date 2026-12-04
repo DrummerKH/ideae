@@ -17,6 +17,9 @@ pub struct ChangesView {
     /// File counts for both scopes, and the base branch, for the toggle.
     pub(super) counts: (usize, usize),
     pub(super) base: Option<String>,
+    /// The task was out of view and counted its changes alone: the diff is
+    /// of before until its refresh in view, drawn faint meanwhile.
+    pub(super) outdated: bool,
     /// First changed line per file in the diff shown, for "open".
     pub(super) first_lines: Rc<HashMap<String, u32>>,
     /// The single changes of the diff shown: each can be taken back or
@@ -78,6 +81,7 @@ impl ChangesView {
             scope: DiffScope::Uncommitted,
             counts: (0, 0),
             base: None,
+            outdated: false,
             first_lines: Rc::default(),
             selection: None,
             task,
@@ -755,6 +759,7 @@ impl Render for ChangesView {
             )
             .children(self.render_review(cx))
             .child(div().id("changes-diff").key_context("Changes").relative().flex_1().min_h_0()
+                .when(self.outdated, |this| this.opacity(0.5))
                 .child(crate::zoom::wheel(crate::zoom::Kind::Changes))
                 .on_action(cx.listener(|this, _: &NextChange, _, cx| this.step_change(true, cx)))
                 .on_action(cx.listener(|this, _: &PrevChange, _, cx| this.step_change(false, cx)))

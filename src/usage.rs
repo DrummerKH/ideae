@@ -12,27 +12,19 @@ use gpui_kit::component::{ActiveTheme as _, v_flex};
 use gpui_kit::*;
 use serde_json::Value;
 
-/// The agent's latest answer, in its own words: what it says it did.
+/// The agent's latest answer, in its own words: what it says it did. Read
+/// on from where the last read of the transcript ended.
 pub fn last_answer(path: &Path) -> Option<String> {
-    let file = std::fs::File::open(path).ok()?;
-    let mut last = None;
-    for line in BufReader::new(file).lines().map_while(Result::ok) {
-        if !line.contains("\"assistant\"") {
-            continue;
-        }
-        let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
-        // Not what a subagent told the agent.
-        if v["type"] != "assistant" || v["isSidechain"] == true {
-            continue;
-        }
-        let text: Vec<&str> =
-            v["message"]["content"].as_array().into_iter().flatten().filter(|c| c["type"] == "text").filter_map(|c| c["text"].as_str()).collect();
-        let text = text.join("\n").trim().to_string();
-        if !text.is_empty() {
-            last = Some(text);
-        }
+    with_tail(path, |tail| tail.answer.clone()).flatten()
+}
+
+/// An answer's text, when `v` is one of the agent's own (not what a subagent told it).
+fn answer_text(v: &Value) -> Option<String> {
+    if v["type"] != "assistant" || v["isSidechain"] == true {
+        return None;
     }
-    last
+    let text: Vec<&str> = v["message"]["content"].as_array().into_iter().flatten().filter(|c| c["type"] == "text").filter_map(|c| c["text"].as_str()).collect();
+    Some(text.join("\n").trim().to_string()).filter(|text| !text.is_empty())
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -113,6 +105,7 @@ struct Tail {
     context: u64,
     model: String,
     used: u64,
+    answer: Option<String>,
 }
 
 /// The transcripts read lately, by path. A few bytes per answer; the ones
@@ -123,10 +116,13 @@ const TAILS_KEPT: usize = 48;
 
 impl Tail {
     fn take(&mut self, line: &[u8]) {
-        if memchr(line, b"\"usage\"").is_none() {
+        if memchr(line, b"\"usage\"").is_none() && memchr(line, b"\"assistant\"").is_none() {
             return;
         }
         let Ok(v) = serde_json::from_slice::<Value>(line) else { return };
+        if let Some(text) = answer_text(&v) {
+            self.answer = Some(text);
+        }
         let message = &v["message"];
         let u = &message["usage"];
         if v["type"] != "assistant" || !u.is_object() {
@@ -165,6 +161,10 @@ fn memchr(hay: &[u8], needle: &[u8]) -> Option<usize> {
 /// What a session has used. Slow for a long one the first time only: not
 /// for the UI thread.
 pub fn read(path: &Path) -> Option<Usage> {
+    with_tail(path, Tail::usage)
+}
+
+fn with_tail<T>(path: &Path, what: impl FnOnce(&Tail) -> T) -> Option<T> {
     use std::io::Seek as _;
     let mut file = std::fs::File::open(path).ok()?;
     let length = file.metadata().ok()?.len();
@@ -190,7 +190,7 @@ pub fn read(path: &Path) -> Option<Usage> {
             }
         }
     }
-    let usage = tail.usage();
+    let usage = what(&tail);
     tail.used = READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut tails = TAILS.lock().unwrap_or_else(|e| e.into_inner());
     let tails = tails.get_or_insert_with(HashMap::new);

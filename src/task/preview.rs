@@ -188,6 +188,25 @@ pub(super) struct Preview {
     pub quiet: Option<Side>,
     /// The line the text goes to once it is laid out, back from the drawing alone.
     pub to_line: Option<usize>,
+    /// Markdown's pictures, by their link as written: let go of when the
+    /// text no longer has them, or the preview goes.
+    pub images: Arc<std::sync::Mutex<HashMap<String, gpui_kit::Resource>>>,
+}
+
+impl Preview {
+    /// Lets go of the pictures of links `text` no longer has; all with None.
+    pub(super) fn release_images(&self, text: Option<&str>, cx: &mut App) {
+        let gone: Vec<gpui_kit::Resource> = {
+            let mut images = self.images.lock().unwrap_or_else(|e| e.into_inner());
+            let kept = |link: &String| text.is_some_and(|text| text.contains(link.as_str()));
+            let gone = images.iter().filter(|(link, _)| !kept(link)).map(|(_, resource)| resource.clone()).collect();
+            images.retain(|link, _| kept(link));
+            gone
+        };
+        for resource in gone {
+            crate::picture::release(&ImageSource::Resource(resource), cx);
+        }
+    }
 }
 
 /// One side of Markdown shown beside its text.
@@ -199,7 +218,7 @@ pub(super) enum Side {
 
 impl Default for Preview {
     fn default() -> Self {
-        Preview { look: Look::Code, drawn: None, table: None, task: Task::ready(()), focus: None, picture: None, markdown: None, followed: None, seen: None, quiet: None, to_line: None }
+        Preview { look: Look::Code, drawn: None, table: None, task: Task::ready(()), focus: None, picture: None, markdown: None, followed: None, seen: None, quiet: None, to_line: None, images: Arc::default() }
     }
 }
 
@@ -258,6 +277,7 @@ impl FileView {
             self.preview.table = None;
             self.preview.picture = None;
             self.preview.markdown = None;
+            self.preview.release_images(None, cx);
             self.preview.followed = None;
             self.preview.task = Task::ready(());
         } else {
@@ -388,6 +408,7 @@ impl FileView {
         let state = match self.preview.markdown.clone() {
             Some((state, shown)) => {
                 if shown != version {
+                    self.preview.release_images(Some(&text), cx);
                     state.update(cx, |s, cx| s.set_text(&text, cx));
                     self.preview.quiet = Some(Side::Drawing);
                     self.preview.markdown = Some((state.clone(), version));
@@ -407,9 +428,18 @@ impl FileView {
             }
         };
         let (task, dir) = (self.task.clone(), self.path.parent().map(PathBuf::from).unwrap_or_default());
-        let images = dir.clone();
+        let (images, used) = (dir.clone(), self.preview.images.clone());
         TextView::new(&state)
-            .image_source(move |uri| preview_image(&images, uri))
+            .image_source(move |uri| {
+                let image = preview_image(&images, uri);
+                if let ImageSource::Resource(resource) = &image {
+                    let mut used = used.lock().unwrap_or_else(|e| e.into_inner());
+                    if !used.contains_key(uri.as_ref()) {
+                        used.insert(uri.to_string(), resource.clone());
+                    }
+                }
+                image
+            })
             .markdown_block_parser(|node, _| match node {
                 gpui_kit::component::text::markdown_ast::Node::Code(code) if code.lang.as_deref().is_some_and(|lang| lang.eq_ignore_ascii_case("mermaid")) => {
                     Some(gpui_kit::component::text::MarkdownNode::new("mermaid", ()).text(code.value.clone()))
@@ -776,9 +806,11 @@ enum Diagram {
 }
 
 /// Diagrams drawn, by their source and colors; bounded, as the pictures of
-/// diffs are: past this many it starts again.
-static DIAGRAMS: std::sync::Mutex<Option<HashMap<u64, Diagram>>> = std::sync::Mutex::new(None);
+/// diffs are.
+static DIAGRAMS: std::sync::Mutex<Option<crate::picture::Kept<u64, Diagram>>> = std::sync::Mutex::new(None);
 const MOST_DIAGRAMS: usize = 32;
+/// Up to 16 MB each, at 2048 pixels on a side.
+const DIAGRAM_BYTES: usize = 32 << 20;
 /// A diagram's pixels on its longer side: twice its size, at most this.
 const DIAGRAM_PIXELS: std::ops::RangeInclusive<f32> = 0.0..=2048.0;
 
@@ -791,13 +823,10 @@ fn diagram(source: &str, cx: &mut App) -> AnyElement {
     let key = hasher.finish();
     let known = {
         let mut kept = DIAGRAMS.lock().unwrap_or_else(|e| e.into_inner());
-        let kept = kept.get_or_insert_with(HashMap::default);
-        let known = kept.get(&key).cloned();
+        let kept = kept.get_or_insert_with(|| crate::picture::Kept::new(MOST_DIAGRAMS, DIAGRAM_BYTES));
+        let known = kept.get(&key);
         if known.is_none() {
-            if kept.len() >= MOST_DIAGRAMS {
-                kept.retain(|_, d| matches!(d, Diagram::Drawing));
-            }
-            kept.insert(key, Diagram::Drawing);
+            kept.reading(key, Diagram::Drawing);
         }
         known
     };
@@ -808,14 +837,20 @@ fn diagram(source: &str, cx: &mut App) -> AnyElement {
                 let source = source.to_string();
                 let drawn = cx.background_spawn(async move { mermaid_svg(&source, &colors).and_then(|svg| rasterize(&svg, std::path::Path::new(""), DIAGRAM_PIXELS, None)) });
                 cx.spawn(async move |cx| {
-                    let diagram = match drawn.await {
-                        Ok(picture) => Diagram::Drawn(Arc::new(picture)),
-                        Err(why) => Diagram::Failed(why.into()),
+                    let (diagram, pixels) = match drawn.await {
+                        Ok(picture) => {
+                            let pixels = picture.image.clone();
+                            (Diagram::Drawn(Arc::new(picture)), Some(pixels))
+                        }
+                        Err(why) => (Diagram::Failed(why.into()), None),
                     };
-                    if let Some(kept) = DIAGRAMS.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
-                        kept.insert(key, diagram);
-                    }
-                    cx.update(|cx| cx.refresh_windows());
+                    let gone = DIAGRAMS.lock().unwrap_or_else(|e| e.into_inner()).as_mut().map(|kept| kept.put_read(key, diagram, pixels)).unwrap_or_default();
+                    cx.update(|cx| {
+                        for image in gone {
+                            cx.drop_image(image, None);
+                        }
+                        cx.refresh_windows()
+                    });
                 })
                 .detach();
             }

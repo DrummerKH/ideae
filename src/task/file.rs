@@ -51,6 +51,7 @@ pub struct FileView {
     /// The cursor's column, for the navigation history to come back to.
     pub(super) cursor_col: u32,
     pub(super) _blame: Task<()>,
+    pub(super) _reload: Task<()>,
     /// Blame shown by every line, in the gutter; made from `blame` once.
     pub(super) annotate: bool,
     pub(super) annotations: Option<Rc<gpui_kit::base::input::GutterNotes>>,
@@ -430,15 +431,48 @@ impl FileView {
         }
     }
 
+    /// The text made what is on disk: compared with the editor's off the UI
+    /// thread (an agent's every write comes here), applied when it is.
     pub(super) fn reload(&mut self, content: String, window: &mut Window, cx: &mut Context<Self>) {
+        let old = self.editor.read(cx).text().clone();
+        let asked_at = self.edit_version;
+        let plan = cx.background_spawn(async move {
+            let old = old.to_string();
+            let print = Print::of(&content);
+            let shift = crate::edit::LineShift::of(&old, &content);
+            let (from, to) = crate::edit::changed_part(&old, &content);
+            (content, print, shift, from, to)
+        });
+        // A later reload replaces this one: its parts are of the same text.
+        self._reload = cx.spawn_in(window, async move |this, cx| {
+            let (content, print, shift, from, to) = plan.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                // Typed meanwhile: both sides changed, the user chooses.
+                if this.edit_version != asked_at {
+                    this.conflict = true;
+                    return cx.notify();
+                }
+                this.apply_reload(content, print, shift, from, to, window, cx);
+            });
+        });
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn apply_reload(
+        &mut self,
+        content: String,
+        print: Print,
+        shift: crate::edit::LineShift,
+        from: std::ops::Range<usize>,
+        to: std::ops::Range<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.edit_version += 1;
-        self.saved = Print::of(&content);
+        self.saved = print;
         self.conflict = false;
-        let content_for_lsp = content.clone();
         self.editor.update(cx, |state, cx| {
             // What you were looking at stays where it went in the new text.
-            let old = state.text().to_string();
-            let shift = crate::edit::LineShift::of(&old, &content);
             let moved = |at: Position| Position::new(shift.row(at.line as usize) as u32, at.character);
             let cursor = moved(state.cursor_position());
             let selected = state.selected_range();
@@ -452,7 +486,6 @@ impl FileView {
             state.forget_folds_to_restore();
             // It was about a place of the text that went.
             state.clear_hover_state(cx);
-            let (from, to) = crate::edit::changed_part(&old, &content);
             state.replace_from_outside(from, content.get(to).unwrap_or_default(), window, cx);
             // Not `set_cursor_position`, which takes the keyboard: the file may
             // be reloading in a task out of view, as its agent writes it.
@@ -472,33 +505,37 @@ impl FileView {
             self.lsp_version += 1;
             let (path, version) = (self.path.clone(), self.lsp_version);
             cx.background_spawn(crate::procs::on_thread(move || {
-                let _ = client.did_change(&path, version, &content_for_lsp);
+                let _ = client.did_change(&path, version, &content);
             }))
             .detach();
         }
         cx.notify();
     }
 
+    /// Read off the UI thread, here or on a remote task's host.
     pub(super) fn reload_from_disk(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // A remote task's file comes from its host off the UI thread.
-        if crate::hosts::is_remote(&self.path) {
-            let path = self.path.clone();
-            cx.spawn_in(window, async move |this, cx| {
-                let read = cx.background_spawn(async move { (crate::hostfs::read_to_string(&path), mtime(&path)) }).await;
-                if let (Ok(content), mtime) = read {
-                    let _ = this.update_in(cx, |this, window, cx| {
-                        this.disk_mtime = mtime;
-                        this.reload(content, window, cx);
-                    });
-                }
-            })
-            .detach();
-            return;
-        }
-        if let Ok(content) = std::fs::read_to_string(&self.path) {
-            self.disk_mtime = mtime(&self.path);
-            self.reload(content, window, cx);
-        }
+        let path = self.path.clone();
+        let asked_at = self.edit_version;
+        cx.spawn_in(window, async move |this, cx| {
+            let read = cx
+                .background_spawn(async move {
+                    let mtime = mtime(&path);
+                    let content = if crate::hosts::is_remote(&path) { crate::hostfs::read_to_string(&path).ok() } else { std::fs::read_to_string(&path).ok() };
+                    (content, mtime)
+                })
+                .await;
+            if let (Some(content), mtime) = read {
+                let _ = this.update_in(cx, |this, window, cx| {
+                    // Typed while it was read: what was typed stays.
+                    if this.edit_version != asked_at {
+                        return;
+                    }
+                    this.disk_mtime = mtime;
+                    this.reload(content, window, cx);
+                });
+            }
+        })
+        .detach();
     }
 
     pub fn load_blame(&mut self, cx: &mut Context<Self>) {

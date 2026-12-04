@@ -10,6 +10,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use crate::picture::Kept;
+
 use gpui_kit::{AnyElement, App, AppContext as _, InteractiveElement as _, TestSupportExt as _, Image, ImageFormat, ImageSource, IntoElement, ObjectFit, ParentElement, SharedString, Styled, StyledImage as _, Window, div, img, px};
 use gpui_kit::component::{ActiveTheme, diff::DiffFile, h_flex, v_flex};
 
@@ -39,17 +41,13 @@ fn blobs(headers: &[SharedString]) -> (Option<String>, Option<String>) {
 }
 
 /// One side's picture, loaded.
+/// Decoded here, off the UI thread, rather than by gpui: its pixels are
+/// then this cache's to let go of.
 #[derive(Clone)]
 struct Picture {
-    image: Drawn,
+    image: Arc<gpui_kit::RenderImage>,
     size: Option<(f32, f32)>,
     bytes: usize,
-}
-
-#[derive(Clone)]
-enum Drawn {
-    Image(Arc<Image>),
-    Pixels(Arc<gpui_kit::RenderImage>),
 }
 
 /// How a side is drawn: a picture's own format, or an SVG drawn here,
@@ -69,9 +67,11 @@ enum Slot {
 }
 
 /// Pictures read, by repository and blob (or worktree file and the blob git
-/// worked out for it). Bounded: past this many it starts again.
-static KEPT: Mutex<Option<HashMap<String, Slot>>> = Mutex::new(None);
+/// worked out for it).
+static KEPT: Mutex<Option<Kept<String, Slot>>> = Mutex::new(None);
 const MOST_KEPT: usize = 48;
+/// The pixels kept, not the files: a 24 MB PNG can be a gigabyte drawn.
+const KEPT_BYTES: usize = 32 << 20;
 /// An SVG's side is drawn this large on its longer side: twice the box it is
 /// shown in, less than 1 MB.
 const SVG_PIXELS: std::ops::RangeInclusive<f32> = 480.0..=480.0;
@@ -118,17 +118,18 @@ impl Source {
     }
 }
 
-fn picture(bytes: Vec<u8>, format: Format, dir: &Path) -> Option<Picture> {
+fn picture(bytes: Vec<u8>, format: Format, dir: &Path, svg: gpui_kit::SvgRenderer) -> Option<Picture> {
     let len = bytes.len();
     let format = match format {
         Format::Image(format) => format,
         Format::Svg(ink) => {
             let drawn = crate::task::rasterize_svg(&String::from_utf8_lossy(&bytes), dir, SVG_PIXELS, Some(&ink)).ok()?;
-            return Some(Picture { image: Drawn::Pixels(drawn.image), size: Some(drawn.size), bytes: len });
+            return Some(Picture { image: drawn.image, size: Some(drawn.size), bytes: len });
         }
     };
-    let size = image::ImageReader::new(std::io::Cursor::new(&bytes)).with_guessed_format().ok().and_then(|reader| reader.into_dimensions().ok());
-    Some(Picture { image: Drawn::Image(Arc::new(Image::from_bytes(format, bytes))), size: size.map(|(w, h)| (w as f32, h as f32)), bytes: len })
+    let image = Image::from_bytes(format, bytes).to_image_data(svg).ok()?;
+    let size = (image.frame_count() > 0).then(|| image.size(0)).map(|size| (size.width.0 as f32, size.height.0 as f32));
+    Some(Picture { image, size, bytes: len })
 }
 
 /// The picture of a side if it is read; else starts reading it and has the
@@ -140,22 +141,27 @@ fn side(source: Source, format: Format, cx: &mut App) -> Slot {
     };
     {
         let mut kept = KEPT.lock().unwrap();
-        let kept = kept.get_or_insert_with(HashMap::new);
+        let kept = kept.get_or_insert_with(|| Kept::new(MOST_KEPT, KEPT_BYTES));
         if let Some(slot) = kept.get(&key) {
-            return slot.clone();
+            return slot;
         }
-        if kept.len() >= MOST_KEPT {
-            kept.retain(|_, slot| matches!(slot, Slot::Loading));
-        }
-        kept.insert(key.clone(), Slot::Loading);
+        kept.reading(key.clone(), Slot::Loading);
     }
-    let read = cx.background_spawn(async move { source.read().and_then(|bytes| picture(bytes, format, &source.root)) });
+    let svg = cx.svg_renderer();
+    let read = cx.background_spawn(async move { source.read().and_then(|bytes| picture(bytes, format, &source.root, svg)) });
     cx.spawn(async move |cx| {
         let slot = read.await.map_or(Slot::Missing, Slot::Ready);
-        if let Some(kept) = KEPT.lock().unwrap().as_mut() {
-            kept.insert(key, slot);
-        }
-        cx.update(|cx| cx.refresh_windows());
+        let pixels = match &slot {
+            Slot::Ready(picture) => Some(picture.image.clone()),
+            _ => None,
+        };
+        let gone = KEPT.lock().unwrap().as_mut().map(|kept| kept.put_read(key, slot, pixels)).unwrap_or_default();
+        cx.update(|cx| {
+            for image in gone {
+                cx.drop_image(image, None);
+            }
+            cx.refresh_windows()
+        });
     })
     .detach();
     Slot::Loading
@@ -275,10 +281,7 @@ pub fn render(file: &DiffFile, split: bool, root: &Path, worktree: bool, window:
             Some(Slot::Ready(p)) => {
                 let size = p.size.map(|(w, h)| format!(" · {}×{}", w.round(), h.round())).unwrap_or_default();
                 (
-                    img(match p.image.clone() {
-                        Drawn::Image(image) => ImageSource::from(image),
-                        Drawn::Pixels(pixels) => ImageSource::Render(pixels),
-                    })
+                    img(ImageSource::Render(p.image.clone()))
                     .size_full().object_fit(ObjectFit::ScaleDown).into_any_element(),
                     format!("{name}{size} · {}", crate::task::human_size(p.bytes as u64)),
                 )

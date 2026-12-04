@@ -229,6 +229,27 @@ fn write() -> std::io::Result<()> {
     std::fs::rename(&tmp, &path)
 }
 
+/// Bytes sealed for this machine and user, as the values above are: a file
+/// of their own (what a login shell exported), a salt of its own.
+pub fn seal_bytes(what: &str, plain: &[u8]) -> Option<Vec<u8>> {
+    let random = SystemRandom::new();
+    let mut head = [0u8; 32 + 12];
+    random.fill(&mut head).ok()?;
+    let (salt, nonce) = head.split_at(32);
+    let mut body = plain.to_vec();
+    key(salt).seal_in_place_append_tag(Nonce::try_assume_unique_for_key(nonce).ok()?, Aad::from(what.as_bytes()), &mut body).ok()?;
+    Some([head.as_slice(), &body].concat())
+}
+
+/// What [`seal_bytes`] sealed, here; none from another machine or user, or changed.
+pub fn open_bytes(what: &str, sealed: &[u8]) -> Option<Vec<u8>> {
+    let (head, body) = (sealed.get(..44)?, sealed.get(44..)?);
+    let (salt, nonce) = head.split_at(32);
+    let mut body = body.to_vec();
+    let plain = key(salt).open_in_place(Nonce::try_assume_unique_for_key(nonce).ok()?, Aad::from(what.as_bytes()), &mut body).ok()?;
+    Some(plain.to_vec())
+}
+
 /// A variable whose value is a secret by its name: an API key, a token.
 pub fn secret_name(name: &str) -> bool {
     let name = name.to_ascii_uppercase();
@@ -240,6 +261,19 @@ pub use ideae_core::env::command_value;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn sealed_bytes_open_here_and_only_as_what_they_were() {
+        let plain = "PATH=/opt/bin\0GITHUB_TOKEN=секрет 🎉".as_bytes();
+        let sealed = super::seal_bytes("shell-env v1", plain).unwrap();
+        assert!(!sealed.windows(5).any(|w| w == b"TOKEN"));
+        assert_eq!(super::open_bytes("shell-env v1", &sealed).as_deref(), Some(plain));
+        assert_eq!(super::open_bytes("other", &sealed), None);
+        let mut changed = sealed.clone();
+        *changed.last_mut().unwrap() ^= 1;
+        assert_eq!(super::open_bytes("shell-env v1", &changed), None);
+        assert_eq!(super::open_bytes("shell-env v1", &sealed[..20]), None);
+    }
+
     use base64::Engine as _;
 
     #[test]

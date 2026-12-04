@@ -133,17 +133,18 @@ pub fn taken_in(store: u64) -> u64 {
 /// taken before the model took in another window's changes (`taken_in`
 /// then) is not brought: the save after it is.
 /// `aside`: tasks the snapshot leaves out while they are busy, kept in the
-/// store as they were.
-pub fn sync(state: &mut State, taken_in: u64, aside: &[std::path::PathBuf]) {
+/// store as they were. False: the store does not have it yet, the same
+/// snapshot is to be brought again.
+pub fn sync(state: &mut State, taken_in: u64, aside: &[std::path::PathBuf]) -> bool {
     let all = match as_machine(state) {
         Ok(all) => all,
         Err(e) => {
             eprintln!("ideae: the store not brought up to date: {e}");
-            return;
+            return false;
         }
     };
     let (local, remote) = split(all);
-    sync_local(state, taken_in, aside, local);
+    let brought = sync_local(state, taken_in, aside, local);
     #[cfg(unix)]
     {
         // Over ssh: not on the thread that saves (a save may be on the UI thread), in order.
@@ -154,6 +155,7 @@ pub fn sync(state: &mut State, taken_in: u64, aside: &[std::path::PathBuf]) {
     }
     #[cfg(not(unix))]
     let _ = remote;
+    brought
 }
 
 /// This machine's own: its projects (none of another machine), the crew,
@@ -170,15 +172,15 @@ fn split(mut all: Machine) -> (Machine, std::collections::BTreeMap<String, Machi
     (all, remote)
 }
 
-fn sync_local(state: &mut State, taken_in: u64, aside: &[std::path::PathBuf], mut wanted: Machine) {
+fn sync_local(state: &mut State, taken_in: u64, aside: &[std::path::PathBuf], mut wanted: Machine) -> bool {
     // What it changed, worked out under the lock (in memory); the daemon asked out of it.
     let mut held = HELD.lock().unwrap();
-    let Some(h) = held.as_mut() else { return };
+    let Some(h) = held.as_mut() else { return true };
     if taken_in != h.taken_in {
         if taken_in != 0 {
             state.machine_rev = h.seen.rev;
         }
-        return;
+        return false;
     }
     for path in aside {
         let Some((pi, ti)) = h.seen.projects.iter().enumerate().find_map(|(pi, p)| p.tasks.iter().position(|t| &t.path == path).map(|ti| (pi, ti))) else { continue };
@@ -217,14 +219,14 @@ fn sync_local(state: &mut State, taken_in: u64, aside: &[std::path::PathBuf], mu
             asked.and_then(|out| serde_json::from_slice::<Synced>(&out).map_err(|e| e.to_string())).map(|s| (s.rev, s.refused))
         }
     };
-    let Some(h) = held.as_mut() else { return };
+    let Some(h) = held.as_mut() else { return true };
     let (rev, refused) = match synced {
         Ok(synced) => synced,
         Err(e) => {
             eprintln!("ideae: the store not brought up to date: {e}");
             // Not in the store: state.json alone has it, the next start takes it from there.
             state.machine_rev = 0;
-            return;
+            return false;
         }
     };
     for refused in &refused {
@@ -251,6 +253,7 @@ fn sync_local(state: &mut State, taken_in: u64, aside: &[std::path::PathBuf], mu
         h.seen = seen;
     }
     state.machine_rev = rev;
+    refused.is_empty()
 }
 
 /// `seen`'s tasks with the ids `before` knew them by; new ones as yet
@@ -571,6 +574,15 @@ pub fn flush_remote(at_most: std::time::Duration) {
 
 /// What the window changed of each machine's projects it shows, brought
 /// to its store (its daemon there connected, and taken in once).
+/// A machine's store that was not brought up to date (its link down, not
+/// connected yet): the next save is to bring it, changed or not.
+static REMOTE_OWED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether a save since the last call left another machine's store behind.
+pub fn remote_owed() -> bool {
+    REMOTE_OWED.swap(false, std::sync::atomic::Ordering::SeqCst)
+}
+
 #[cfg(unix)]
 fn sync_remote(taken_in: u64, aside: &[std::path::PathBuf], remote: std::collections::BTreeMap<String, Machine>) {
     // A snapshot from before the model took something in is not brought (the next save is);
@@ -579,7 +591,10 @@ fn sync_remote(taken_in: u64, aside: &[std::path::PathBuf], remote: std::collect
         return;
     }
     for (host, mut wanted) in remote {
-        let Some((daemon, base)) = HOSTS.lock().unwrap().get(&host).filter(|t| t.taken).map(|t| (t.daemon.clone(), shown(&t.seen, &wanted.projects.iter().map(|p| p.path.clone()).collect::<Vec<_>>()))) else { continue };
+        let Some((daemon, base)) = HOSTS.lock().unwrap().get(&host).filter(|t| t.taken).map(|t| (t.daemon.clone(), shown(&t.seen, &wanted.projects.iter().map(|p| p.path.clone()).collect::<Vec<_>>()))) else {
+            REMOTE_OWED.store(true, std::sync::atomic::Ordering::SeqCst);
+            continue;
+        };
         // Its tasks busy here (connecting, being made) as the store has them.
         for path in aside.iter().filter(|p| crate::hosts::split(p).is_some_and(|(h, _)| h == host)) {
             let found = base.projects.iter().find_map(|p| p.tasks.iter().position(|t| &t.path == path).map(|ti| (p.path.clone(), ti, p.tasks[ti].clone())));
@@ -625,7 +640,10 @@ fn sync_remote(taken_in: u64, aside: &[std::path::PathBuf], remote: std::collect
                 // What the store gave (new tasks' ids, slots) and others' changes meanwhile.
                 tell(Some(host));
             }
-            Err(e) => eprintln!("ideae: the store of {host} not brought up to date: {e}"),
+            Err(e) => {
+                eprintln!("ideae: the store of {host} not brought up to date: {e}");
+                REMOTE_OWED.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
         }
     }
 }

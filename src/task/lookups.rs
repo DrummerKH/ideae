@@ -260,7 +260,7 @@ impl TaskView {
                 let f = file.read(cx);
                 (f.path.clone(), f.editor.clone())
             };
-            let content = editor.read(cx).text().to_string();
+            let content = editor.read(cx).text().clone();
             self.attach_lsp(&path, content, &editor, &file, cx);
         }
     }

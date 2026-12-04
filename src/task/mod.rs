@@ -7,7 +7,7 @@ use std::{
 };
 
 use gpui_cn::terminal::{
-    LocalTerminalOptions, Terminal, TerminalConfig, TerminalEvent, TerminalState, WorkingDirectory,
+    EngineOptions, LocalTerminalOptions, Terminal, TerminalConfig, TerminalEvent, TerminalState, WorkingDirectory,
 };
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _, StyledExt as _, h_flex,
@@ -185,6 +185,15 @@ pub(crate) enum FrontTab {
     Changes,
     History,
     Shell,
+}
+
+/// The window's engine of every terminal of a task, the agents' first of
+/// all. Ghostty's 10 MB of scrollback and 10 MB of pictures are kept for
+/// each, and an agent at work never parks its terminal to let go of them:
+/// a few dozen of them held hundreds of MB. 4 MB is still thousands of
+/// lines of a wide terminal; a program that wants more has a pager.
+pub(crate) fn terminal_engine() -> EngineOptions {
+    EngineOptions::default().with_scrollback_bytes(4 << 20).with_image_storage_bytes(2 << 20)
 }
 
 pub struct BinaryView {
@@ -537,8 +546,10 @@ pub struct TaskView {
     team_stamp: Option<Option<u128>>,
     /// Its agent waits for that, to be told of it: its tab says so.
     agent_waits_for_chrome: bool,
-    /// A remote task's files, read in the background before they open.
-    remote_texts: HashMap<PathBuf, (Result<String, String>, Option<std::time::SystemTime>)>,
+    /// The last file asked to open, while it is read: the next opens after it.
+    opening: Option<async_channel::Receiver<()>>,
+    /// A session to restore while its files are read: what a save keeps.
+    restoring: Option<crate::state::TaskSession>,
     /// The branches the main thread was asked to stay on, not the default.
     pub kept_branches: Vec<String>,
     pub root: PathBuf,
@@ -635,6 +646,11 @@ pub struct TaskView {
     branch_hunks: Rc<Vec<git::Hunk>>,
     /// The Changes tab shows an older diff than the one read last.
     diff_stale: bool,
+    /// Out of view, changed since its patches were made: the changes counted,
+    /// in place of the patches, until it is in view again.
+    light: Option<git::Light>,
+    /// What its worktree was when last read: another value, another worktree.
+    worktree_mark: u64,
     branch_info: git::BranchInfo,
     /// The side: a panel in its upper half and one in its lower, either or
     /// neither; the one the arrows go to; and one come over the task from
@@ -819,7 +835,8 @@ impl TaskView {
         #[cfg(not(unix))]
         let deferred = false;
         if !remote {
-            task_env.push(crate::browser::task_env(&root));
+            task_env.extend(crate::browser::task_env(&root));
+            crate::browser::answer_calls(&root);
         }
         // Its tickets, for the first agent and shell as for those started later (terminal_env).
         task_env.extend(ticket_env(&links));
@@ -861,11 +878,17 @@ impl TaskView {
         let watching = Watching::Here(ideae_core::watch::Watch::new(move || {
             let _ = watch_tx.try_send(());
         }));
+        let watched_here = match &watching {
+            Watching::Here(here) => Some(here.whole()),
+            #[cfg(unix)]
+            Watching::There { .. } => None,
+        };
         let watching = Arc::new(std::sync::Mutex::new(watching));
         let poll_watching = watching.clone();
         // Fallback for anything the watcher misses (new directories, remotes).
         // Out of view a task is looked at once a minute: every open task pays
-        // for its refresh with a handful of git processes.
+        // for its refresh with a handful of git processes. In view, every half
+        // minute where all its folders are watched, every ten seconds where not.
         let tick_tx = refresh_tx.clone();
         let ws_tx = refresh_tx.clone();
         cx.observe_global::<DiffWhitespace>(move |_, _| {
@@ -882,7 +905,10 @@ impl TaskView {
                 // A remote task's daemon tells of its changes: in view, looked at again every half
                 // minute alone, should its watching there fail (too many folders for the system);
                 // every ten seconds where the daemon there watches nothing.
-                let watched = remote && crate::hostfs::watched_there(&root_tick);
+                let watched = match &watched_here {
+                    Some(whole) => whole.load(std::sync::atomic::Ordering::Relaxed),
+                    None => crate::hostfs::watched_there(&root_tick),
+                };
                 let due = if watched { n % 3 == 0 } else { true };
                 if ((visible && due) || n % 6 == 0) && tick_tx.send(()).await.is_err() {
                     break;
@@ -939,7 +965,7 @@ impl TaskView {
                         (read, patch, branch, shared, staged, changed_on_disk(open_known), seen, known, team_stamp)
                     })
                     .await;
-                let git::Refreshed { files, ignored, info, states, base, stashes, failed, .. } = read;
+                let git::Refreshed { files, ignored, info, states, base, stashes, failed, light, made_of, .. } = read;
                 known = now_known;
                 seen = now_seen;
                 let applied = this.update_in(cx, |this, window, cx| {
@@ -972,8 +998,21 @@ impl TaskView {
                         this.stashes = stashes;
                         cx.notify();
                     }
+                    this.worktree_mark = made_of;
                     if let Some(patch) = patch {
                         this.apply_patch(patch, cx);
+                    }
+                    if this.light != light {
+                        let outdated = light.is_some();
+                        this.light = light;
+                        this.changes.update(cx, |changes, cx| {
+                            if changes.outdated != outdated {
+                                changes.outdated = outdated;
+                                cx.notify();
+                            }
+                        });
+                        cx.emit(TaskEvent::Changed);
+                        cx.notify();
                     }
                     if let Some(staged) = staged.filter(|staged| this.changes.read(cx).staged.as_ref() != staged) {
                         this.changes.update(cx, |changes, cx| {
@@ -983,7 +1022,9 @@ impl TaskView {
                     }
                     this.apply_branch_patch(base, branch, shared, cx);
                     this.apply_files(files, cx);
-                    this.apply_ignored(ignored, cx);
+                    if let Some(ignored) = ignored {
+                        this.apply_ignored(ignored, cx);
+                    }
                     this.apply_branch(info, cx);
                 });
                 if applied.is_err() {
@@ -1016,7 +1057,8 @@ impl TaskView {
             cdp_reached: false,
             team_stamp: None,
             agent_waits_for_chrome: deferred,
-            remote_texts: HashMap::new(),
+            opening: None,
+            restoring: None,
             main_thread: false,
             kept_branches: Vec::new(),
             root,
@@ -1071,6 +1113,8 @@ impl TaskView {
             stashes: Vec::new(),
             branch_hunks: Rc::default(),
             diff_stale: false,
+            light: None,
+            worktree_mark: 0,
             branch_info: git::BranchInfo::default(),
             side: [Some(RightPane::Changes), None],
             keyed: RightPane::Changes,
@@ -1232,11 +1276,11 @@ impl TaskView {
             // Its host is not connected: nothing of it runs here instead.
             _ if remote => {
                 let told = "echo 'ideae: not connected to this task'\''s host'";
-                let options = LocalTerminalOptions::default().with_program("/bin/sh", ["-c", told]);
+                let options = LocalTerminalOptions::default().with_program("/bin/sh", ["-c", told]).with_engine(terminal_engine());
                 (cx.new(|cx| TerminalState::local(options, config, window, cx)), None)
             }
             _ => {
-                let mut options = LocalTerminalOptions::default().with_cwd(WorkingDirectory::Path(cwd.clone()));
+                let mut options = LocalTerminalOptions::default().with_cwd(WorkingDirectory::Path(cwd.clone())).with_engine(terminal_engine());
                 for (name, value) in env {
                     options = options.with_env(name, value);
                 }
@@ -1286,15 +1330,21 @@ impl TaskView {
             TerminalEvent::TitleChanged | TerminalEvent::Bell => {
                 let title = state.read(cx).title().clone();
                 let mut of_agent = None;
+                let mut changed = false;
                 if let Some(tab) = this.tabs.iter_mut().find(|t| matches!(&t.kind, TabKind::Terminal(v) if v.read(cx).state == *state)) {
+                    // Claude Code turns a mark before its title about every second while it
+                    // works: each a frame of the whole window, the sidebar and every task's row.
+                    changed = title_text(&tab.shown) != title_text(&title);
                     tab.shown = title;
                     of_agent = tab.agent;
                 }
                 if let (Some(who), TerminalEvent::Bell) = (of_agent, event) {
                     this.agent_signal(who, None, cx);
                 }
-                cx.emit(TaskEvent::Changed);
-                cx.notify();
+                if changed {
+                    cx.emit(TaskEvent::Changed);
+                    cx.notify();
+                }
             }
             TerminalEvent::Notification { title, body } => {
                 if let Some(who) = this.agent_of_terminal(state, cx) {
@@ -1386,9 +1436,17 @@ impl TaskView {
 
     /// Files dropped on the window from a file manager open as tabs.
     pub fn open_dropped(&mut self, paths: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
-        for path in paths.iter().filter(|p| p.is_file()) {
-            self.open_file_as(path.clone(), 0, 0, OpenAs::Kept, window, cx);
-        }
+        let paths = paths.to_vec();
+        let files = cx.background_spawn(async move { paths.into_iter().filter(|p| p.is_file()).collect::<Vec<_>>() });
+        cx.spawn_in(window, async move |this, cx| {
+            let files = files.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                for path in files {
+                    this.open_file_as(path, 0, 0, OpenAs::Kept, window, cx);
+                }
+            });
+        })
+        .detach();
     }
 
     pub fn open_finder(&mut self, kind: crate::finder::FinderKind, window: &mut Window, cx: &mut Context<Self>) {
@@ -1586,7 +1644,7 @@ impl TaskView {
         // Its Chrome is on this machine: a terminal elsewhere has a way to it
         // only once it is reached from there (Settings allow it).
         if !crate::hosts::is_remote(&self.root) || self.cdp_reached {
-            env.push(crate::browser::task_env(&self.root));
+            env.extend(crate::browser::task_env(&self.root));
         }
         env.extend(ticket_env(&self.links));
         env
@@ -1885,11 +1943,20 @@ impl TaskView {
     /// The files this task changed since it left its base, as its refresh
     /// read them; None on the base branch itself.
     pub fn touched(&self, cx: &App) -> Option<BTreeSet<String>> {
+        if let Some(touched) = self.light.as_ref().and_then(|light| light.touched.as_ref()) {
+            return Some((**touched).clone());
+        }
         self.changes.read(cx).base.as_ref().map(|_| (*self.branch_paths).clone())
     }
 
     pub fn change_count(&self) -> usize {
-        self.files.len()
+        self.light.as_ref().map_or(self.files.len(), |light| light.count)
+    }
+
+    /// Another value when its worktree changed since: what is read of it
+    /// elsewhere is read again then.
+    pub fn worktree_mark(&self) -> u64 {
+        self.worktree_mark
     }
 
     /// The agent's turn ended: what became of the review comments it was sent.
@@ -2178,14 +2245,25 @@ impl TaskView {
         }
     }
 
+    /// The last closed tab whose file is still there; those gone are dropped.
     pub fn reopen_closed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        while let Some(closed) = self.closed.pop() {
-            if closed.path.is_file() {
-                self.current = if self.has(closed.pane) { closed.pane } else { self.current };
-                self.open_file_as(closed.path, closed.line, closed.col, OpenAs::Kept, window, cx);
-                return;
-            }
-        }
+        let paths: Vec<PathBuf> = self.closed.iter().map(|c| c.path.clone()).collect();
+        let looked = cx.background_spawn(async move {
+            let there: HashSet<PathBuf> = paths.iter().filter(|p| p.is_file()).cloned().collect();
+            (paths.into_iter().collect::<HashSet<_>>(), there)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let (asked, there) = looked.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                // Those found gone go; one closed while they were looked for stays.
+                this.closed.retain(|c| !asked.contains(&c.path) || there.contains(&c.path));
+                let Some(at) = this.closed.iter().rposition(|c| there.contains(&c.path)) else { return };
+                let closed = this.closed.remove(at);
+                this.current = if this.has(closed.pane) { closed.pane } else { this.current };
+                this.open_file_as(closed.path, closed.line, closed.col, OpenAs::Kept, window, cx);
+            });
+        })
+        .detach();
     }
 
     pub fn close_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2220,6 +2298,7 @@ impl TaskView {
 
     fn remove_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.take_tab(ix, window, cx);
+        crate::procs::trim_memory_later();
     }
 
     /// Out of the tabs, and given back: a question's, kept while hidden.
@@ -2788,6 +2867,7 @@ mod open_file_scenario {
         cx.run_until_parked();
         let task: Entity<TaskView> = workspace.update(cx, |w, _| w.active_view().expect("the main checkout in view"));
         cx.update_window(handle.into(), |_, window, cx| task.update(cx, |t, cx| t.open_file(path.clone(), 0, window, cx))).unwrap();
+        cx.run_until_parked();
         let file: Entity<FileView> = task.update(cx, |t, _| {
             t.tabs.iter().find_map(|tab| match &tab.kind {
                 TabKind::File(f) => Some(f.clone()),
@@ -2975,6 +3055,22 @@ mod open_file_scenario {
         task.update(cx, |t, _| assert!(!t.diff_stale, "in front again, with the diff of now"));
         assert_eq!(shown(cx), 2);
 
+        // Out of view its changes are counted, no diff made of them; in view again, the diff of now.
+        cx.update_window(handle.into(), |_, window, cx| task.update(cx, |t, cx| t.set_visible(false, window, cx))).unwrap();
+        std::fs::write(repo.join("hidden.txt"), "h\n").unwrap();
+        task.update(cx, |t, _| t.refresh_tx.try_send(()).unwrap());
+        for _ in 0..super::HIDDEN_REFRESH_WAITS + 2 {
+            cx.executor().advance_clock(Duration::from_millis(150));
+            cx.run_until_parked();
+        }
+        task.update(cx, |t, _| assert!(t.light.is_some() && t.change_count() == 3 && t.files.len() == 2, "counted, the diff of before kept"));
+        cx.update_window(handle.into(), |_, window, cx| task.update(cx, |t, cx| t.set_visible(true, window, cx))).unwrap();
+        refreshed(cx);
+        task.update(cx, |t, _| assert!(t.light.is_none() && t.files.len() == 3 && t.change_count() == 3 && !t.diff_stale));
+        assert_eq!(shown(cx), 3);
+        std::fs::remove_file(repo.join("hidden.txt")).unwrap();
+        refreshed(cx);
+
         // Files opened to look at share one tab; one opened to keep, or
         // edited, has its own; past the limit, the one left longest closes.
         for name in ["a.txt", "b.txt", "c.txt"] {
@@ -3019,6 +3115,7 @@ mod open_file_scenario {
         .unwrap();
         assert_eq!(open_files(cx), ["a.txt", "b.txt"], "a.txt pinned, so no longer the preview either");
         cx.update_window(handle.into(), |_, window, cx| task.update(cx, |t, cx| t.reopen_closed(window, cx))).unwrap();
+        cx.run_until_parked();
         assert_eq!(open_files(cx), ["a.txt", "b.txt", "c.txt"]);
 
         // Set to follow, the tree goes to each file that comes to the front, not to the first only.
@@ -3125,6 +3222,7 @@ mod open_file_scenario {
         let open = |cx: &mut TestAppContext, name: &str, look: Look| -> Entity<FileView> {
             let path = repo.join(name);
             cx.update_window(handle.into(), |_, window, cx| task.update(cx, |t, cx| t.open_file(path.clone(), 0, window, cx))).unwrap();
+            cx.run_until_parked();
             let file = task.update(cx, |t, _| {
                 t.tabs.iter().find_map(|tab| match &tab.kind {
                     TabKind::File(f) => Some(f.clone()),

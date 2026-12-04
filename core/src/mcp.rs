@@ -2,10 +2,13 @@
 //! another machine): MCP on its standard streams, each question asked of
 //! the window over its socket, naming the agent's worktree with the token
 //! only that worktree is given. What the tools answer is the window's
-//! (the app's mcp.rs); with no window open it says so.
+//! (the app's mcp.rs); with no window open it says so. The same server
+//! over HTTP, one for all of a machine's Claude Code agents: [`http`].
+
+pub mod http;
 
 use std::io::{BufRead as _, Read as _, Write as _};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 #[cfg(windows)]
 use std::time::Duration;
 
@@ -15,6 +18,11 @@ use serde_json::{Value, json};
 pub const ROOT_ENV: &str = "IDEAE_MCP_ROOT";
 pub const TOKEN_ENV: &str = "IDEAE_MCP_TOKEN";
 pub const SOCK_ENV: &str = "IDEAE_MCP_SOCK";
+/// The daemon's loopback port of the server over HTTP ([`http`]).
+pub const PORT_ENV: &str = "IDEAE_MCP_PORT";
+/// [`ROOT_ENV`] percent-encoded, for a header: a header's value is
+/// Latin-1 alone, a worktree's path any text.
+pub const ID_ENV: &str = "IDEAE_MCP_ID";
 /// Set when the agent may start other agents (Settings): its tools are listed.
 pub const CREW_ENV: &str = "IDEAE_MCP_CREW";
 /// The tools of agents starting agents (workspace/crew.rs).
@@ -52,6 +60,57 @@ impl Answer {
 
     pub fn error(text: impl Into<String>) -> Self {
         Self { text: text.into(), error: true }
+    }
+}
+
+// ------------------------------------------------------------ the tokens
+
+/// Where the key of the worktrees' tokens is kept: next to the state.
+pub fn key_file() -> PathBuf {
+    let data = || crate::paths::data_home().join(crate::paths::APP_ID);
+    let dir = match std::env::var_os("IDEAE_STATE") {
+        Some(state) => PathBuf::from(state).parent().map(PathBuf::from).unwrap_or_else(data),
+        None => data(),
+    };
+    dir.join("mcp.key")
+}
+
+type Mac = hmac::Hmac<sha2::Sha256>;
+
+fn mac(key: &[u8], root: &Path) -> Mac {
+    use hmac::Mac as _;
+    let mut mac = Mac::new_from_slice(key).expect("HMAC takes a key of any length");
+    mac.update(root.to_string_lossy().as_bytes());
+    mac
+}
+
+/// The token of worktree `root` under `key`: what proves a question comes from its agent.
+pub fn token_with(key: &[u8], root: &Path) -> String {
+    use hmac::Mac as _;
+    mac(key, root).finalize().into_bytes().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Whether `token` is `root`'s under `key`, compared in constant time.
+pub fn token_ok_with(key: &[u8], root: &Path, token: &str) -> bool {
+    use hmac::Mac as _;
+    let Some(bytes) = (0..token.len()).step_by(2).map(|i| token.get(i..i + 2).and_then(|h| u8::from_str_radix(h, 16).ok())).collect::<Option<Vec<u8>>>() else { return false };
+    mac(key, root).verify_slice(&bytes).is_ok()
+}
+
+// ------------------------------------------------------------ the window
+
+/// Where the window listens: a socket every run of this state shares, so an
+/// agent that outlives a window finds the next one.
+pub fn window_socket() -> PathBuf {
+    let dir = crate::paths::runtime_dir();
+    match std::env::var_os("IDEAE_STATE") {
+        Some(state) => {
+            use std::hash::{Hash as _, Hasher as _};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            state.hash(&mut h);
+            dir.join(format!("mcp-{:016x}.sock", h.finish()))
+        }
+        None => dir.join("mcp.sock"),
     }
 }
 
@@ -191,42 +250,63 @@ fn listed(crew: bool, ticket: bool) -> Value {
     )
 }
 
+/// Whose questions a server answers: an agent's worktree, its token, which
+/// of the task's agents it is, and what it is allowed.
+#[derive(Clone, Debug, Default)]
+pub struct Who {
+    pub root: PathBuf,
+    pub token: String,
+    pub agent: Option<String>,
+    pub crew: bool,
+    pub ticket: bool,
+}
+
+const INSTRUCTIONS: &str = "ideae is the IDE this task runs in. Its tools tell what the user sees of this task (open files and selection, the language servers' problems, the project's check) and ask its language servers: where a name is declared, where it is used, what it is, which names the project declares. Where the user allows it, it can also ask another agent of this project a question (ask_agent), propose a task of its own to the user (start_task), and wait for what they say (wait_for). The task is this git worktree and its branch: work and commit here, not in the repository's main checkout; once its work is merged, keep the worktree on the task's branch (reset or rebase it onto the base) rather than detaching it or putting it on another branch. Renaming the task's branch (git branch -m) to the project's naming rules is fine: ideae follows it.";
+
+/// The reply to one JSON-RPC message of an agent, `ask` taking a tool's
+/// call to the window; none to a notification.
+pub fn reply(msg: &Value, who: &Who, ask: &dyn Fn(Request) -> Answer) -> Option<Value> {
+    let id = msg.get("id").cloned()?;
+    let method = msg.get("method").and_then(Value::as_str).unwrap_or_default();
+    let result = match method {
+        "initialize" => Ok(json!({
+            "protocolVersion": msg.pointer("/params/protocolVersion").cloned().unwrap_or(json!("2025-06-18")),
+            "capabilities": { "tools": {} },
+            "serverInfo": { "name": "ideae", "version": env!("CARGO_PKG_VERSION") },
+            "instructions": INSTRUCTIONS,
+        })),
+        "ping" => Ok(json!({})),
+        "tools/list" => Ok(json!({ "tools": listed(who.crew, who.ticket) })),
+        "tools/call" => {
+            let tool = msg.pointer("/params/name").and_then(Value::as_str).unwrap_or_default().to_string();
+            let args = msg.pointer("/params/arguments").cloned().unwrap_or(Value::Null);
+            let answer = ask(Request { root: who.root.clone(), token: who.token.clone(), tool, args, agent: who.agent.clone() });
+            Ok(json!({ "content": [{ "type": "text", "text": answer.text }], "isError": answer.error }))
+        }
+        _ => Err(json!({ "code": -32601, "message": format!("{method} is not supported") })),
+    };
+    Some(match result {
+        Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+        Err(error) => json!({ "jsonrpc": "2.0", "id": id, "error": error }),
+    })
+}
+
 /// `ideae --mcp`: an MCP server on standard input and output.
 pub fn run_server() {
-    let root = PathBuf::from(std::env::var(ROOT_ENV).unwrap_or_default());
-    let token = std::env::var(TOKEN_ENV).unwrap_or_default();
+    let who = Who {
+        root: PathBuf::from(std::env::var(ROOT_ENV).unwrap_or_default()),
+        token: std::env::var(TOKEN_ENV).unwrap_or_default(),
+        agent: std::env::var(crate::hook::AGENT_ENV).ok().filter(|a| !a.is_empty()),
+        crew: std::env::var_os(CREW_ENV).is_some(),
+        ticket: std::env::var_os(TICKET_ENV).is_some(),
+    };
     let address = std::env::var(SOCK_ENV).unwrap_or_default();
-    let agent = std::env::var(crate::hook::AGENT_ENV).ok().filter(|a| !a.is_empty());
-    let crew = std::env::var_os(CREW_ENV).is_some();
-    let ticket = std::env::var_os(TICKET_ENV).is_some();
     let stdin = std::io::stdin();
     let mut out = std::io::stdout();
     for line in stdin.lock().lines() {
         let Ok(line) = line else { break };
         let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
-        let Some(id) = msg.get("id").cloned() else { continue };
-        let method = msg.get("method").and_then(Value::as_str).unwrap_or_default();
-        let result = match method {
-            "initialize" => Ok(json!({
-                "protocolVersion": msg.pointer("/params/protocolVersion").cloned().unwrap_or(json!("2025-06-18")),
-                "capabilities": { "tools": {} },
-                "serverInfo": { "name": "ideae", "version": env!("CARGO_PKG_VERSION") },
-                "instructions": "ideae is the IDE this task runs in. Its tools tell what the user sees of this task (open files and selection, the language servers' problems, the project's check) and ask its language servers: where a name is declared, where it is used, what it is, which names the project declares. Where the user allows it, it can also ask another agent of this project a question (ask_agent), propose a task of its own to the user (start_task), and wait for what they say (wait_for). The task is this git worktree and its branch: work and commit here, not in the repository's main checkout; once its work is merged, keep the worktree on the task's branch (reset or rebase it onto the base) rather than detaching it or putting it on another branch. Renaming the task's branch (git branch -m) to the project's naming rules is fine: ideae follows it.",
-            })),
-            "ping" => Ok(json!({})),
-            "tools/list" => Ok(json!({ "tools": listed(crew, ticket) })),
-            "tools/call" => {
-                let tool = msg.pointer("/params/name").and_then(Value::as_str).unwrap_or_default().to_string();
-                let args = msg.pointer("/params/arguments").cloned().unwrap_or(Value::Null);
-                let answer = ask(&address, &Request { root: root.clone(), token: token.clone(), tool, args, agent: agent.clone() });
-                Ok(json!({ "content": [{ "type": "text", "text": answer.text }], "isError": answer.error }))
-            }
-            _ => Err(json!({ "code": -32601, "message": format!("{method} is not supported") })),
-        };
-        let reply = match result {
-            Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
-            Err(error) => json!({ "jsonrpc": "2.0", "id": id, "error": error }),
-        };
+        let Some(reply) = reply(&msg, &who, &|request| ask(&address, &request)) else { continue };
         let _ = writeln!(out, "{reply}");
         let _ = out.flush();
     }

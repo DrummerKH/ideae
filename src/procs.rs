@@ -5,6 +5,8 @@
 #[cfg(unix)]
 use std::process::Command;
 #[cfg(unix)]
+use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::time::{Duration, Instant};
 
 pub use ideae_core::procs::{command, spawn_tied, which};
@@ -28,6 +30,54 @@ pub fn on_thread<T: Send + 'static>(job: impl FnOnce() -> T + Send + 'static) ->
 }
 
 
+/// glibc's malloc gives each thread that allocates an arena of its own, up
+/// to eight per core: 32 pool threads hold over a hundred MB of freed
+/// memory that is never given back. Two arenas are plenty for a UI. Call
+/// first in `main`, before any thread starts. MALLOC_ARENA_MAX set by the
+/// user wins: glibc read it already.
+pub fn tune_malloc() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    if std::env::var_os("MALLOC_ARENA_MAX").is_none() {
+        // SAFETY: mallopt only sets a parameter of the allocator.
+        unsafe {
+            libc::mallopt(libc::M_ARENA_MAX, 2);
+        }
+    }
+}
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+static TRIM_WANTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Something large went (a task paused, a tab closed, servers asleep): the
+/// memory malloc keeps of it is given back the next time the window is
+/// left ([`trim_memory`]). Not now: a trim holds the arena the UI thread
+/// allocates from while it walks it, which would hold up a frame.
+pub fn trim_memory_later() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    TRIM_WANTED.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// The window was left: what malloc holds free goes back to the system,
+/// otherwise kept for the next allocation however long that waits. On a
+/// thread of its own, when something large went since the last time.
+pub fn trim_memory() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        use std::sync::atomic::Ordering;
+        if !TRIM_WANTED.swap(false, Ordering::SeqCst) {
+            return;
+        }
+        std::thread::spawn(|| {
+            // What was let go of is dropped at the end of the frame, or later on its own thread.
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            // SAFETY: malloc_trim only releases free pages of the heap.
+            unsafe {
+                libc::malloc_trim(0);
+            }
+        });
+    }
+}
+
 /// Started from the Dock or a launcher, the app has the session's bare
 /// environment: none of what the user's shell profile sets (PATH with go,
 /// cargo and node in it, JAVA_HOME, ANDROID_HOME), so language servers and
@@ -36,22 +86,55 @@ pub fn on_thread<T: Send + 'static>(job: impl FnOnce() -> T + Send + 'static) ->
 /// shell's directories first. Call before any thread starts.
 #[cfg(unix)]
 pub fn adopt_shell_env() {
-    use std::io::Read as _;
     // Started from a terminal: the environment is the shell's already.
     if std::env::var_os("TERM").is_some() || std::env::var_os("IDEAE_NO_SHELL_ENV").is_some() {
         return;
     }
     let Some(shell) = std::env::var_os("SHELL").filter(|s| !s.is_empty()) else { return };
-    const MARK: &str = "__ideae_env__";
-    let Ok(mut child) = Command::new(shell)
-        .args(["-l", "-i", "-c", &format!("printf {MARK}; env -0; printf {MARK}")])
+    let kept = crate::state::state_dir().join("shell-env");
+    let key = shell_files_key(&shell);
+    // What the shell said the last time, while none of its profiles changed:
+    // taken at once rather than waited for, the shell asked again behind it
+    // for the next start (a profile that reads the time or the network).
+    let cached = std::fs::read(&kept).ok().and_then(|sealed| crate::secrets::open_bytes(SHELL_SEALED, &sealed)).and_then(|bytes| {
+        let at = bytes.iter().position(|b| *b == b'\n')?;
+        (bytes[..at] == *key.as_bytes()).then(|| bytes[at + 1..].to_vec())
+    });
+    let out = match cached {
+        Some(out) => {
+            apply_shell_env(&out);
+            let shell = shell.clone();
+            std::thread::spawn(move || {
+                if let Some(out) = ask_shell(&shell, Duration::from_secs(30)) {
+                    keep_shell_env(&kept, &key, &out);
+                }
+            });
+            return;
+        }
+        // A profile that waits for input or the network must not hold the window.
+        None => ask_shell(&shell, Duration::from_secs(5)),
+    };
+    let Some(out) = out else { return };
+    apply_shell_env(&out);
+    keep_shell_env(&kept, &key, &out);
+}
+
+#[cfg(unix)]
+const SHELL_MARK: &str = "__ideae_env__";
+#[cfg(unix)]
+const SHELL_SEALED: &str = "shell-env v1";
+
+/// What a login shell's environment is, its `env -0` between two marks.
+#[cfg(unix)]
+fn ask_shell(shell: &std::ffi::OsStr, wait: Duration) -> Option<Vec<u8>> {
+    use std::io::Read as _;
+    let mut child = Command::new(shell)
+        .args(["-l", "-i", "-c", &format!("printf {SHELL_MARK}; env -0; printf {SHELL_MARK}")])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
         .spawn()
-    else {
-        return;
-    };
+        .ok()?;
     let mut stdout = child.stdout.take().expect("piped stdout");
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -59,15 +142,58 @@ pub fn adopt_shell_env() {
         let _ = stdout.read_to_end(&mut out);
         let _ = tx.send(out);
     });
-    // A profile that waits for input or the network must not hold the window.
-    let out = rx.recv_timeout(Duration::from_secs(5));
+    let out = rx.recv_timeout(wait);
     let _ = child.kill();
     let _ = child.wait();
-    let Ok(out) = out else { return };
-    for (name, value) in shell_env_changes(&String::from_utf8_lossy(&out), MARK, |name| std::env::var(name).ok()) {
-        // SAFETY: main calls this before it starts any thread; the reader above has ended.
+    out.ok().filter(|out| String::from_utf8_lossy(out).matches(SHELL_MARK).count() >= 2)
+}
+
+#[cfg(unix)]
+fn apply_shell_env(out: &[u8]) {
+    for (name, value) in shell_env_changes(&String::from_utf8_lossy(out), SHELL_MARK, |name| std::env::var(name).ok()) {
+        // SAFETY: main calls this before it starts any thread; the reader has ended.
         unsafe { std::env::set_var(name, value) };
     }
+}
+
+/// Kept for the user alone and sealed for this machine, as agents' keys are
+/// ([`crate::secrets`]): a profile may export tokens.
+#[cfg(unix)]
+fn keep_shell_env(path: &Path, key: &str, out: &[u8]) {
+    use std::io::Write as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let Some(sealed) = crate::secrets::seal_bytes(SHELL_SEALED, &[key.as_bytes(), b"\n", out].concat()) else { return };
+    let _ = std::fs::create_dir_all(path.parent().unwrap_or(Path::new(".")));
+    let fresh = path.with_extension(format!("new{}", std::process::id()));
+    let _ = std::fs::remove_file(&fresh);
+    let written = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&fresh).and_then(|mut file| file.write_all(&sealed));
+    if written.is_err() || std::fs::rename(&fresh, path).is_err() {
+        let _ = std::fs::remove_file(&fresh);
+    }
+}
+
+/// The shell and the times of the files a login shell reads: when one
+/// changes, what was kept of it is not taken.
+#[cfg(unix)]
+fn shell_files_key(shell: &std::ffi::OsStr) -> String {
+    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    let zdot = std::env::var_os("ZDOTDIR").map(PathBuf::from).unwrap_or_else(|| home.clone());
+    let mut files: Vec<PathBuf> = [".profile", ".bash_profile", ".bash_login", ".bashrc", ".config/fish/config.fish", ".config/fish/conf.d"].iter().map(|f| home.join(f)).collect();
+    files.extend([".zshenv", ".zprofile", ".zshrc", ".zlogin"].iter().map(|f| zdot.join(f)));
+    files.extend(["/etc/profile", "/etc/profile.d", "/etc/environment", "/etc/bash.bashrc", "/etc/zsh/zshenv", "/etc/zsh/zprofile", "/etc/zsh/zshrc", "/etc/zshenv", "/etc/zprofile", "/etc/zshrc"].iter().map(PathBuf::from));
+    // A profile can start an ssh-agent and name its socket: it lasts until the machine stops.
+    #[cfg(target_os = "linux")]
+    let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap_or_default();
+    #[cfg(not(target_os = "linux"))]
+    let boot = Command::new("sysctl").args(["-n", "kern.boottime"]).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+    let mut key = format!("1 {} {}", boot.trim(), shell.to_string_lossy());
+    for file in files {
+        if let Ok(meta) = std::fs::metadata(&file) {
+            let at = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
+            key.push_str(&format!(" {}:{at}:{}", file.display(), meta.len()));
+        }
+    }
+    key.replace('\n', " ")
 }
 
 #[cfg(not(unix))]
@@ -587,23 +713,85 @@ pub fn end_if_stuck() {
 #[cfg_attr(not(unix), allow(dead_code))]
 static QUIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// The end of a pipe the handler writes to, for [`quit_signalled`] to wake on.
+#[cfg(unix)]
+static QUIT_PIPE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+
 #[cfg(unix)]
 extern "C" fn on_quit_signal(_: libc::c_int) {
     QUIT.store(true, std::sync::atomic::Ordering::Relaxed);
+    let fd = QUIT_PIPE.load(std::sync::atomic::Ordering::Relaxed);
+    if fd >= 0 {
+        // SAFETY: write is async-signal-safe; a full pipe has the news already.
+        unsafe { libc::write(fd, [1u8].as_ptr().cast(), 1) };
+    }
 }
 
 /// SIGTERM, SIGHUP and SIGINT ask the app to quit instead of killing it,
 /// so it saves and ends its terminals' sessions first.
 pub fn catch_quit_signals() {
     #[cfg(unix)]
-    for signal in [libc::SIGTERM, libc::SIGHUP, libc::SIGINT] {
-        // SAFETY: the handler only stores to an atomic.
-        unsafe { libc::signal(signal, on_quit_signal as *const () as libc::sighandler_t) };
+    {
+        let mut fds = [-1; 2];
+        // SAFETY: pipe fills the two descriptors it is given.
+        if unsafe { libc::pipe(fds.as_mut_ptr()) } == 0 {
+            for fd in fds {
+                // SAFETY: fcntl on a descriptor just made.
+                unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
+            }
+            // A handler never waits: signals that come after the reader stopped find the pipe full.
+            // SAFETY: as above.
+            unsafe { libc::fcntl(fds[1], libc::F_SETFL, libc::fcntl(fds[1], libc::F_GETFL) | libc::O_NONBLOCK) };
+            QUIT_PIPE.store(fds[1], std::sync::atomic::Ordering::Relaxed);
+            QUIT_READ.store(fds[0], std::sync::atomic::Ordering::Relaxed);
+        }
+        for signal in [libc::SIGTERM, libc::SIGHUP, libc::SIGINT] {
+            // SAFETY: the handler only stores to an atomic and writes to a pipe.
+            unsafe { libc::signal(signal, on_quit_signal as *const () as libc::sighandler_t) };
+        }
     }
 }
 
+#[cfg(unix)]
+static QUIT_READ: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+
 pub fn quit_requested() -> bool {
     QUIT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Done when a quit signal comes, waited for on a thread of its own rather
+/// than asked every 200 ms for as long as the app runs. Never, where there
+/// are no signals.
+pub fn quit_signalled() -> impl std::future::Future<Output = ()> {
+    let (tx, rx) = async_channel::bounded::<()>(1);
+    // Never closed, whatever becomes of the thread: a closed channel would read as a quit.
+    std::mem::forget(tx.clone());
+    #[cfg(unix)]
+    let fd = QUIT_READ.load(std::sync::atomic::Ordering::Relaxed);
+    #[cfg(not(unix))]
+    let fd = -1;
+    if fd >= 0 {
+        #[cfg(unix)]
+        let _ = std::thread::Builder::new().name("quit-signal".into()).spawn(move || {
+            let mut byte = 0u8;
+            loop {
+                if quit_requested() {
+                    let _ = tx.send_blocking(());
+                    return;
+                }
+                // SAFETY: reads one byte into a local.
+                let n = unsafe { libc::read(fd, (&raw mut byte).cast(), 1) };
+                if n == 0 || (n < 0 && std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted) {
+                    return;
+                }
+            }
+        });
+    }
+    #[cfg(not(unix))]
+    drop(tx);
+    async move {
+        let _ = rx.recv().await;
+    }
 }
 
 #[cfg(all(test, unix))]

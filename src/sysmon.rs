@@ -6,6 +6,12 @@
 //! RAM: on Linux PSS where readable (shared pages are split between the
 //! processes that map them), on macOS the resident size, on Windows the
 //! working set.
+//!
+//! Sampled only while the readout is shown in a window in use. On Linux PSS
+//! is read at most every 30 s, or each sample while the tooltip is open:
+//! smaps_rollup walks a process's page tables under its mmap lock, which a
+//! language server or Chrome of gigabytes feels. In between, a process's
+//! PSS follows its resident size, which comes with the process list.
 
 use std::{collections::HashMap, path::PathBuf, rc::Rc, time::{Duration, Instant}};
 
@@ -90,13 +96,55 @@ struct Raw {
     /// `os::usage` asks for it.
     #[cfg(target_os = "linux")]
     ticks: u64,
+    /// When it started, in ticks since boot: with the pid, which process
+    /// this is.
+    #[cfg(target_os = "linux")]
+    start: u64,
+    /// Resident size, in bytes.
+    #[cfg(target_os = "linux")]
+    rss: u64,
 }
+
+impl Raw {
+    #[cfg(target_os = "linux")]
+    fn start(&self) -> u64 {
+        self.start
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn start(&self) -> u64 {
+        0
+    }
+}
+
+/// What a process's environment told: its task, whether it is in the
+/// agent's tab, the app's socket.
+type Env = (Option<String>, bool, Option<String>);
+
+/// A process: its pid, start and name. The name changes at exec, which
+/// can change the environment; the start does not.
+type Key = (i32, u64, String);
+
+fn key(pid: i32, raw: &Raw) -> Key {
+    (pid, raw.start(), raw.name.clone())
+}
+
+#[cfg(target_os = "linux")]
+const PSS_EVERY: Duration = Duration::from_secs(30);
 
 #[derive(Default)]
 struct Sampler {
     cpu: Option<(u64, u64)>,
     ticks: HashMap<i32, u64>,
     at: Option<Instant>,
+    /// Environments read: a process is asked once.
+    envs: HashMap<Key, Option<Env>>,
+    /// PSS as last read, the resident size then, and when.
+    #[cfg(target_os = "linux")]
+    pss: HashMap<(i32, u64), (u64, u64, Instant)>,
+    /// The processes of the last sample.
+    #[cfg(target_os = "linux")]
+    known: HashMap<i32, Raw>,
 }
 
 #[cfg(target_os = "linux")]
@@ -140,11 +188,36 @@ mod os {
         (total, total.saturating_sub(field("MemAvailable:")))
     }
 
-    pub fn processes(_me: i32) -> HashMap<i32, Raw> {
-        let mut all = HashMap::new();
-        for entry in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
-            let Some(pid) = entry.file_name().to_str().and_then(|s| s.parse::<i32>().ok()) else { continue };
-            let Ok(text) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else { continue };
+    /// Every process. What `known` has of the last sample is kept, not read
+    /// again, unless it is `ours` (whose time and memory are wanted), young
+    /// (it may still setsid or exec), or its parent is gone (it has a new one).
+    pub fn processes(mut known: HashMap<i32, Raw>, ours: &HashMap<i32, u64>) -> HashMap<i32, Raw> {
+        const YOUNG_SECS: u64 = 10;
+        let tck = sysconf(libc::_SC_CLK_TCK);
+        let now = std::fs::read_to_string("/proc/uptime")
+            .ok()
+            .and_then(|s| s.split_whitespace().next()?.parse::<f64>().ok())
+            .map_or(u64::MAX, |secs| (secs * tck as f64) as u64);
+        let pids: Vec<i32> = std::fs::read_dir("/proc")
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|entry| entry.file_name().to_str().and_then(|s| s.parse::<i32>().ok()))
+            .collect();
+        let alive: std::collections::HashSet<i32> = pids.iter().copied().collect();
+        let page = sysconf(libc::_SC_PAGESIZE);
+        let mut text = String::new();
+        let mut all = HashMap::with_capacity(pids.len());
+        for pid in pids {
+            if let Some(raw) = known.remove(&pid) {
+                let settled = now.saturating_sub(raw.start) >= YOUNG_SECS * tck;
+                if !ours.contains_key(&pid) && settled && (raw.ppid == 0 || alive.contains(&raw.ppid)) {
+                    all.insert(pid, raw);
+                    continue;
+                }
+            }
+            text.clear();
+            let Ok(_) = std::fs::File::open(format!("/proc/{pid}/stat")).and_then(|mut f| std::io::Read::read_to_string(&mut f, &mut text)) else { continue };
             let (Some(open), Some(close)) = (text.find('('), text.rfind(')')) else { continue };
             let f: Vec<&str> = text[close + 1..].split_whitespace().collect();
             if f.first() == Some(&"Z") {
@@ -158,24 +231,22 @@ mod os {
                     sid: num(3) as i32,
                     name: text[open + 1..close].to_string(),
                     ticks: (num(11) + num(12)) as u64,
+                    start: num(19) as u64,
+                    rss: num(21).max(0) as u64 * page,
                 },
             );
         }
         all
     }
 
-    /// CPU time so far and memory: PSS, or RSS when smaps_rollup cannot be read.
-    pub fn usage(pid: i32, raw: &Raw) -> (u64, u64) {
-        let pss = std::fs::read_to_string(format!("/proc/{pid}/smaps_rollup")).ok().and_then(|text| {
-            Some(text.lines().find(|l| l.starts_with("Pss:"))?.split_whitespace().nth(1)?.parse::<u64>().ok()? * 1024)
-        });
-        let memory = pss.unwrap_or_else(|| {
-            std::fs::read_to_string(format!("/proc/{pid}/statm"))
-                .ok()
-                .and_then(|s| s.split_whitespace().nth(1)?.parse::<u64>().ok())
-                .map_or(0, |pages| pages * sysconf(libc::_SC_PAGESIZE))
-        });
-        (raw.ticks, memory)
+    /// CPU time so far and the resident size: what the process list has.
+    pub fn usage(_: i32, raw: &Raw) -> (u64, u64) {
+        (raw.ticks, raw.rss)
+    }
+
+    pub fn pss(pid: i32) -> Option<u64> {
+        let text = std::fs::read_to_string(format!("/proc/{pid}/smaps_rollup")).ok()?;
+        Some(text.lines().find(|l| l.starts_with("Pss:"))?.split_whitespace().nth(1)?.parse::<u64>().ok()? * 1024)
     }
 }
 
@@ -356,10 +427,23 @@ mod os {
 }
 
 impl Sampler {
-    fn sample(&mut self) -> Snapshot {
+    /// `fresh`: PSS read now, for the tooltip.
+    fn sample(&mut self, fresh: bool) -> Snapshot {
         let now = Instant::now();
         let elapsed = self.at.map_or(0., |at| now.duration_since(at).as_secs_f32());
         self.at = Some(now);
+        // After a pause a process's time is not compared with what a pid had
+        // before it: that may be another process now.
+        if elapsed > 10. {
+            self.ticks.clear();
+        }
+        // Without a start time a pid could have been taken again while paused.
+        #[cfg(not(target_os = "linux"))]
+        if elapsed > 10. {
+            self.envs.clear();
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = fresh;
 
         let mut snap = Snapshot::default();
         let (cores, cpu) = os::cpu();
@@ -376,6 +460,16 @@ impl Sampler {
 
         let me = std::process::id() as i32;
         // Every process, to find the app's descendants.
+        #[cfg(target_os = "linux")]
+        let all = {
+            let mut known = std::mem::take(&mut self.known);
+            // A pid may have been taken again while paused.
+            if elapsed > 10. {
+                known.clear();
+            }
+            os::processes(known, &self.ticks)
+        };
+        #[cfg(not(target_os = "linux"))]
         let all = os::processes(me);
         let mut children: HashMap<i32, Vec<i32>> = HashMap::new();
         for (&pid, raw) in &all {
@@ -399,7 +493,7 @@ impl Sampler {
             let candidates: std::collections::HashSet<i32> = all
                 .iter()
                 .filter(|(pid, raw)| raw.sid == **pid && raw.ppid != me && Some(**pid) != daemon)
-                .filter(|(pid, _)| session_env(**pid, &children).2.as_deref() == Some(socket.as_str()))
+                .filter(|(pid, _)| session_env(**pid, &all, &children, &mut self.envs).2.as_deref() == Some(socket.as_str()))
                 .map(|(pid, _)| *pid)
                 .collect();
             // A session of its own only when nothing of ours is above it: an
@@ -421,6 +515,8 @@ impl Sampler {
             roots.extend(sessions.into_iter().map(|pid| (pid, 1)));
         }
         let root_pids: std::collections::HashSet<i32> = roots.iter().map(|r| r.0).collect();
+        #[cfg(target_os = "linux")]
+        let mut pss_seen = HashMap::new();
         let mut stack: Vec<(i32, usize, Kind, Option<String>, i32)> =
             roots.iter().rev().map(|&(pid, depth)| (pid, depth, Kind::Terminal, None, pid)).collect();
         while let Some((pid, depth, inherited, task, top)) = stack.pop() {
@@ -460,13 +556,24 @@ impl Sampler {
             };
             let leader = Some(pid) != daemon && (session_root || (raw.ppid == me && raw.sid == pid));
             let (task, agent_tab) = if leader {
-                let (task, agent, _) = session_env(pid, &children);
+                let (task, agent, _) = session_env(pid, &all, &children, &mut self.envs);
                 (task, agent)
             } else {
                 (task, false)
             };
             let kind = if agent_tab { Kind::Agent } else { kind };
             let (spent, mem) = os::usage(pid, raw);
+            #[cfg(target_os = "linux")]
+            let mem = {
+                let at = (pid, raw.start);
+                let (pss, rss, read) = match self.pss.get(&at) {
+                    Some(&(pss, rss, read)) if !fresh && now.duration_since(read) < PSS_EVERY => (pss, rss, read),
+                    // Not readable: the resident size, asked again in 30 s.
+                    _ => (os::pss(pid).unwrap_or(mem), mem, now),
+                };
+                pss_seen.insert(at, (pss, rss, read));
+                (pss + mem).saturating_sub(rss)
+            };
             let prev = self.ticks.get(&pid).copied();
             ticks.insert(pid, spent);
             let cpu = match prev {
@@ -493,6 +600,15 @@ impl Sampler {
             }
         }
         self.ticks = ticks;
+        #[cfg(target_os = "linux")]
+        {
+            self.pss = pss_seen;
+        }
+        self.envs.retain(|k, _| all.get(&k.0).is_some_and(|raw| raw.start() == k.1 && raw.name == k.2));
+        #[cfg(target_os = "linux")]
+        {
+            self.known = all;
+        }
 
         let mut tasks: HashMap<String, (f32, u64)> = HashMap::new();
         for p in &snap.procs {
@@ -542,7 +658,7 @@ fn is_language_server(name: &str) -> bool {
 /// The task in a process's environment, whether it is in the agent's tab,
 /// and the app's socket. None when the environment cannot be read, or is
 /// kept back as macOS does for the system's own programs.
-fn own_env(pid: i32) -> Option<(Option<String>, bool, Option<String>)> {
+fn own_env(pid: i32) -> Option<Env> {
     let env = crate::procs::environ(pid).filter(|env| !env.is_empty())?;
     let task_key = format!("{}=", crate::agent::TASK_ENV);
     let sock_key = format!("{}=", crate::agent::SOCK_ENV);
@@ -564,13 +680,14 @@ fn own_env(pid: i32) -> Option<(Option<String>, bool, Option<String>)> {
 /// out of reach (on macOS that is root's `login`, then a system shell);
 /// what it started has inherited it: the nearest one that shows its
 /// environment answers.
-fn session_env(pid: i32, children: &HashMap<i32, Vec<i32>>) -> (Option<String>, bool, Option<String>) {
+fn session_env(pid: i32, all: &HashMap<i32, Raw>, children: &HashMap<i32, Vec<i32>>, envs: &mut HashMap<Key, Option<Env>>) -> Env {
     const MOST: usize = 16;
     let mut queue = std::collections::VecDeque::from([pid]);
     let mut asked = 0;
     while let Some(at) = queue.pop_front() {
-        match own_env(at) {
-            Some(env) => return env,
+        let Some(raw) = all.get(&at) else { continue };
+        match envs.entry(key(at, raw)).or_insert_with(|| own_env(at)) {
+            Some(env) => return env.clone(),
             None => queue.extend(children.get(&at).into_iter().flatten()),
         }
         asked += 1;
@@ -607,73 +724,138 @@ pub fn bytes(n: u64) -> String {
     }
 }
 
+/// What the title bar shows: the window is told only when it changes.
+#[derive(Default, PartialEq)]
+struct Readout {
+    cpu: (String, u8),
+    ram: (String, u8),
+    app: String,
+}
+
+impl Readout {
+    fn of(s: &Snapshot) -> Self {
+        let mem_pct = if s.mem_total > 0 { 100. * s.mem_used as f32 / s.mem_total as f32 } else { 0. };
+        // Amber, then red, as the load gets high.
+        let figure = |pct: f32| (format!("{:.0}%", pct.clamp(0., 100.)), if pct >= 85. { 2 } else if pct >= 60. { 1 } else { 0 });
+        Self {
+            cpu: figure(s.cpu),
+            ram: figure(mem_pct),
+            app: format!("ideae {} · tasks {}", bytes(s.own_mem), bytes(s.app_mem.saturating_sub(s.own_mem))),
+        }
+    }
+}
+
+const TICK: Duration = Duration::from_secs(2);
+
 pub struct SysMon {
     pub snap: Rc<Snapshot>,
+    readout: Readout,
+    /// In the title bar, and the window in use.
+    seen: bool,
+    active: bool,
+    /// Samples taken: two at the start, so a window opened behind others shows
+    /// figures, CPU too (a share between two samples).
+    sampled: u8,
+    /// Tooltips open.
+    detail: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    wake: async_channel::Sender<()>,
     _poll: Task<()>,
 }
 
 impl SysMon {
     pub fn new(cx: &mut Context<Self>) -> Self {
+        let (wake, woken) = async_channel::bounded::<()>(1);
+        let tick = wake.clone();
         let poll = cx.spawn(async move |this, cx| {
             let sampler = std::sync::Arc::new(std::sync::Mutex::new(Sampler::default()));
             loop {
-                // Not while saving power: reading every process every two seconds is work too.
-                if crate::lsp::POWER_SAVING.load(std::sync::atomic::Ordering::Relaxed) {
-                    cx.background_executor().timer(Duration::from_secs(2)).await;
-                    if this.upgrade().is_none() {
-                        break;
-                    }
+                let Ok((wanted, fresh)) = this.read_with(cx, |m, _| {
+                    let detail = m.detail.load(std::sync::atomic::Ordering::Relaxed) > 0;
+                    (m.seen && (m.active || detail || m.sampled < 2), detail)
+                }) else {
+                    break;
+                };
+                if !wanted {
+                    let _ = woken.recv().await;
                     continue;
                 }
                 let s = sampler.clone();
-                let snap = cx.background_spawn(async move { s.lock().unwrap().sample() }).await;
-                if this
-                    .update(cx, |this, cx| {
-                        this.snap = Rc::new(snap);
-                        cx.notify();
-                    })
-                    .is_err()
-                {
+                let snap = cx.background_spawn(async move { s.lock().unwrap().sample(fresh) }).await;
+                if this.update(cx, |this, cx| this.take(snap, cx)).is_err() {
                     break;
                 }
-                cx.background_executor().timer(Duration::from_secs(2)).await;
+                // The next tick, or sooner when woken: a tooltip opened, the window back.
+                let (timer, tick) = (cx.background_executor().timer(TICK), tick.clone());
+                cx.background_spawn(async move {
+                    timer.await;
+                    let _ = tick.try_send(());
+                })
+                .detach();
+                let _ = woken.recv().await;
             }
         });
-        Self { snap: Rc::default(), _poll: poll }
+        Self {
+            snap: Rc::default(),
+            readout: Readout::of(&Snapshot::default()),
+            seen: false,
+            active: false,
+            sampled: 0,
+            detail: Default::default(),
+            wake,
+            _poll: poll,
+        }
     }
 
+    /// Whether the readout is in the title bar (not while saving power or
+    /// presenting) and the window in use: samples are taken only then.
+    pub fn show(&mut self, seen: bool, active: bool) {
+        let was = self.seen && self.active;
+        (self.seen, self.active) = (seen, active);
+        if seen && (active && !was || self.sampled < 2) {
+            let _ = self.wake.try_send(());
+        }
+    }
+
+    fn take(&mut self, snap: Snapshot, cx: &mut Context<Self>) {
+        self.sampled = self.sampled.saturating_add(1);
+        let readout = Readout::of(&snap);
+        self.snap = Rc::new(snap);
+        let detail = self.detail.load(std::sync::atomic::Ordering::Relaxed) > 0;
+        if detail || readout != self.readout {
+            self.readout = readout;
+            cx.notify();
+        }
+    }
 }
 
 /// The title bar readout; the tooltip has the rest. A view of its own: a
-/// sample every two seconds draws these few numbers again, not the window.
+/// sample draws these few numbers again, not the window, and only when
+/// they changed.
 impl Render for SysMon {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let s = self.snap.clone();
-        let mon = cx.entity();
+        let r = &self.readout;
         let muted = cx.theme().muted_foreground;
-        let mem_pct = if s.mem_total > 0 { 100. * s.mem_used as f32 / s.mem_total as f32 } else { 0. };
         // The percentages as figures: a ring read as something still loading.
-        // Amber, then red, as the load gets high.
-        let figure = |pct: f32| {
+        let figure = |(text, level): &(String, u8)| {
             use crate::sidebar::{DIAL_AMBER, DIAL_RED};
-            let color = if pct >= 85. { Some(DIAL_RED) } else if pct >= 60. { Some(DIAL_AMBER) } else { None };
-            div().min_w(px(26.)).when_some(color, |d, c| d.text_color(c)).child(format!("{:.0}%", pct.clamp(0., 100.)))
+            let color = match level {
+                2 => Some(DIAL_RED),
+                1 => Some(DIAL_AMBER),
+                _ => None,
+            };
+            div().min_w(px(26.)).when_some(color, |d, c| d.text_color(c)).child(text.clone())
         };
-        let tip = mon;
+        let tip = cx.entity();
         h_flex()
             .id("sysmon")
             .gap_1()
             .text_xs()
             .text_color(muted)
             .child("CPU")
-            .child(figure(s.cpu))
+            .child(figure(&r.cpu))
             .child(div().pl_1().child("RAM"))
-            .child(figure(mem_pct))
-            .child(div().pl_1().child(format!(
-                "ideae {} · tasks {}",
-                bytes(s.own_mem),
-                bytes(s.app_mem.saturating_sub(s.own_mem))
-            )))
+            .child(figure(&r.ram))
+            .child(div().pl_1().child(r.app.clone()))
             .tooltip(move |_, cx| {
                 let mon = tip.clone();
                 cx.new(|cx| SysTooltip::new(mon, cx)).into()
@@ -681,16 +863,31 @@ impl Render for SysMon {
     }
 }
 
-/// Follows the samples while it is shown.
+/// Counts a tooltip open while it lives.
+struct Detail(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+impl Drop for Detail {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// Follows the samples while it is shown, PSS read at each.
 struct SysTooltip {
     mon: Entity<SysMon>,
     _observe: Subscription,
+    _detail: Detail,
 }
 
 impl SysTooltip {
     fn new(mon: Entity<SysMon>, cx: &mut Context<Self>) -> Self {
         let observe = cx.observe(&mon, |_, _, cx| cx.notify());
-        Self { mon, _observe: observe }
+        let detail = mon.update(cx, |m, _| {
+            m.detail.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let _ = m.wake.try_send(());
+            Detail(m.detail.clone())
+        });
+        Self { mon, _observe: observe, _detail: detail }
     }
 }
 
@@ -816,19 +1013,19 @@ mod tests {
         }
         let mut shell = command.spawn().unwrap();
         let mut sampler = Sampler::default();
-        sampler.sample();
+        sampler.sample(false);
         let started = std::time::Instant::now();
         while started.elapsed() < std::time::Duration::from_millis(300) {
             std::hint::black_box((0..10_000u64).sum::<u64>());
         }
-        let mut snap = sampler.sample();
+        let mut snap = sampler.sample(false);
         // The shell takes a moment to start what runs under it, whose
         // environment tells the task where the shell's own is kept back.
         let told = |snap: &super::Snapshot| snap.procs.iter().any(|p| p.pid == shell.id() as i32 && p.task.is_some());
         // A ceiling, not a wait: under a parallel test run the start can be slow.
         while !told(&snap) && started.elapsed() < std::time::Duration::from_secs(20) {
             std::hint::black_box((0..1_000_000u64).sum::<u64>());
-            snap = sampler.sample();
+            snap = sampler.sample(false);
         }
         for p in snap.procs.iter().filter(|p| p.top == shell.id() as i32) {
             assert!(crate::procs::alive(p.pid as u32));

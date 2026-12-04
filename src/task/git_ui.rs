@@ -281,6 +281,7 @@ impl TaskView {
             .relative()
             .flex_1()
             .min_h_0()
+            .when(self.light.is_some(), |this| this.opacity(0.5))
             .child(uniform_list("changed-files-list", rows_len, item).size_full().track_scroll(&self.changes_scroll))
             .child(gpui_kit::component::scroll::Scrollbar::vertical(&self.changes_scroll))
     }
@@ -1363,6 +1364,13 @@ impl TaskView {
 
 /// A terminal title for a tab: shells report their working directory, of
 /// which the last component says enough.
+/// A terminal's title without the marks a program turns before it while it
+/// works (Claude Code's ✳ ✢ ✶, a braille spinner): symbols beyond ASCII, so
+/// that a path's `~` or a `[1]` stays.
+pub(super) fn title_text(title: &str) -> &str {
+    title.trim_start_matches(|c: char| c.is_whitespace() || (!c.is_ascii() && !c.is_alphanumeric()))
+}
+
 pub(super) fn short_title(title: &str) -> String {
     let title = title.trim();
     let tail = if title.contains('/') {

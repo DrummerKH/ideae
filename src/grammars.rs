@@ -119,6 +119,27 @@ mod tests {
         let at = code.find("if").unwrap();
         assert!(highlighter.styles(&(0..code.len()), &*theme).iter().any(|(r, s)| r.start == at && s.color.is_some()));
     }
+
+    /// Every highlighter of a language shares its compiled queries until the
+    /// language is registered again; then the new queries color it.
+    #[test]
+    fn a_language_registered_again_is_highlighted_anew() {
+        use gpui_kit::component::highlighter::{HighlightTheme, SyntaxHighlighter};
+        let theme = HighlightTheme::default_dark();
+        let code = "[a]\nb = 1\n";
+        let colored = |highlights: &str| {
+            let config = LanguageConfig::new("ini-again", tree_sitter_ini::LANGUAGE.into(), vec![], highlights, "", "");
+            LanguageRegistry::singleton().register("ini-again", &config);
+            let mut highlighter = SyntaxHighlighter::new("ini-again");
+            highlighter.update(None, &gpui_kit::component::Rope::from(code), None);
+            let styles = highlighter.styles(&(0..code.len()), &*theme);
+            assert_eq!(styles, highlighter.styles(&(0..code.len()), &*theme), "a second frame differs");
+            styles.iter().any(|s| s.1.color.is_some())
+        };
+        assert!(!colored(""));
+        assert!(colored(tree_sitter_ini::HIGHLIGHTS_QUERY));
+        assert!(!colored(""));
+    }
 }
 
 

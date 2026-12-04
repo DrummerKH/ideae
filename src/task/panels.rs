@@ -232,7 +232,7 @@ impl TaskView {
     pub(super) fn tab_label(&self, tab: &TabItem) -> SharedString {
         let mut label = tab.title.clone();
         if matches!(tab.kind, TabKind::Terminal(_)) && !tab.shown.is_empty() {
-            label = format!("{}: {}", tab.title, short_title(&tab.shown)).into();
+            label = format!("{}: {}", tab.title, short_title(title_text(&tab.shown))).into();
         }
         if tab.agent == Some(Who::Main) {
             // Which agent, when there are several.

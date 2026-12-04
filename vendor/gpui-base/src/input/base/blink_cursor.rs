@@ -53,6 +53,21 @@ impl BlinkCursor {
         cx.notify();
     }
 
+    /// ideae patch: a steady cursor and no timer, for a window not in front.
+    /// Each blink repaints the window, every other view in it too. The epoch
+    /// is zero, as after [`Self::stop`]: nothing pauses it into blinking again
+    /// until the next [`Self::start`].
+    pub(crate) fn hold(&mut self, cx: &mut Context<Self>) {
+        if self.epoch == 0 {
+            return;
+        }
+        self.epoch = 0;
+        self.paused = true;
+        self.visible = true;
+        self._task = Task::ready(());
+        cx.notify();
+    }
+
     fn next_epoch(&mut self) -> usize {
         self.epoch += 1;
         self.epoch
@@ -248,6 +263,30 @@ mod tests {
         cursor.update(cx, |cursor, cx| cursor.start(cx));
         cx.run_until_parked();
         assert!(cursor.read_with(cx, |cursor, _| cursor.visible()));
+    }
+
+    #[gpui::test]
+    fn a_held_cursor_shows_and_does_not_blink(cx: &mut TestAppContext) {
+        let cursor = cx.new(|_| BlinkCursor::new());
+        cursor.update(cx, |cursor, cx| cursor.start(cx));
+        cx.run_until_parked();
+        cursor.update(cx, |cursor, cx| cursor.hold(cx));
+        cx.run_until_parked();
+
+        let notifications = Rc::new(Cell::new(0usize));
+        let count = notifications.clone();
+        let _observer = cx.update(|cx| cx.observe(&cursor, move |_, _| count.set(count.get() + 1)));
+        cx.executor().advance_clock(Duration::from_secs(3));
+        cx.run_until_parked();
+        assert!(cursor.read_with(cx, |cursor, _| cursor.visible()));
+        assert_eq!(notifications.get(), 0, "a held cursor kept blinking");
+
+        // Back in front: it blinks again.
+        cursor.update(cx, |cursor, cx| cursor.start(cx));
+        cx.run_until_parked();
+        cx.executor().advance_clock(INTERVAL);
+        cx.run_until_parked();
+        assert!(!cursor.read_with(cx, |cursor, _| cursor.visible()));
     }
 
     #[gpui::test]

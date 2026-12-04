@@ -62,6 +62,9 @@ pub struct Watch {
     /// On macOS the trees watched whole, and what lets their events through.
     trees: Vec<PathBuf>,
     filter: Arc<RwLock<Filter>>,
+    /// Everything asked for is watched: no watcher, or a folder it refused
+    /// (too many for the system), and only polling sees what changed.
+    whole: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Watch {
@@ -83,7 +86,13 @@ impl Watch {
         })
         .inspect_err(|e| eprintln!("file watcher off, polling only: {e}"))
         .ok();
-        Watch { watcher, watched: Default::default(), trees: Vec::new(), filter }
+        let whole = Arc::new(std::sync::atomic::AtomicBool::new(watcher.is_some()));
+        Watch { watcher, watched: Default::default(), trees: Vec::new(), filter, whole }
+    }
+
+    /// Whether every folder asked for is watched, as it is now.
+    pub fn whole(&self) -> Arc<std::sync::atomic::AtomicBool> {
+        self.whole.clone()
     }
 
     /// Watches `flat` each on its own and `deep` with all in them, and no longer what else it did.
@@ -99,7 +108,9 @@ impl Watch {
                     let _ = watcher.unwatch(tree);
                 }
                 for tree in trees.iter().filter(|t| !self.trees.contains(t)) {
-                    let _ = watcher.watch(tree, RecursiveMode::Recursive);
+                    if watcher.watch(tree, RecursiveMode::Recursive).is_err() {
+                        self.whole.store(false, std::sync::atomic::Ordering::Relaxed);
+                    }
                 }
                 self.trees = trees;
             }
@@ -113,13 +124,18 @@ impl Watch {
             let _ = watcher.unwatch(dir);
         }
         for dir in flat.difference(&old_flat) {
-            let _ = watcher.watch(dir, RecursiveMode::NonRecursive);
+            // One gone again before it was watched is no folder missed.
+            if watcher.watch(dir, RecursiveMode::NonRecursive).is_err() && dir.is_dir() {
+                self.whole.store(false, std::sync::atomic::Ordering::Relaxed);
+            }
         }
         for dir in old_deep.iter().filter(|d| !deep.contains(d)) {
             let _ = watcher.unwatch(dir);
         }
         for dir in deep.iter().filter(|d| !old_deep.contains(d)) {
-            let _ = watcher.watch(dir, RecursiveMode::Recursive);
+            if watcher.watch(dir, RecursiveMode::Recursive).is_err() && dir.is_dir() {
+                self.whole.store(false, std::sync::atomic::Ordering::Relaxed);
+            }
         }
         self.watched = (flat, deep);
     }

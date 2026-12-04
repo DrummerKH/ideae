@@ -10,6 +10,9 @@ pub use strip::{Assets, SideLayout};
 impl TaskView {
     /// The tabs and panels, to open the same way after a restart.
     pub fn session(&self, cx: &App) -> crate::state::TaskSession {
+        if let Some(session) = &self.restoring {
+            return session.clone();
+        }
         use crate::state::{TabSession, TaskSession};
         let rel = |path: &std::path::Path| {
             path.strip_prefix(&self.root).unwrap_or(path).to_string_lossy().into_owned()
@@ -86,8 +89,34 @@ impl TaskView {
         }
     }
 
-    /// Opens the tabs of a saved session next to the agent's.
+    /// Opens the tabs of a saved session next to the agent's, once its
+    /// files are read off the UI thread.
     pub fn restore(&mut self, session: &crate::state::TaskSession, window: &mut Window, cx: &mut Context<Self>) {
+        let files: Vec<PathBuf> = session.tabs.iter().filter(|saved| saved.kind == "file").filter_map(|saved| saved.path.as_ref()).map(|path| self.root.join(path)).collect();
+        if files.is_empty() {
+            return self.restore_read(session, HashMap::new(), window, cx);
+        }
+        self.restoring = Some(session.clone());
+        let root = self.root.clone();
+        // A picture's is read as it is drawn.
+        let reads = cx.background_spawn(async move {
+            files.into_iter().filter(|path| path.exists()).map(|path| {
+                let read = crate::image_diff::kind(&path).is_none().then(|| super::open::Read::of(&path, &root));
+                (path, read)
+            }).collect::<HashMap<_, _>>()
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let reads = reads.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let Some(session) = this.restoring.take() else { return };
+                this.restore_read(&session, reads, window, cx);
+                this.focus_active(window, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn restore_read(&mut self, session: &crate::state::TaskSession, mut reads: HashMap<PathBuf, Option<super::open::Read>>, window: &mut Window, cx: &mut Context<Self>) {
         let mut ids: Vec<Option<usize>> = Vec::new();
         // Before the files open: each takes its own.
         self.bookmarks = session.bookmarks.clone();
@@ -117,8 +146,10 @@ impl TaskView {
                 "file" => {
                     if let Some(path) = &saved.path {
                         let path = self.root.join(path);
-                        if path.exists() {
-                            self.open_file_as(path, saved.line, 0, OpenAs::Restored, window, cx);
+                        match reads.remove(&path) {
+                            Some(Some(read)) => self.open_read(path, saved.line, 0, OpenAs::Restored, read, window, cx),
+                            Some(None) => self.open_file_as(path, saved.line, 0, OpenAs::Restored, window, cx),
+                            None => {}
                         }
                     }
                 }
@@ -179,6 +210,11 @@ impl TaskView {
 
     /// The daemon sessions of this task's terminals.
     #[cfg_attr(not(unix), allow(dead_code))]
+    /// Its saved tabs are not all back yet: their files are being read.
+    pub fn is_restoring(&self) -> bool {
+        self.restoring.is_some()
+    }
+
     pub fn sessions(&self, cx: &App) -> Vec<String> {
         self.all_tabs()
             .filter_map(|t| match &t.kind {
@@ -242,6 +278,11 @@ impl TaskView {
     pub(super) fn end(&mut self, strays: bool, cx: &mut Context<Self>) {
         self.save_all_now(cx);
         self.auto.stop();
+        // Its Chrome and the port that would start it again (at quit, browser::quit ends them all).
+        if strays && !crate::hosts::is_remote(&self.root) {
+            let root = self.root.clone();
+            cx.background_spawn(async move { crate::browser::pause(&root) }).detach();
+        }
         for tab in self.all_tabs() {
             if let TabKind::File(file) = &tab.kind {
                 file.update(cx, |f, cx| f.end_sql(cx));
@@ -341,7 +382,7 @@ impl TaskView {
                 (f.path.clone(), f.editor.clone())
             };
             if on {
-                let content = editor.read(cx).value().to_string();
+                let content = editor.read(cx).text().clone();
                 self.attach_lsp(&path, content, &editor, &file, cx);
             } else {
                 file.update(cx, |f, cx| {
@@ -372,6 +413,7 @@ impl TaskView {
         }
         self.lsp_asleep = true;
         self.set_language_servers(false, cx);
+        crate::procs::trim_memory_later();
     }
 
     pub fn wake_language_servers(&mut self, cx: &mut Context<Self>) {
@@ -399,15 +441,16 @@ impl TaskView {
         let now = std::time::Instant::now();
         let mut over = Vec::new();
         for (key, client) in self.lsp.entries() {
+            // One that reads no project starts again in a moment: no reason to keep it.
+            let idle = if lsp::starts_at_once(key.0) { idle.min(lsp::QUICK_IDLE) } else { idle };
             if used.iter().any(|u| Arc::ptr_eq(u, &client)) {
                 self.lsp_unused.remove(&key);
-            } else if now.duration_since(*self.lsp_unused.entry(key.clone()).or_insert(now)) >= idle {
+            } else if now.duration_since(*self.lsp_unused.entry(key.clone()).or_insert(now)) >= idle
+                // What its agent asks of them through MCP is use too.
+                && !self.asked_of_lately(idle)
+            {
                 over.push(key);
             }
-        }
-        // What its agent asks of them through MCP is use too.
-        if self.asked_of_lately(idle) {
-            return;
         }
         for key in over {
             self.lsp_unused.remove(&key);
@@ -445,7 +488,7 @@ impl TaskView {
                     let f = file.read(cx);
                     (f.path.clone(), f.editor.clone())
                 };
-                let content = editor.read(cx).value().to_string();
+                let content = editor.read(cx).text().clone();
                 self.attach_lsp(&path, content, &editor, &file, cx);
             }
         }

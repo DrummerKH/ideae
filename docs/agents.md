@@ -173,7 +173,14 @@ from sleeping while the agent asks, and wait out its indexing rather
 than answer nothing: the agent needs no language server of its own. It
 asks the window over a socket of the app, with a token made for its
 worktree: another task's agent cannot ask about this one. With no window
-open it says so.
+open it says so. Claude Code in a terminal of this machine's daemon
+reaches it over HTTP instead: one server in the daemon for all such
+agents, on a loopback port, its URL and headers (the port, the worktree,
+its token) filled in by Claude Code from the terminal's variables, so no
+process runs beside each agent. It refuses a request without the
+worktree's token and any a browser's page sends. Other agents, chat
+agents, agents on another machine and terminals in the window (no daemon,
+Windows) run `ideae --mcp`.
 
 **Keys.** When it asks, with the prompt empty: **Y** allows, **A** allows
 always, **N** declines (the letters are on the buttons). **Esc** stops its

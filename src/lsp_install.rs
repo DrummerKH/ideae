@@ -409,6 +409,24 @@ fn holding(dir: &Path, executable: &str) -> Result<PathBuf> {
         .ok_or_else(|| anyhow!("the download holds no {executable}"))
 }
 
+/// jdtls's heap: no floor it cannot shrink below, and its ceiling from
+/// IDEAE_JDTLS_HEAP (`lsp::server_env`: vscode-java's 2 GB where the JVM's
+/// own is a quarter of the machine's memory, none when the user gives an
+/// -Xmx of their own, which a command line's would beat). Not in
+/// JAVA_TOOL_OPTIONS: the Gradle daemons it starts read those too.
+fn jdtls_heap() -> &'static str {
+    if cfg!(windows) { "-Xms64m -XX:+UseStringDeduplication %IDEAE_JDTLS_HEAP%" } else { "-Xms64m -XX:+UseStringDeduplication $IDEAE_JDTLS_HEAP" }
+}
+const JDTLS_HEAP_BEFORE: &str = "-Xms256m ";
+
+/// A launcher written by an older build gets the heap of now.
+pub fn update_jdtls_launcher(launcher: &Path) {
+    let Ok(text) = std::fs::read_to_string(launcher) else { return };
+    if text.contains(JDTLS_HEAP_BEFORE) && text.contains("org.eclipse.jdt.ls.core") {
+        let _ = std::fs::write(launcher, text.replacen(JDTLS_HEAP_BEFORE, &format!("{} ", jdtls_heap()), 1));
+    }
+}
+
 /// jdtls comes with a Python launcher (and a .bat that waits for a key
 /// after it). What it runs is one `java` command: written here, with the
 /// launcher jar of this release.
@@ -423,10 +441,10 @@ fn write_jdtls_launcher(dir: &Path) -> Result<()> {
         "windows" => "config_win",
         _ => "config_linux",
     };
-    let java_args = "-Declipse.application=org.eclipse.jdt.ls.core.id1 -Dosgi.bundles.defaultStartLevel=4 \
+    let java_args = format!("-Declipse.application=org.eclipse.jdt.ls.core.id1 -Dosgi.bundles.defaultStartLevel=4 \
         -Declipse.product=org.eclipse.jdt.ls.core.product -Dosgi.checkConfiguration=true -Dosgi.sharedConfiguration.area.readOnly=true \
-        -Dosgi.configuration.cascaded=true -Djdk.xml.maxGeneralEntitySizeLimit=0 -Djdk.xml.totalEntitySizeLimit=0 -Xms256m \
-        --add-modules=ALL-SYSTEM --add-opens java.base/java.util=ALL-UNNAMED --add-opens java.base/java.lang=ALL-UNNAMED";
+        -Dosgi.configuration.cascaded=true -Djdk.xml.maxGeneralEntitySizeLimit=0 -Djdk.xml.totalEntitySizeLimit=0 {heap} \
+        --add-modules=ALL-SYSTEM --add-opens java.base/java.util=ALL-UNNAMED --add-opens java.base/java.lang=ALL-UNNAMED", heap = jdtls_heap());
     let launcher = dir.join(executable("jdtls").unwrap_or_default());
     if cfg!(windows) {
         let script = format!(

@@ -5,6 +5,11 @@ use super::cursor::CursorSelection;
 
 const MAX_UNDO_TRANSACTIONS: usize = 1000;
 const MAX_CHANGES_PER_TRANSACTION: usize = 1000;
+/// ideae patch: the text the undo and redo stacks may hold together. A file
+/// rewritten from outside (an agent writing it) is one transaction with the
+/// text it replaced and its new text; a thousand of those held a buffer's
+/// worth of copies each. The oldest go first; the newest always stays.
+const MAX_UNDO_BYTES: usize = 16 << 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum EditIntent {
@@ -32,6 +37,13 @@ struct UndoTransaction {
     selections_after: Option<Vec<CursorSelection>>,
     auto_closed_pairs_before: Option<AutoClosedPairs>,
     auto_closed_pairs_after: Option<AutoClosedPairs>,
+    /// ideae patch: the text its changes hold.
+    bytes: usize,
+}
+
+/// ideae patch: the text a change holds.
+fn weight(change: &Change) -> usize {
+    change.old_text.len() + change.new_text.len()
 }
 
 /// A batch of changes being collected between `begin_transaction` and the
@@ -71,6 +83,8 @@ pub(crate) struct UndoManager {
     pending: Option<PendingTransaction>,
     pending_intent: Option<EditIntent>,
     coalescing_boundary: bool,
+    /// ideae patch: the text of every transaction, undo and redo.
+    bytes: usize,
 }
 
 impl UndoManager {
@@ -83,6 +97,7 @@ impl UndoManager {
             pending: None,
             pending_intent: None,
             coalescing_boundary: false,
+            bytes: 0,
         }
     }
 
@@ -185,6 +200,7 @@ impl UndoManager {
             return;
         }
 
+        self.bytes -= self.redo_transactions.iter().map(|t| t.bytes).sum::<usize>();
         self.redo_transactions.clear();
         let can_coalesce = !self.coalescing_boundary
             && intent != EditIntent::Atomic
@@ -209,19 +225,28 @@ impl UndoManager {
                 && let [change] = changes.as_slice()
                 && let Some(last) = previous.changes.last_mut()
             {
+                let before = weight(last);
                 last.new_text
                     .truncate(change.old_range.start - last.new_range.start);
                 last.new_text.push_str(&change.new_text);
                 last.new_range.end = change.new_range.end;
+                previous.bytes = previous.bytes - before + weight(last);
+                self.bytes = self.bytes - before + weight(last);
                 return;
             }
+            let added: usize = changes.iter().map(weight).sum();
+            previous.bytes += added;
+            self.bytes += added;
             previous.changes.extend(changes);
+            self.keep_within_bytes();
             return;
         }
 
         if self.undo_transactions.len() >= MAX_UNDO_TRANSACTIONS {
-            self.undo_transactions.remove(0);
+            self.bytes -= self.undo_transactions.remove(0).bytes;
         }
+        let bytes: usize = changes.iter().map(weight).sum();
+        self.bytes += bytes;
         self.undo_transactions.push(UndoTransaction {
             intent,
             last_batch_len: changes.len(),
@@ -231,8 +256,20 @@ impl UndoManager {
             selections_after: None,
             auto_closed_pairs_before: None,
             auto_closed_pairs_after: None,
+            bytes,
         });
         self.coalescing_boundary = intent == EditIntent::Atomic;
+        self.keep_within_bytes();
+    }
+
+    /// ideae patch: the oldest transactions let go of past `MAX_UNDO_BYTES`.
+    fn keep_within_bytes(&mut self) {
+        let mut over = 0;
+        while self.bytes > MAX_UNDO_BYTES && over + 1 < self.undo_transactions.len() {
+            self.bytes -= self.undo_transactions[over].bytes;
+            over += 1;
+        }
+        self.undo_transactions.drain(..over);
     }
 
     /// Record the cursors around the transaction being built, or around the
@@ -332,6 +369,7 @@ impl UndoManager {
     pub(super) fn clear(&mut self) {
         self.undo_transactions.clear();
         self.redo_transactions.clear();
+        self.bytes = 0;
         self.transaction_depth = 0;
         self.pending = None;
         self.pending_intent = None;
@@ -576,6 +614,40 @@ mod tests {
             assert!(manager.undo().is_some());
         }
         assert!(manager.undo().is_none());
+    }
+
+    /// ideae patch.
+    #[test]
+    fn keeps_no_more_text_than_its_budget_the_newest_always() {
+        let mut manager = UndoManager::new();
+        let large = "x".repeat(MAX_UNDO_BYTES / 4);
+        let rewrite = |n: usize| Change::new(0..large.len(), &large, 0..large.len(), &large.replacen('x', &n.to_string(), 1));
+        for n in 0..10 {
+            manager.record_transaction(rewrite(n), EditIntent::Atomic);
+            assert!(manager.bytes <= MAX_UNDO_BYTES);
+            assert_eq!(manager.bytes, manager.undo_transactions.iter().map(|t| t.bytes).sum::<usize>());
+        }
+        assert_eq!(manager.undo_count(), 2, "half the budget each: two fit");
+        assert!(manager.undo().unwrap().changes[0].new_text.starts_with('9'));
+
+        // A single change larger than the budget is still undone.
+        let mut manager = UndoManager::new();
+        let huge = "y".repeat(MAX_UNDO_BYTES + 1);
+        manager.record_transaction(typing_change(0, "a"), EditIntent::Atomic);
+        manager.record_transaction(Change::new(0..1, "a", 0..huge.len(), &huge), EditIntent::Atomic);
+        assert_eq!(manager.undo_count(), 1);
+
+        // Typing coalesced into one change is counted as it grows; undone
+        // and pushed over, the redo stack's text is let go of.
+        let mut manager = UndoManager::new();
+        for n in 0..10 {
+            manager.record_transaction(typing_change(n * "é".len(), "é"), EditIntent::Typing);
+        }
+        assert_eq!(manager.bytes, "é".len() * 10);
+        manager.undo();
+        assert_eq!(manager.bytes, "é".len() * 10);
+        manager.record_transaction(typing_change(0, "a"), EditIntent::Typing);
+        assert_eq!(manager.bytes, 1);
     }
 
     #[test]

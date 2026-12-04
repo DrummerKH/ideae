@@ -189,3 +189,19 @@ fn output_for_an_agent() {
         let _ = digest::within(TEXT.repeat(3), most);
     }
 }
+
+#[test]
+fn a_terminal_title_loses_its_turning_mark_only() {
+    use super::git_ui::{short_title, title_text};
+    assert_eq!(title_text("✳ Fixing the build"), "Fixing the build");
+    assert_eq!(title_text("⠋ Working"), "Working");
+    assert_eq!(title_text("~/src/ideae"), "~/src/ideae");
+    assert_eq!(title_text("[1] vim"), "[1] vim");
+    assert_eq!(title_text("Привет ✳"), "Привет ✳");
+    assert_eq!(title_text("🎉👍🏽"), "");
+    for at in places(TEXT) {
+        let rest = title_text(&TEXT[at..]);
+        assert!(TEXT.ends_with(rest));
+        let _ = short_title(rest);
+    }
+}

@@ -2,7 +2,11 @@
 //! buttons, Ctrl+wheel), on a background to see it against. An SVG's
 //! preview and an image file's tab show theirs so.
 
+use std::collections::HashMap;
+use std::hash::Hash;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
+use std::time::{Duration, Instant};
 
 use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, button::{Button, ButtonGroup, ButtonVariants as _}, h_flex, scroll::Scrollbar, v_flex};
 use gpui_kit::{prelude::FluentBuilder as _, *};
@@ -54,6 +58,12 @@ pub struct PictureView {
 
 impl PictureView {
     pub fn new(cx: &mut Context<Self>) -> Self {
+        cx.on_release(|this: &mut Self, cx| {
+            if let Some(image) = &this.image {
+                release(image, cx);
+            }
+        })
+        .detach();
         let back = Back::ALL.get(LAST_BACK.load(Ordering::Relaxed) as usize).copied().unwrap_or_default();
         PictureView { image: None, key: 0, size: None, most: None, caption: SharedString::default(), zoom: None, back, fit: None, scroll: ScrollHandle::new(), focus: cx.focus_handle() }
     }
@@ -66,6 +76,9 @@ impl PictureView {
     pub fn show(&mut self, key: u64, image: ImageSource, size: Option<Size<Pixels>>, most: Option<Size<Pixels>>, caption: SharedString, cx: &mut Context<Self>) {
         if self.image.is_some() && self.key == key && self.size == size && self.caption == caption {
             return;
+        }
+        if let Some(old) = self.image.as_ref().filter(|old| !same(old, &image)) {
+            release(old, cx);
         }
         (self.key, self.image, self.size, self.most, self.caption) = (key, Some(image), size, most, caption);
         cx.notify();
@@ -281,6 +294,120 @@ impl Render for PictureView {
     }
 }
 
+fn same(a: &ImageSource, b: &ImageSource) -> bool {
+    match (a, b) {
+        (ImageSource::Resource(a), ImageSource::Resource(b)) => a == b,
+        (ImageSource::Render(a), ImageSource::Render(b)) => Arc::ptr_eq(a, b),
+        (ImageSource::Image(a), ImageSource::Image(b)) => Arc::ptr_eq(a, b),
+        _ => false,
+    }
+}
+
+/// Lets go of what drawing a picture kept: the pixels gpui read from a file
+/// or a link (kept for the app's life otherwise) and its textures in every
+/// window. Once the update under way is over: a window being updated is out
+/// of the app's list, and `drop_image` would pass over it. One still drawn
+/// elsewhere is read again there.
+pub fn release(image: &ImageSource, cx: &mut App) {
+    match image.clone() {
+        ImageSource::Render(pixels) => cx.defer(move |cx| cx.drop_image(pixels, None)),
+        ImageSource::Resource(resource) => cx.defer(move |cx| {
+            // Not read yet, asking starts a read: dropped at once with its entry.
+            if let Some(Ok(pixels)) = cx.fetch_asset::<ImgResourceLoader>(&resource) {
+                cx.drop_image(pixels, None);
+            }
+            cx.remove_asset::<ImgResourceLoader>(&resource);
+        }),
+        ImageSource::Image(image) => image.remove_asset(cx),
+        ImageSource::Custom(_) => {}
+    }
+}
+
+/// The bytes of a picture's pixels, every frame.
+pub fn bytes(image: &RenderImage) -> usize {
+    (0..image.frame_count()).filter_map(|frame| image.as_bytes(frame)).map(<[u8]>::len).sum()
+}
+
+/// Pictures kept to be drawn again, by key: bounded in number and in the
+/// bytes of their pixels, the one drawn longest ago let go of first, its
+/// textures with it. Not one drawn in the last seconds: it is on the screen
+/// and would be read again at once, and again.
+pub struct Kept<K, V> {
+    entries: HashMap<K, Entry<V>>,
+    bytes: usize,
+    most: usize,
+    budget: usize,
+    recent: Duration,
+    tick: u64,
+}
+
+struct Entry<V> {
+    value: V,
+    /// None while it is read: never let go of, it is not yet anything.
+    image: Option<Option<Arc<RenderImage>>>,
+    used: Instant,
+    /// The order of use: two at the same instant are still told apart.
+    seq: u64,
+}
+
+impl<K: Hash + Eq + Clone, V: Clone> Kept<K, V> {
+    pub fn new(most: usize, budget: usize) -> Self {
+        Self { entries: HashMap::new(), bytes: 0, most, budget, recent: Duration::from_secs(2), tick: 0 }
+    }
+
+    pub fn get(&mut self, key: &K) -> Option<V> {
+        let entry = self.entries.get_mut(key)?;
+        self.tick += 1;
+        (entry.used, entry.seq) = (Instant::now(), self.tick);
+        Some(entry.value.clone())
+    }
+
+    /// Being read: taken by `get` until it is put in.
+    pub fn reading(&mut self, key: K, value: V) {
+        self.put(key, value, None);
+    }
+
+    /// Read, with its pixels if it has any. What it pushes out is given
+    /// back, for its textures to be dropped.
+    pub fn put_read(&mut self, key: K, value: V, image: Option<Arc<RenderImage>>) -> Vec<Arc<RenderImage>> {
+        self.put(key.clone(), value, Some(image));
+        let mut gone = Vec::new();
+        loop {
+            let held = self.entries.values().filter(|e| e.image.is_some()).count();
+            if held <= self.most && self.bytes <= self.budget {
+                break;
+            }
+            let now = Instant::now();
+            // Over in bytes only, one with no pixels frees nothing.
+            let any = held > self.most;
+            let oldest = self
+                .entries
+                .iter()
+                .filter(|(_, e)| matches!(e.image, Some(Some(_))) || (any && e.image.is_some()))
+                .filter(|(k, e)| **k != key && now.duration_since(e.used) >= self.recent)
+                .min_by_key(|(_, e)| e.seq)
+                .map(|(k, _)| k.clone());
+            let Some(oldest) = oldest else { break };
+            if let Some(Entry { image: Some(Some(image)), .. }) = self.entries.remove(&oldest) {
+                self.bytes -= bytes(&image);
+                gone.push(image);
+            }
+        }
+        gone
+    }
+
+    fn put(&mut self, key: K, value: V, image: Option<Option<Arc<RenderImage>>>) {
+        if let Some(Entry { image: Some(Some(old)), .. }) = self.entries.get(&key) {
+            self.bytes -= bytes(old);
+        }
+        if let Some(Some(image)) = &image {
+            self.bytes += bytes(image);
+        }
+        self.tick += 1;
+        self.entries.insert(key, Entry { value, image, used: Instant::now(), seq: self.tick });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Back, PictureView};
@@ -304,5 +431,27 @@ mod tests {
         let next = cx.new(PictureView::new);
         next.update(cx, |v, _| assert_eq!(v.back, Back::Checker, "the next one starts on it"));
         next.update(cx, |v, cx| v.set_back(Back::Theme, cx));
+    }
+
+    #[test]
+    fn kept_pictures_stay_within_their_bytes_the_newest_and_those_on_screen_kept() {
+        let picture = |side: u32| std::sync::Arc::new(gpui_kit::RenderImage::new(vec![image::Frame::new(image::RgbaImage::new(side, side))]));
+        let mut kept = super::Kept::new(3, 3 * 16 * 16 * 4);
+        kept.recent = std::time::Duration::ZERO;
+        kept.reading(0, "reading");
+        for n in 1..=3 {
+            assert!(kept.put_read(n, "read", Some(picture(16))).is_empty());
+        }
+        assert!(kept.put_read(9, "none there", None).len() == 1, "past the number, the oldest goes");
+        assert_eq!(kept.get(&1), None);
+        assert_eq!(kept.get(&0), Some("reading"), "one being read stays");
+        let gone = kept.put_read(4, "large", Some(picture(32)));
+        assert_eq!(gone.len(), 2, "past the bytes, the oldest with pixels go");
+        assert_eq!(kept.get(&4), Some("large"));
+        assert!(kept.put_read(5, "larger", Some(picture(64))).len() == 1);
+        assert_eq!((kept.get(&5), kept.bytes), (Some("larger"), 64 * 64 * 4), "the newest stays, however large");
+
+        kept.recent = std::time::Duration::from_secs(60);
+        assert!(kept.put_read(6, "too", Some(picture(64))).is_empty(), "the one just drawn stays too");
     }
 }

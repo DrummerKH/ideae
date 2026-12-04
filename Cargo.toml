@@ -131,6 +131,15 @@ windows-sys = { version = "0.61", features = [
 opt-level = 2
 debug = false
 
+# Lines for backtraces and a debugger's steps, no variables: a smaller binary that links sooner.
+[profile.dev]
+debug = "line-tables-only"
+
+# "*" is every crate but the workspace's own: the daemon, the store, the chat host and the MCP
+# server would run unoptimized, under every terminal's output.
+[profile.dev.package.ideae-core]
+opt-level = 1
+
 # window_border.rs patched: no 20px client-side shadow inset (see the file).
 # diff/mod.rs patched: Diff::code_font_size, a per-view code size for zoom.
 # diff/mod.rs + state.rs patched: room past the last file; scroll_to_file puts a header a third down.
@@ -184,3 +193,5 @@ embed-resource = "3.0.12"
 [profile.release]
 # The names of functions stay: a crash is told with them (crash.rs).
 strip = "debuginfo"
+# Across crates: gpui's and the editor's small functions inlined into ours.
+lto = "thin"

@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use gpui_cn::terminal::{
-    Engine, EngineOptions, ExitStatus, ForegroundProcess, StreamEvent, StreamPeer, StreamSource, TerminalConfig,
+    Engine, ExitStatus, ForegroundProcess, StreamEvent, StreamPeer, StreamSource, TerminalConfig,
     TerminalState, frame::Viewport,
 };
 use gpui_kit::*;
@@ -97,6 +97,8 @@ pub struct Daemon {
     /// It says `Opened` (one of an earlier build there may not): what it
     /// took is known, not guessed from the link it was sent on.
     acks: std::sync::atomic::AtomicBool,
+    /// Its loopback port of ideae's MCP server over HTTP, 0 for none.
+    mcp_port: std::sync::atomic::AtomicU16,
 }
 
 static DAEMON: OnceLock<Option<Arc<Daemon>>> = OnceLock::new();
@@ -135,7 +137,7 @@ pub fn remotes() -> Vec<Arc<Daemon>> {
 /// to a daemon of this build when it runs another. Hook reports and the
 /// latest ones the daemon kept go to `on_hook`.
 pub fn connect(on_hook: impl Fn(Hook) + Send + Sync + 'static) -> Option<(Arc<Daemon>, Vec<Hook>)> {
-    let (writer, reader, hooks, sessions) = dial(true)?;
+    let (writer, reader, hooks, sessions, mcp_port) = dial(true)?;
     let daemon = Arc::new(Daemon {
         pid: peer_pid(&writer).into(),
         writer: Mutex::new(Box::new(writer)),
@@ -152,6 +154,7 @@ pub fn connect(on_hook: impl Fn(Hook) + Send + Sync + 'static) -> Option<(Arc<Da
         kills: Default::default(),
         pings: Mutex::default(),
         acks: true.into(),
+        mcp_port: mcp_port.unwrap_or(0).into(),
     });
     let reading = daemon.clone();
     std::thread::Builder::new()
@@ -171,8 +174,9 @@ pub fn connect(on_hook: impl Fn(Hook) + Send + Sync + 'static) -> Option<(Arc<Da
                 // Attach again where it serves now.
                 reading.link_lost();
                 match dial(false) {
-                    Some((writer, next, kept, running)) => {
+                    Some((writer, next, kept, running, mcp_port)) => {
                         reading.pid.store(peer_pid(&writer), std::sync::atomic::Ordering::Relaxed);
+                        reading.mcp_port.store(mcp_port.unwrap_or(0), std::sync::atomic::Ordering::Relaxed);
                         *reading.writer.lock().unwrap() = Box::new(writer);
                         reader = next;
                         reading.reopen(&running);
@@ -217,8 +221,8 @@ pub fn window_id() -> String {
 }
 
 /// A connection that said hello: the writer, the reader, the kept hooks,
-/// the sessions that run.
-fn dial(upgrade: bool) -> Option<(UnixStream, UnixStream, Vec<Hook>, Vec<String>)> {
+/// the sessions that run, its MCP server's port.
+fn dial(upgrade: bool) -> Option<(UnixStream, UnixStream, Vec<Hook>, Vec<String>, Option<u16>)> {
     let path = proto::socket_path();
     let deadline = Instant::now() + Duration::from_secs(10);
     let mut started = false;
@@ -250,12 +254,12 @@ fn dial(upgrade: bool) -> Option<(UnixStream, UnixStream, Vec<Hook>, Vec<String>
         let welcome = proto::read_frame(&mut reader);
         let _ = reader.set_read_timeout(None);
         match welcome {
-            Ok(Frame::Msg(Msg::Welcome { protocol, version, hooks, sessions, owners, .. })) => {
+            Ok(Frame::Msg(Msg::Welcome { protocol, version, hooks, sessions, owners, mcp_port, .. })) => {
                 if protocol == proto::PROTOCOL && (version == crate::build_watch::build_id() || upgraded) {
                     if owners {
                         proto::write_msg(&mut writer, &Msg::Owner { owner: window_id() }).ok()?;
                     }
-                    return Some((writer, reader, hooks, sessions));
+                    return Some((writer, reader, hooks, sessions, mcp_port));
                 }
                 upgraded = true;
                 // A window that only attaches again ends nobody's daemon.
@@ -327,6 +331,11 @@ fn peer_pid(stream: &UnixStream) -> i32 {
 }
 
 impl Daemon {
+    /// Where its Claude Code agents reach ideae's MCP server, when it serves one.
+    pub fn mcp_port(&self) -> Option<u16> {
+        Some(self.mcp_port.load(std::sync::atomic::Ordering::Relaxed)).filter(|p| *p != 0)
+    }
+
     pub fn pid(&self) -> Option<i32> {
         Some(self.pid.load(std::sync::atomic::Ordering::Relaxed)).filter(|&p| p > 0)
     }
@@ -563,7 +572,7 @@ impl Daemon {
             daemon.peers.lock().unwrap().remove(&id);
         })
         .detach();
-        TerminalState::new(Engine::new(source, EngineOptions::default()), config, window, cx)
+        TerminalState::new(Engine::new(source, crate::task::terminal_engine()), config, window, cx)
     }
 
     /// Asks for a session that runs once its terminal's size has held, or
@@ -682,6 +691,7 @@ impl Daemon {
             kills: Default::default(),
             pings: Mutex::default(),
             acks: acks.into(),
+            mcp_port: 0.into(),
         }
     }
 

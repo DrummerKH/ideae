@@ -368,7 +368,7 @@ pub struct Workspace {
     /// The state as last written, to write only changes.
     /// The state as last written, and the number of the save that wrote it:
     /// a write that comes after a later one is dropped.
-    last_saved: std::sync::Arc<std::sync::Mutex<(u64, String)>>,
+    last_saved: std::sync::Arc<std::sync::Mutex<LastSaved>>,
     save_seq: u64,
     /// Tasks open in the last run and not loaded yet, the next one last.
     restoring: Vec<PathBuf>,
@@ -423,6 +423,8 @@ pub struct Workspace {
     /// What each task changed since its fork, by worktree path: tasks of
     /// a project that touch the same files are marked before they clash.
     pub touched: std::collections::HashMap<PathBuf, std::collections::BTreeSet<String>>,
+    /// What was read of the tasks not loaded, for `refresh_touched`.
+    touched_read: std::sync::Arc<std::sync::Mutex<git::TouchedCache>>,
     /// Of those, the ones two tasks of a project both changed, by task.
     shared: std::collections::HashMap<PathBuf, Vec<(PathBuf, Vec<String>)>>,
     /// When each project's base branch was last fetched in the background.
@@ -469,7 +471,7 @@ pub struct Workspace {
     judging: std::collections::HashMap<String, (variants::RunSlot, Task<()>)>,
     judged: std::collections::HashSet<String>,
     stale_verdicts: std::collections::HashSet<String>,
-    read_variants_again: bool,
+    read_variants_again: Option<bool>,
     /// A picture of each variant's site, taken when the judge looked: by
     /// worktree path.
     shots: std::collections::HashMap<PathBuf, PathBuf>,
@@ -664,11 +666,14 @@ impl Workspace {
             // Leaving the window saves edited files, as JetBrains IDEs do.
             cx.observe_window_activation(window, |this: &mut Self, window, cx| {
                 this.looked_at_in_view(window, cx);
+                // Here, not only in render: a window left behind others may not be drawn again.
+                this.sync_sysmon(&state::settings(), window, cx);
                 if !window.is_window_active() {
                     this.window_left.get_or_insert_with(std::time::Instant::now);
                     for view in this.views() {
                         view.update(cx, |t, cx| t.autosave_all(cx));
                     }
+                    crate::procs::trim_memory();
                 } else {
                     this.window_left = None;
                     // Back at the window: the task in view has its servers again.
@@ -828,7 +833,7 @@ impl Workspace {
                     this.check_build(window, cx);
                     // While an agent of the group in view works; a turn's end reads it too.
                     if this.active_group.clone().is_some_and(|group| !this.group_settled(&group, cx)) {
-                        this.refresh_variant_info(window, cx);
+                        this.refresh_variant_info(false, window, cx);
                     }
                     if n == 1 {
                         this.welcome_agents(window, cx);
@@ -976,7 +981,7 @@ impl Workspace {
             judging: Default::default(),
             judged: Default::default(),
             stale_verdicts: Default::default(),
-            read_variants_again: false,
+            read_variants_again: None,
             shots: Default::default(),
             reading_variants: false,
             sysmon: {
@@ -1008,6 +1013,7 @@ impl Workspace {
             rebuilding: false,
             keep_terminals: false,
             touched: Default::default(),
+            touched_read: Default::default(),
             shared: Default::default(),
             fetched: Default::default(),
             ticket_trouble: Default::default(),
@@ -1098,14 +1104,31 @@ impl Workspace {
                     break;
                 }
             }
-            // Sessions no task shows any more (closed while the window was gone).
+            // Sessions no task shows any more (closed while the window was gone),
+            // once every task's tabs are back: a task whose files are still being
+            // read has not made its shells' and services' tabs yet. Not at all if
+            // that takes long (a stalled disk): a session too many is left running.
             #[cfg(unix)]
-            let _ = this.update(cx, |this, cx| {
-                if let Some(daemon) = crate::daemon::client::get() {
-                    let keep = this.views().iter().flat_map(|v| v.read(cx).sessions(cx)).collect();
-                    daemon.prune(keep);
+            {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+                loop {
+                    let Ok(waiting) = this.update(cx, |this, cx| this.views().iter().any(|v| v.read(cx).is_restoring())) else { return };
+                    if !waiting || std::time::Instant::now() > deadline {
+                        break;
+                    }
+                    cx.background_executor().timer(std::time::Duration::from_millis(50)).await;
                 }
-            });
+                let _ = this.update(cx, |this, cx| {
+                    if this.views().iter().any(|v| v.read(cx).is_restoring()) {
+                        return;
+                    }
+                    if let Some(daemon) = crate::daemon::client::get() {
+                        let keep = this.views().iter().flat_map(|v| v.read(cx).sessions(cx)).collect();
+                        daemon.prune(keep);
+                    }
+                });
+            }
+            // Reports for a question's agent go to its tab, restored with the files.
             drop(restored_tx);
         })
         .detach();
@@ -1592,22 +1615,32 @@ impl Workspace {
         // A remote project's too, once its host is connected: gh is asked here,
         // of the repository its origin there names.
         for p in self.projects.iter_mut().filter(|p| p.values().pull_requests && crate::hostfs::reachable(&p.path)) {
-            for t in &mut p.tasks {
-                if t.main || t.busy.is_some() {
-                    continue;
-                }
+            // One task of the repository due, and those still open are asked with it, in
+            // the one question for its branches: else each falls due on a tick of its own.
+            let mut stale = Vec::with_capacity(p.tasks.len());
+            for t in &p.tasks {
                 let every = match &t.pr {
                     Some(pr) if matches!(pr.state, PrState::Merged | PrState::Closed) => Duration::from_secs(3600),
                     _ if t.view.is_some() => Duration::from_secs(120),
                     _ => Duration::from_secs(600),
                 };
                 let active = self.active.as_deref() == Some(t.path.as_path());
-                let stale = t.pr_checked.is_none_or(|at| at.elapsed() >= every || (now && active && at.elapsed() > Duration::from_secs(20)));
-                if stale && (!now || active) {
+                let due = t.pr_checked.is_none_or(|at| at.elapsed() >= every || (now && active && at.elapsed() > Duration::from_secs(20)));
+                stale.push(!t.main && t.busy.is_none() && due && (!now || active));
+            }
+            if !stale.contains(&true) {
+                continue;
+            }
+            for (t, stale) in p.tasks.iter_mut().zip(stale) {
+                if t.main || t.busy.is_some() {
+                    continue;
+                }
+                let settled = t.pr.as_ref().is_some_and(|pr| matches!(pr.state, PrState::Merged | PrState::Closed));
+                if stale || !settled {
                     t.pr_checked = Some(std::time::Instant::now());
                     due.push((p.path.clone(), t.path.clone(), t.branch.clone()));
                     // A review's branch is a colleague's: what they push since, fetched with it.
-                    if t.review {
+                    if t.review && stale {
                         reviewed.push(t.path.clone());
                     }
                 }
@@ -1722,34 +1755,27 @@ impl Workspace {
 
     /// Asks git what each task changed, in projects with more than one task.
     /// `now`: a turn just ended or a group came into view, and what the
-    /// tasks have read may be of before: git is asked for all of them.
+    /// loaded tasks have read may be of before: git is asked for them. One
+    /// not loaded is read again when its index, HEAD or base moved.
     fn refresh_touched(&mut self, now: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let due: Vec<PathBuf> = self
+        let due: Vec<(PathBuf, PathBuf)> = self
             .projects
             .iter()
             .filter(|p| !crate::hosts::is_remote(&p.path) && p.tasks.iter().filter(|t| !t.main).count() > 1)
-            .flat_map(|p| p.tasks.iter().filter(|t| !t.main && t.busy.is_none()).map(|t| t.path.clone()))
+            .flat_map(|p| p.tasks.iter().filter(|t| !t.main && t.busy.is_none()).map(|t| (t.path.clone(), p.path.clone())))
             .collect();
         // A loaded task has read its changes already: git is asked for the others.
         let mut known = Vec::new();
         let mut ask = Vec::new();
-        for path in due {
-            match self.find(&path).and_then(|(pi, ti)| self.projects[pi].tasks[ti].view.clone()).filter(|_| !now) {
-                Some(view) => known.extend(view.read(cx).touched(cx).map(|files| (files, path))),
-                None => ask.push(path),
+        for (path, project) in due {
+            match self.find(&path).and_then(|(pi, ti)| self.projects[pi].tasks[ti].view.clone()) {
+                Some(view) if !now => known.extend(view.read(cx).touched(cx).map(|files| (files, path))),
+                loaded => ask.push((path, project, loaded.is_some())),
             }
         }
+        let read = self.touched_read.clone();
         cx.spawn_in(window, async move |this, cx| {
-            let found = cx
-                .background_spawn(async move {
-                    ask.into_iter()
-                        .filter_map(|path| {
-                            let base = git::base_ref(&path)?;
-                            Some((git::touched_files(&path, &base)?, path))
-                        })
-                        .collect::<Vec<_>>()
-                })
-                .await;
+            let found = cx.background_spawn(async move { read.lock().unwrap_or_else(|e| e.into_inner()).read(&ask) }).await;
             let _ = this.update(cx, |this, cx| {
                 let touched: std::collections::HashMap<_, _> = found.into_iter().chain(known).map(|(files, path)| (path, files)).collect();
                 if touched != this.touched {
@@ -1794,6 +1820,20 @@ impl Workspace {
             }
         }
         self.shared = shared;
+    }
+
+    /// The load readout is in the title bar: chosen, and not while saving
+    /// power (its numbers are not read then) nor presenting with readouts hidden.
+    pub fn load_shown(&self, settings: &state::Settings) -> bool {
+        settings.show_load
+            && !(self.is_presenting() && settings.present_hide_readouts)
+            && !crate::lsp::POWER_SAVING.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// The readout samples only while it is seen in a window in use.
+    pub fn sync_sysmon(&self, settings: &state::Settings, window: &Window, cx: &mut App) {
+        let (seen, active) = (self.load_shown(settings), window.is_window_active());
+        self.sysmon.update(cx, |m, _| m.show(seen, active));
     }
 
     /// Language servers of tasks out of view this long go to sleep;
@@ -1936,6 +1976,7 @@ impl Workspace {
             }
         }
         self.save_later(cx);
+        crate::procs::trim_memory_later();
         cx.notify();
     }
 
@@ -2849,7 +2890,7 @@ impl Workspace {
                                         .or_else(|| side::made_by_agent(&w.path, &all))?;
                                     let from = parent.as_ref().unwrap_or(&all[0]);
                                     let base = worktrees.iter().find(|o| &o.path == from).map(|o| o.branch.clone()).unwrap_or_default();
-                                    let (ahead, dirty) = git::work_beyond(&w.path, &base);
+                                    let (ahead, dirty) = git::work_beyond_kept(&w.path, &base);
                                     // Claude Code's notes of it are on its machine.
                                     let about = if crate::hosts::is_remote(&w.path) { None } else { side::about(&w.path, from) };
                                     Some((w.path.clone(), side::Side { parent, ahead, dirty, about }))
@@ -3068,7 +3109,7 @@ impl Workspace {
         }
         if turn_over {
             self.projects[pi].tasks[ti].done_at = state::now();
-            self.refresh_variant_info(window, cx);
+            self.refresh_variant_info(true, window, cx);
             self.refresh_usage(window, cx);
             if let Some(group) = &group {
                 self.refresh_touched(true, window, cx);
@@ -3788,25 +3829,48 @@ impl Workspace {
     }
 }
 
-/// "DEV-123" at the start of a title.
+/// What was last saved: its turn, the text written, and what it was made
+/// of before the store was asked, the same unless the model changed.
+#[derive(Default)]
+pub(crate) struct LastSaved {
+    seq: u64,
+    json: String,
+    made_of: String,
+}
+
 /// Writes the state when it is not what was written last, saves in the
 /// order they were asked for.
 /// The store first (crate::machine), then state.json with its rev.
 /// `snapshot`: the state, and where the model was when it was taken (crate::machine::taken_in).
-fn write_state(last: &std::sync::Mutex<(u64, String)>, seq: u64, (mut snapshot, taken_in, aside): (State, u64, Vec<PathBuf>)) {
+fn write_state(last: &std::sync::Mutex<LastSaved>, seq: u64, (mut snapshot, taken_in, aside): (State, u64, Vec<PathBuf>)) {
     let mut last = last.lock().unwrap();
-    if seq < last.0 {
+    if seq < last.seq {
         return;
     }
-    last.0 = seq;
-    crate::machine::sync(&mut snapshot, taken_in, &aside);
+    last.seq = seq;
+    // Saved every few seconds whatever happened: nothing changed, neither the
+    // daemon is asked nor the file written.
+    let made_of = format!("{taken_in} {aside:?} {}", serde_json::to_string(&snapshot).unwrap_or_default());
+    // Another machine's store that an earlier save did not reach is brought now.
+    if crate::machine::remote_owed() {
+        last.made_of.clear();
+    }
+    if made_of == last.made_of {
+        return;
+    }
+    let brought = crate::machine::sync(&mut snapshot, taken_in, &aside);
     let json = serde_json::to_string_pretty(&snapshot).unwrap_or_default();
-    if json != last.1 {
+    if json != last.json {
         match state::save(&json) {
-            Ok(()) => last.1 = json,
-            Err(e) => eprintln!("saving state: {e}"),
+            Ok(()) => last.json = json,
+            Err(e) => {
+                eprintln!("saving state: {e}");
+                last.made_of.clear();
+                return;
+            }
         }
     }
+    last.made_of = if brought { made_of } else { String::new() };
 }
 
 /// The repository a path is in: its main worktree, or the path itself.

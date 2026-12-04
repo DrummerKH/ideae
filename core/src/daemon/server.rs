@@ -207,10 +207,11 @@ pub fn run(adopt: bool) {
     }
     let shared: Shared = Arc::new(Mutex::new(Server { alone_since: Some(Instant::now()), ..Default::default() }));
     let mut handover = None;
+    let mut mcp = None;
     handover::room(adopt);
     if adopt {
         match handover::receive(&shared) {
-            Ok(channel) => handover = Some(channel),
+            Ok((channel, listener)) => (handover, mcp) = (Some(channel), listener),
             Err(e) => {
                 eprintln!("ideae daemon: taking over failed: {e}");
                 return;
@@ -224,6 +225,9 @@ pub fn run(adopt: bool) {
     let Ok(listener) = UnixListener::bind(&path) else { return };
     if let Some(mut channel) = handover {
         let _ = channel.write_all(b"k");
+    }
+    if SERVE_MCP.load(std::sync::atomic::Ordering::Relaxed) {
+        serve_mcp(mcp);
     }
 
     let house = shared.clone();
@@ -410,6 +414,7 @@ fn serve(shared: Shared, stream: UnixStream) {
                     opened: true,
                     app: NOTIFY.get().is_some(),
                     owners: true,
+                    mcp_port: MCP.get().and_then(|l| l.local_addr().ok()).map(|a| a.port()),
                 };
                 s.send(client, proto::encode_msg(&welcome));
             }
@@ -752,6 +757,7 @@ fn open(shared: &Shared, client: u64, id: String, spec: Spec, size: Size) {
 fn pump(shared: Shared, id: String, handle: Arc<Mutex<Box<dyn ByteHandle>>>, sink: Arc<DetachedSink>) {
     let mut finished_at: Option<Instant> = None;
     let mut behind_since: Option<Instant> = None;
+    let mut active_at = Instant::now();
     loop {
         {
             let mut s = shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -772,7 +778,12 @@ fn pump(shared: Shared, id: String, handle: Arc<Mutex<Box<dyn ByteHandle>>>, sin
                 behind_since = None;
             }
         }
-        let batch = sink.next(Duration::from_millis(200));
+        // Output, a write, the end of the reader wake it at once; the wait is
+        // for a program that ended while something it started holds its
+        // terminal. A session quiet for a while looks for that less often:
+        // every terminal of every task woke the daemon five times a second.
+        let wait = if active_at.elapsed() < Duration::from_secs(10) { Duration::from_millis(200) } else { Duration::from_secs(2) };
+        let batch = sink.next(wait);
         let mut s = shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(session) = s.sessions.get_mut(&id) else { return };
         if !Arc::ptr_eq(&session.handle, &handle) {
@@ -781,6 +792,9 @@ fn pump(shared: Shared, id: String, handle: Arc<Mutex<Box<dyn ByteHandle>>>, sin
         let mut frames = Vec::new();
         if !batch.output.is_empty() {
             session.spoke = Some(Instant::now());
+        }
+        if !batch.output.is_empty() || batch.writable || !session.pending.is_empty() {
+            active_at = Instant::now();
         }
         for chunk in &batch.output {
             if session.pipe.is_none() {
@@ -880,6 +894,43 @@ fn carries(before: &Hook, now: &Hook) -> bool {
 /// notification); a daemon on a server has none.
 pub static NOTIFY: std::sync::OnceLock<fn(&Hook)> = std::sync::OnceLock::new();
 
+/// Set by the app before [`run`]: its daemon serves ideae's MCP server over
+/// HTTP to the Claude Code agents of its machine. ideae-server's does not:
+/// the agents there reach a window elsewhere by `ideae-server --mcp`.
+pub static SERVE_MCP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The MCP server's loopback socket, kept to hand to a successor.
+static MCP: std::sync::OnceLock<std::net::TcpListener> = std::sync::OnceLock::new();
+
+/// ideae's MCP server over HTTP: on the predecessor's socket, where its
+/// agents look for it, or on a new one. Tokens are checked with the
+/// window's key, read when first needed (the window makes it); each call
+/// asked of the window of this state, which says when it is not there.
+fn serve_mcp(taken: Option<std::net::TcpListener>) {
+    let Some(listener) = taken.or_else(|| crate::mcp::http::bind().ok()) else { return };
+    let Ok(copy) = listener.try_clone() else { return };
+    let _ = MCP.set(copy);
+    let key: Arc<Mutex<Option<Vec<u8>>>> = Arc::default();
+    let verify = move |root: &std::path::Path, token: &str| {
+        let mut key = key.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if key.as_deref().is_some_and(|key| crate::mcp::token_ok_with(key, root, token)) {
+            return true;
+        }
+        // Not read yet, or made anew by the window since (its state's folder emptied).
+        let read = std::fs::read(crate::mcp::key_file()).ok().filter(|k| k.len() == 32);
+        if read.is_none() || read == *key {
+            return false;
+        }
+        *key = read;
+        key.as_deref().is_some_and(|key| crate::mcp::token_ok_with(key, root, token))
+    };
+    let window = crate::mcp::window_socket().display().to_string();
+    let ask = move |request: crate::mcp::Request| crate::mcp::ask(&window, &request);
+    if let Err(e) = crate::mcp::http::serve(listener, Arc::new(verify), Arc::new(ask)) {
+        eprintln!("ideae daemon: MCP over HTTP: {e}");
+    }
+}
+
 fn notify(hook: &Hook) {
     if let Some(notify) = NOTIFY.get() {
         notify(hook);
@@ -939,6 +990,7 @@ mod handover {
     pub(super) fn give(shared: &Shared, exe: &Path) {
         let mut s = shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut state = Handovers { hooks: s.hooks.values().cloned().collect(), ..Default::default() };
+        let mcp = super::MCP.get().and_then(|l| l.try_clone().ok());
         let mut fds: Vec<OwnedFd> = Vec::new();
         for (id, session) in s.sessions.iter_mut() {
             // What the session printed and no window was sent yet goes along
@@ -971,6 +1023,10 @@ mod handover {
                 pipe: false,
                 owner: session.owner.clone(),
             });
+        }
+        if let Some(listener) = mcp {
+            fds.push(listener.into());
+            state.mcp = true;
         }
         let Ok(result) = send(exe, &state, &fds) else { return };
         if result {
@@ -1088,8 +1144,9 @@ mod handover {
     }
 
     /// New side: takes the sessions from fd 3 and returns the channel for
-    /// the acknowledgement, sent once the socket is ours.
-    pub(super) fn receive(shared: &Shared) -> std::io::Result<UnixStream> {
+    /// the acknowledgement, sent once the socket is ours, and the MCP
+    /// server's socket.
+    pub(super) fn receive(shared: &Shared) -> std::io::Result<(UnixStream, Option<std::net::TcpListener>)> {
         // SAFETY: the old daemon put the socket pair's other end at fd 3.
         let mut channel = unsafe { UnixStream::from_raw_fd(FD) };
         let mut len = [0u8; 4];
@@ -1097,8 +1154,13 @@ mod handover {
         let mut body = vec![0u8; u32::from_be_bytes(len) as usize];
         channel.read_exact(&mut body)?;
         let state: Handovers = serde_json::from_slice(&body).map_err(std::io::Error::other)?;
-        let count = state.sessions.iter().map(|s| if s.pipe { 2 } else { 1 }).sum();
-        let mut fds = receive_fds(&channel, count)?.into_iter();
+        let count: usize = state.sessions.iter().map(|s| if s.pipe { 2 } else { 1 }).sum();
+        let mut fds = receive_fds(&channel, count + usize::from(state.mcp))?;
+        let mcp = match state.mcp && fds.len() == count + 1 {
+            true => fds.pop().map(std::net::TcpListener::from),
+            false => None,
+        };
+        let mut fds = fds.into_iter();
         let mut s = shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         for hook in state.hooks {
             s.hooks.insert(hook.key(), hook);
@@ -1136,7 +1198,7 @@ mod handover {
             let id = session.id;
             std::thread::spawn(move || pump(shared, id, handle, detached));
         }
-        Ok(channel)
+        Ok((channel, mcp))
     }
 }
 

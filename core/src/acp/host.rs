@@ -37,6 +37,7 @@ const LOG_MOST: u64 = 1 << 20;
 const BUFFER_WAIT: Duration = Duration::from_millis(1500);
 /// Streamed text is sent at most this often, in one piece.
 const FLUSH_EVERY: Duration = Duration::from_millis(50);
+const IDLE_WAIT: Duration = Duration::from_secs(5);
 /// JSON-RPC's code for an agent that wants to be signed in.
 const AUTH_REQUIRED: i64 = -32000;
 /// How long an agent has to answer `initialize`: its first start through
@@ -188,7 +189,10 @@ impl Host {
         self.start(tx);
         let mut flushed = Instant::now();
         loop {
-            let event = match rx.recv_timeout(FLUSH_EVERY) {
+            // Idle (nothing streamed, run, read or asked), it waits for the
+            // next event: woken twenty times a second, every chat of every task paid.
+            let wait = if self.has_timed_work() { FLUSH_EVERY } else { IDLE_WAIT };
+            let event = match rx.recv_timeout(wait) {
                 Ok(event) => Some(event),
                 Err(mpsc::RecvTimeoutError::Timeout) => None,
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -222,6 +226,16 @@ impl Host {
         }
         self.flush();
         self.stop_agent();
+    }
+
+    /// What the loop's tick has to do: text to flush, a terminal to show,
+    /// a read or a question with a deadline, an agent that has yet to answer.
+    fn has_timed_work(&self) -> bool {
+        self.streaming.is_some()
+            || self.starting.is_some()
+            || !self.reads.is_empty()
+            || (self.spec.unanswered_secs > 0 && !self.asked_at.is_empty())
+            || self.terminals.iter().any(|(id, term)| self.shown_at.contains_key(id) && term.shown != usize::MAX)
     }
 
     fn start(&mut self, tx: mpsc::Sender<Event>) {

@@ -12,53 +12,107 @@ impl TaskView {
     }
 
     pub fn open_file_as(&mut self, path: PathBuf, line: u32, col: u32, how: OpenAs, window: &mut Window, cx: &mut Context<Self>) {
-        // A remote file read in the background, back here: taken whatever comes of it, so
-        // none is kept to be used later in place of a fresh read; recorded the first time.
-        let fetched = self.remote_texts.remove(&path);
-        if fetched.is_none() {
-            self.record_nav(cx);
-        }
-        if let Some(ix) = self.tabs.iter().position(|t| match &t.kind {
-            TabKind::File(f) => f.read(cx).path == path,
-            TabKind::Binary(b) => b.read(cx).path == path,
-            _ => false,
-        }) {
-            if how != OpenAs::Preview {
-                self.tabs[ix].preview = false;
-            }
-            self.activate(ix, window, cx);
-            if let TabKind::File(file) = &self.tabs[ix].kind {
-                let visible = self.visible;
-                file.update(cx, |f, cx| if visible { f.go_to_line(line, col, window, cx) } else { f.jump(line, col, window, cx) });
-            }
-            return;
-        }
+        self.open_file_then(path, line, col, how, |_, _, _, _| {}, window, cx)
+    }
 
+    /// Opens a file as `open_file_as` does, then `then` with its tab, which
+    /// may be once the file is read.
+    pub(super) fn open_file_then(
+        &mut self,
+        path: PathBuf,
+        line: u32,
+        col: u32,
+        how: OpenAs,
+        then: impl FnOnce(&mut Self, usize, &mut Window, &mut Context<Self>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.record_nav(cx);
+        if self.show_open(&path, line, col, how, window, cx) {
+            return self.then_tab(&path, then, window, cx);
+        }
         if let Some((kind, _)) = crate::image_diff::kind(&path) {
             let title = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             let view = cx.new(|cx| BinaryView::image(path.clone(), kind, cx));
             self.place_tab(TabItem::new(title, TabKind::Binary(view)), how, window, cx);
-            return;
+            return self.then_tab(&path, then, window, cx);
         }
-        // A remote task's file comes from its host off the UI thread: opened once it is here.
-        let (read, disk_mtime) = match fetched {
-            Some((read, mtime)) => (read, Some(mtime)),
-            None if crate::hosts::is_remote(&path) => {
-                let at = path.clone();
-                cx.spawn_in(window, async move |this, cx| {
-                    let file = at.clone();
-                    let read = cx.background_spawn(async move { (read_text(&file), super::file::mtime(&file)) }).await;
-                    let _ = this.update_in(cx, |this, window, cx| {
-                        this.remote_texts.insert(at.clone(), read);
-                        this.open_file_as(at, line, col, how, window, cx);
-                    });
+        // Read off the UI thread, here or on a remote task's host; opened in
+        // the order asked, in the pane it was asked in. Asked by Back or
+        // Forward, not a place to come back to once it opens either.
+        let (pane, navigating) = (self.current, self.navigating);
+        let (at, root) = (path.clone(), self.root.clone());
+        let read = cx.background_spawn(async move { Read::of(&at, &root) });
+        let (done, opened) = async_channel::bounded::<()>(1);
+        let before = self.opening.replace(opened);
+        cx.spawn_in(window, async move |this, cx| {
+            let read = read.await;
+            // In order, but not behind a read that hangs (a stalled ssh link,
+            // a FIFO): a second after its own, this one opens anyway.
+            if let Some(before) = before {
+                let (go, gone) = async_channel::bounded::<()>(2);
+                let after_before = go.clone();
+                cx.background_spawn(async move {
+                    let _ = before.recv().await;
+                    let _ = after_before.send(()).await;
                 })
                 .detach();
-                return;
+                let timer = cx.background_executor().timer(std::time::Duration::from_secs(1));
+                cx.background_spawn(async move {
+                    timer.await;
+                    let _ = go.send(()).await;
+                })
+                .detach();
+                let _ = gone.recv().await;
             }
-            None => (read_text(&path), None),
-        };
-        let content = match read {
+            let _ = this.update_in(cx, |this, window, cx| {
+                let was = std::mem::replace(&mut this.navigating, navigating);
+                if !this.show_open(&path, line, col, how, window, cx) {
+                    if this.has(pane) {
+                        this.current = pane;
+                    }
+                    this.open_read(path.clone(), line, col, how, read, window, cx);
+                }
+                this.navigating = was;
+                this.then_tab(&path, then, window, cx);
+            });
+            drop(done);
+        })
+        .detach();
+    }
+
+    fn file_tab(&self, path: &PathBuf, cx: &App) -> Option<usize> {
+        self.tabs.iter().position(|t| match &t.kind {
+            TabKind::File(f) => f.read(cx).path == *path,
+            TabKind::Binary(b) => b.read(cx).path == *path,
+            _ => false,
+        })
+    }
+
+    fn then_tab(&mut self, path: &PathBuf, then: impl FnOnce(&mut Self, usize, &mut Window, &mut Context<Self>), window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(ix) = self.file_tab(path, cx) {
+            then(self, ix, window, cx);
+        }
+    }
+
+    /// Goes to `line` in the file's tab, if it has one.
+    fn show_open(&mut self, path: &PathBuf, line: u32, col: u32, how: OpenAs, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(ix) = self.file_tab(path, cx) else { return false };
+        if how != OpenAs::Preview {
+            self.tabs[ix].preview = false;
+        }
+        self.activate(ix, window, cx);
+        if let TabKind::File(file) = &self.tabs[ix].kind {
+            let visible = self.visible;
+            file.update(cx, |f, cx| if visible { f.go_to_line(line, col, window, cx) } else { f.jump(line, col, window, cx) });
+        }
+        true
+    }
+
+    /// A file's tab, of what was read of it.
+    pub(super) fn open_read(&mut self, path: PathBuf, line: u32, col: u32, how: OpenAs, read: Read, window: &mut Window, cx: &mut Context<Self>) {
+        let Read { text, indent, saved, mtime: disk_mtime } = read;
+        let content = match text {
             Ok(content) => content,
             Err(reason) => {
                 let title = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -69,7 +123,6 @@ impl TaskView {
         };
         let language = lsp::language_for(&path);
         let veiled = self.ignores(&path);
-        let indent = crate::indent::of(&path, &content, &self.root);
         let editor = cx.new(|cx| {
             EditorState::new(window, cx)
                 .tab_size(gpui_kit::component::input::TabSize { tab_size: indent.size, hard_tabs: indent.tabs })
@@ -79,7 +132,7 @@ impl TaskView {
                 .soft_wrap(false)
         });
         editor.update(cx, |state, cx| {
-            state.set_value(content.clone(), window, cx);
+            state.set_value(content, window, cx);
             state.jump_to_position(Position::new(line, col), JUMP_AT, window, cx);
         });
         let predict = crate::predict::provider(super::sql_schema::completions(&path), &path, &self.root, editor.read(cx).text().clone(), cx);
@@ -90,7 +143,6 @@ impl TaskView {
             lsp.completion_menu.max_width = px(560.);
         });
 
-        let saved = super::file::Print::of(&content);
         let root = self.root.clone();
         let task = cx.weak_entity();
         let file = cx.new(|cx| {
@@ -119,6 +171,7 @@ impl TaskView {
                 }
             })
             .detach();
+            cx.on_release(|this: &mut FileView, cx| this.preview.release_images(None, cx)).detach();
             // A diagram is drawn in the theme's colors.
             cx.observe_global::<gpui_kit::component::Theme>(|this: &mut FileView, cx| {
                 // An SVG's currentColor is the theme's text.
@@ -143,8 +196,7 @@ impl TaskView {
             editor: editor.clone(),
             indent,
             saved,
-            // A remote file's, read with it off the UI thread.
-            disk_mtime: disk_mtime.unwrap_or_else(|| mtime(&path)),
+            disk_mtime,
             dirty: false,
             conflict: false,
             error: None,
@@ -163,6 +215,7 @@ impl TaskView {
             cursor_line: line,
             cursor_col: col,
             _blame: Task::ready(()),
+            _reload: Task::ready(()),
             annotate: false,
             annotations: None,
             blame_hover: None,
@@ -285,7 +338,8 @@ impl TaskView {
             f.load_blame(cx);
             f.read_scopes(Duration::ZERO, cx);
         });
-        self.attach_lsp(&path, content, &editor, &file, cx);
+        let text = editor.read(cx).text().clone();
+        self.attach_lsp(&path, text, &editor, &file, cx);
         self.use_search_definitions(&path, &editor, false, cx);
 
         let title = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -352,7 +406,7 @@ impl TaskView {
     pub(super) fn attach_lsp(
         &mut self,
         path: &PathBuf,
-        content: String,
+        content: Rope,
         editor: &Entity<EditorState>,
         file: &Entity<FileView>,
         cx: &mut Context<Self>,
@@ -399,7 +453,7 @@ impl TaskView {
         .detach();
     }
 
-    fn use_lsp(&mut self, path: &PathBuf, content: String, editor: &Entity<EditorState>, file: &Entity<FileView>, found: crate::lsp_share::Found, cx: &mut Context<Self>) {
+    fn use_lsp(&mut self, path: &PathBuf, content: Rope, editor: &Entity<EditorState>, file: &Entity<FileView>, found: crate::lsp_share::Found, cx: &mut Context<Self>) {
         let crate::lsp_share::Found { client, language_id, program, project } = found;
         let shown_root = project.strip_prefix(&self.root).unwrap_or(&project).display().to_string();
         let shown_root = if shown_root.is_empty() { ".".to_string() } else { shown_root };
@@ -417,7 +471,7 @@ impl TaskView {
         cx.spawn(async move |_, cx| {
             let result = cx
                 .background_spawn(crate::procs::on_thread(move || {
-                    open_client.did_open(&open_path, language_id, &content).map(|()| lsp::without_licence(program, &open_client))
+                    open_client.did_open(&open_path, language_id, &content.to_string()).map(|()| lsp::without_licence(program, &open_client))
                 }))
                 .await;
             let (ok, unlicensed, status) = match result {
@@ -491,8 +545,29 @@ impl TaskView {
 }
 
 /// The most a file can be to open in the editor: a build's binaries are a
-/// click away in the tree, and a file is read whole, on the UI thread.
+/// click away in the tree, and a file is read whole.
 const MAX_TEXT: u64 = 16 << 20;
+
+/// A file read off the UI thread, with what is told of its text there.
+pub(super) struct Read {
+    text: Result<String, String>,
+    indent: crate::indent::Indent,
+    saved: super::file::Print,
+    mtime: Option<std::time::SystemTime>,
+}
+
+impl Read {
+    /// Its time first: a write between the two is found by the next refresh.
+    pub(super) fn of(path: &std::path::Path, root: &std::path::Path) -> Self {
+        let mtime = mtime(path);
+        let text = read_text(path);
+        let (indent, saved) = match &text {
+            Ok(text) => (crate::indent::of(path, text, root), super::file::Print::of(text)),
+            Err(_) => Default::default(),
+        };
+        Read { text, indent, saved, mtime }
+    }
+}
 
 /// A file's text, or why it is not opened as text.
 fn read_text(path: &std::path::Path) -> Result<String, String> {

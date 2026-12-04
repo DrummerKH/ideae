@@ -46,6 +46,8 @@ pub struct Bridge {
     plugin: PathBuf,
     /// Claude Code's `--mcp-config`, next to them too.
     mcp: PathBuf,
+    /// The same over HTTP, for an agent the daemon runs.
+    mcp_http: PathBuf,
 }
 
 #[cfg(unix)]
@@ -122,6 +124,7 @@ impl Bridge {
         };
         let plugin = settings.with_extension("opencode.js");
         let mcp = settings.with_extension("mcp.json");
+        let mcp_http = settings.with_extension("http.mcp.json");
         let (socket, socket_file, incoming) = listen(&dir, pid)?;
 
         std::thread::Builder::new().name("hook-listener".into()).spawn(move || {
@@ -135,7 +138,7 @@ impl Bridge {
             }
         })?;
 
-        let bridge = Self { socket, socket_file, settings, plugin, mcp };
+        let bridge = Self { socket, socket_file, settings, plugin, mcp, mcp_http };
         bridge.write_settings()?;
         let exe = std::env::current_exe().ok();
         // The script hooks in agents' own files run, and which files have them.
@@ -147,7 +150,7 @@ impl Bridge {
                 let _ = crate::agents::own_config::write_script(&exe);
             });
         }
-        let mut claude_mcp = None;
+        let (mut claude_mcp, mut claude_mcp_http) = (None, None);
         if let Some(exe) = &exe {
             let _ = std::fs::write(&bridge.plugin, crate::agents::opencode::plugin_source(exe));
             // No token here: `ideae --mcp` reads the agent's terminal's variables.
@@ -155,12 +158,18 @@ impl Bridge {
             if std::fs::write(&bridge.mcp, serde_json::to_vec_pretty(&config).unwrap_or_default()).is_ok() {
                 claude_mcp = Some(bridge.mcp.clone());
             }
+            // Nor here: Claude Code puts them into its URL and headers.
+            let http = ideae_core::mcp::http::claude_config();
+            if std::fs::write(&bridge.mcp_http, serde_json::to_vec_pretty(&http).unwrap_or_default()).is_ok() {
+                claude_mcp_http = Some(bridge.mcp_http.clone());
+            }
         }
         crate::agents::set_hooks(crate::agents::Hooks {
             claude_settings: Some(bridge.settings.clone()),
             exe,
             opencode_plugin: Some(bridge.plugin.clone()),
             claude_mcp,
+            claude_mcp_http,
         });
         Ok(bridge)
     }
@@ -187,6 +196,7 @@ impl Drop for Bridge {
             let _ = std::fs::remove_file(&self.settings);
             let _ = std::fs::remove_file(&self.plugin);
             let _ = std::fs::remove_file(&self.mcp);
+            let _ = std::fs::remove_file(&self.mcp_http);
         }
     }
 }

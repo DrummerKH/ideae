@@ -94,7 +94,7 @@ pub fn ensure(mut remote: Remote) -> Result<(Remote, crate::agents::Hooks), Stri
     // build): their windows share its agents and its store.
     remote.ideae = format!("IDEAE_APP={app} {}", q(&exe));
     (remote.exe, remote.home) = (Some(exe.clone()), Some(PathBuf::from(&home)));
-    let hooks = crate::agents::Hooks { claude_settings: Some(settings), exe: Some(exe), opencode_plugin: Some(plugin), claude_mcp: Some(mcp) };
+    let hooks = crate::agents::Hooks { claude_settings: Some(settings), exe: Some(exe), opencode_plugin: Some(plugin), claude_mcp: Some(mcp), claude_mcp_http: None };
     Ok((remote, hooks))
 }
 

@@ -1201,11 +1201,7 @@ impl TaskView {
         if !self.tabs.iter().any(|t| matches!(&t.kind, TabKind::Chat(c) if *c == chat)) {
             return;
         }
-        self.open_file_as(path.clone(), line.saturating_sub(1).max(0), 0, OpenAs::Preview, window, cx);
-        let opened = self.tabs.iter().position(|t| matches!(&t.kind, TabKind::File(f) if f.read(cx).path == path));
-        if let Some(ix) = opened {
-            self.beside_chat(&chat, ix, window, cx);
-        }
+        self.open_file_then(path, line.saturating_sub(1).max(0), 0, OpenAs::Preview, move |this, ix, window, cx| this.beside_chat(&chat, ix, window, cx), window, cx);
     }
 
     /// The agent ran a command that named no file: of the files the task

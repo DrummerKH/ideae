@@ -84,6 +84,56 @@ pub fn work_beyond(path: &Path, base: &str) -> (u32, bool) {
     (ahead, dirty)
 }
 
+/// When the settings of the repository at `root` (its remotes among them)
+/// were last written, and their size; None for a remote task's.
+pub fn config_stamp(root: &Path) -> Stamp {
+    if crate::hosts::is_remote(root) {
+        return None;
+    }
+    let dir = git_dir_of(root)?;
+    let common = std::fs::read_to_string(dir.join("commondir")).ok().map(|to| dir.join(to.trim())).unwrap_or(dir);
+    stamp(&common.join("config"))
+}
+
+/// `work_beyond`, asked again when the worktree's index or HEAD or the
+/// base's ref moved; else only now and then for what those miss (an edit
+/// not staged): soon while it is clean, seldom once it is not, as getting
+/// clean again takes a commit, a stash or a reset, which move them.
+pub fn work_beyond_kept(path: &Path, base: &str) -> (u32, bool) {
+    use std::{collections::HashMap, sync::Mutex, time::{Duration, Instant}};
+    type Kept = (Vec<Stamp>, Instant, (u32, bool));
+    static KEPT: Mutex<Option<HashMap<PathBuf, Kept>>> = Mutex::new(None);
+    // Another machine's files are not stamped here.
+    if crate::hosts::is_remote(path) {
+        return work_beyond(path, base);
+    }
+    let key = git_dir_of(path).map(|dir| {
+        let common = std::fs::read_to_string(dir.join("commondir")).ok().map(|to| dir.join(to.trim())).unwrap_or_else(|| dir.clone());
+        let mut stamps = ["index", "HEAD", "logs/HEAD"].map(|name| stamp(&dir.join(name))).to_vec();
+        stamps.extend([stamp(&common.join("packed-refs")), stamp(&common.join("refs/heads").join(base)), stamp(&common.join("logs/refs/heads").join(base))]);
+        stamps
+    });
+    let kept = key.as_ref().filter(|key| key[0].is_some()).and_then(|key| {
+        let all = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+        let (seen, at, found) = all.as_ref()?.get(path)?;
+        let long = if found.1 { Duration::from_secs(600) } else { Duration::from_secs(120) };
+        (seen == key && at.elapsed() < long).then_some(*found)
+    });
+    if let Some(found) = kept {
+        return found;
+    }
+    let found = work_beyond(path, base);
+    if let Some(key) = key {
+        let mut all = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+        let all = all.get_or_insert_with(HashMap::new);
+        if all.len() >= 256 {
+            all.retain(|_, (_, at, _)| at.elapsed() < Duration::from_secs(600));
+        }
+        all.insert(path.to_path_buf(), (key, Instant::now(), found));
+    }
+    found
+}
+
 /// Every worktree of the repository containing `path`, main one first.
 /// The branch of a folder git cannot read: `worktrees` gives it alone.
 pub const NO_GIT: &str = "(no git)";
@@ -830,7 +880,7 @@ fn parse_status(out: &str) -> Status {
 }
 
 /// A file's time and size: whether it is the one seen before.
-type Stamp = Option<(std::time::SystemTime, u64)>;
+pub type Stamp = Option<(std::time::SystemTime, u64)>;
 
 fn stamp(path: &Path) -> Stamp {
     let meta = std::fs::symlink_metadata(path).ok()?;
@@ -870,6 +920,9 @@ pub struct Known {
     patches: Option<u64>,
     /// The stashes, by the log they were listed from.
     stashes: (Stamp, Vec<Stash>),
+    /// For a task out of view: the files committed since the fork, by the
+    /// fork and HEAD they were listed from.
+    committed: Option<((String, String), Arc<std::collections::BTreeSet<String>>)>,
 }
 
 struct Listed {
@@ -944,8 +997,8 @@ impl Known {
 /// All a task shows of its worktree, read in one go.
 pub struct Refreshed {
     pub files: Arc<Vec<String>>,
-    /// What `.gitignore` keeps out, as the status names it.
-    pub ignored: Vec<String>,
+    /// What `.gitignore` keeps out, as the status names it; not asked for out of view.
+    pub ignored: Option<Vec<String>>,
     pub watch: (Arc<std::collections::BTreeSet<PathBuf>>, Vec<PathBuf>),
     pub info: BranchInfo,
     pub states: std::collections::HashMap<String, FileState>,
@@ -958,6 +1011,21 @@ pub struct Refreshed {
     pub failed: bool,
     /// Work put away, the latest first.
     pub stashes: Vec<Stash>,
+    /// Out of view, with the worktree changed since the patches were last
+    /// made: what the sidebar shows of it, in place of the patches.
+    pub light: Option<Light>,
+    /// What the patches would be made of: another value, another worktree.
+    pub made_of: u64,
+}
+
+/// A task out of view: its changes counted from the status, no patch made.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Light {
+    /// The files not committed, as many as the patch would name.
+    pub count: usize,
+    /// What the branch changed since it forked, uncommitted work included;
+    /// None with no branch compared.
+    pub touched: Option<Arc<std::collections::BTreeSet<String>>>,
 }
 
 pub struct Patches {
@@ -1125,7 +1193,7 @@ fn refresh_plain_folder(root: &Path, known: &mut Known) -> Refreshed {
     let (files, flat) = known.listed.as_ref().map(|listed| (listed.files.clone(), listed.flat.clone())).unwrap_or_default();
     Refreshed {
         files,
-        ignored,
+        ignored: Some(ignored),
         watch: (flat, Vec::new()),
         info: BranchInfo { plain: true, ..Default::default() },
         states: Default::default(),
@@ -1133,15 +1201,19 @@ fn refresh_plain_folder(root: &Path, known: &mut Known) -> Refreshed {
         patches: None,
         stashes: Vec::new(),
         failed: false,
+        light: None,
+        made_of: 0,
     }
 }
 
 /// `picked`: the branch to compare with when not the one work starts from.
-/// `light`: for a task out of view, see `light_args`.
+/// `light`: for a task out of view, see `light_args`; the changes are
+/// counted, not made into patches, and what is ignored is not asked for.
 pub fn refresh(root: &Path, picked: Option<String>, light: bool, known: &mut Known) -> Refreshed {
     use std::hash::{Hash as _, Hasher as _};
     known.fresh(root);
-    let raw = git(root, &light_args(light, &["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all", "--ignored=matching"])).unwrap_or_default();
+    let ignored_arg = if light { "--ignored=no" } else { "--ignored=matching" };
+    let raw = git(root, &light_args(light, &["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all", ignored_arg])).unwrap_or_default();
     // A status has its branch lines at the least.
     let failed = raw.is_empty();
     if failed && known.git_dir.is_none() {
@@ -1253,12 +1325,33 @@ pub fn refresh(root: &Path, picked: Option<String>, light: bool, known: &mut Kno
         known.stashes = (log, if log.is_some() { stashes(root) } else { Vec::new() });
     }
     let stashes = known.stashes.1.clone();
-    if known.patches == Some(made_of) {
+    let ignored = (!light).then_some(ignored);
+    if known.patches == Some(made_of) || light {
         // As found when the patches were made: nothing it depends on has moved.
         if info.upstream.is_some() && info.behind > 0 {
             info.pull_conflicts = known.pull.1.clone();
         }
-        return Refreshed { files, ignored, watch, info, states, base, patches: None, stashes, failed };
+        // Out of view and changed since: counted, the patches made when it is looked at.
+        let light = (known.patches != Some(made_of)).then(|| {
+            let tracked = states.values().filter(|state| state.change != Change::Untracked).count();
+            let touched = base.as_ref().zip(history.fork.as_ref()).map(|(_, fork)| {
+                let mut touched: std::collections::BTreeSet<String> = if *fork == oid {
+                    Default::default()
+                } else {
+                    let key = (fork.clone(), oid.clone());
+                    if known.committed.as_ref().is_none_or(|(seen, _)| *seen != key) {
+                        let names = git(root, &["diff", "--name-only", "--no-renames", "-z", fork, &oid]).unwrap_or_default();
+                        known.committed = Some((key, Arc::new(names.split('\0').filter(|f| !f.is_empty()).map(str::to_string).collect())));
+                    }
+                    known.committed.as_ref().map(|(_, names)| (**names).clone()).unwrap_or_default()
+                };
+                touched.extend(states.keys().cloned());
+                touched.retain(|path| !is_lockfile(path));
+                Arc::new(touched)
+            });
+            Light { count: tracked + untracked.len().min(NEW_FILES), touched }
+        });
+        return Refreshed { files, ignored, watch, info, states, base, patches: None, stashes, failed, light, made_of };
     }
     known.patches = Some(made_of);
 
@@ -1281,7 +1374,7 @@ pub fn refresh(root: &Path, picked: Option<String>, light: bool, known: &mut Kno
         info.pull_conflicts = known.pull.1.clone();
     }
     let staged = if states.values().any(|state| state.staged) { git(root, &[&["diff", "--cached"][..], &diff_args()].concat()).unwrap_or_default() } else { String::new() };
-    Refreshed { files, ignored, watch, info, states, base, patches: Some(Patches { working, branch, staged }), stashes, failed }
+    Refreshed { files, ignored, watch, info, states, base, patches: Some(Patches { working, branch, staged }), stashes, failed, light: None, made_of }
 }
 
 /// The most changed files `git diff` is told by name. More, and naming
@@ -1961,6 +2054,95 @@ pub fn touched_files(root: &Path, base: &str) -> Option<std::collections::BTreeS
             .map(str::to_string)
             .collect(),
     )
+}
+
+/// What `touched_files` finds of tasks not loaded, kept between asks: a
+/// task's worktree is read again only when its index, its HEAD or its
+/// base moved, or some minutes later (an edit not staged moves none).
+#[derive(Default)]
+pub struct TouchedCache {
+    /// Each project's base branch, asked again now and then.
+    bases: std::collections::HashMap<PathBuf, (std::time::Instant, Option<String>)>,
+    tasks: std::collections::HashMap<PathBuf, TouchedRead>,
+}
+
+struct TouchedRead {
+    key: (Stamp, Stamp, Stamp, String),
+    at: std::time::Instant,
+    /// The files committed since the fork, by HEAD and the base's commit.
+    committed: (String, String, Option<Arc<std::collections::BTreeSet<String>>>),
+    files: Option<std::collections::BTreeSet<String>>,
+}
+
+impl TouchedCache {
+    /// `tasks`: each task's worktree, its project's, and whether it is to
+    /// be read whatever was read of it before.
+    pub fn read(&mut self, tasks: &[(PathBuf, PathBuf, bool)]) -> Vec<(std::collections::BTreeSet<String>, PathBuf)> {
+        use std::time::{Duration, Instant};
+        const AGAIN: Duration = Duration::from_secs(300);
+        // Not asked for this time (a loaded task, read from its view) is not gone.
+        self.tasks.retain(|path, read| read.at.elapsed() < 2 * AGAIN || tasks.iter().any(|(task, ..)| task == path));
+        self.bases.retain(|project, _| tasks.iter().any(|(_, p, _)| p == project));
+        // A project's base and its commit, asked once for all its tasks.
+        let mut tips: std::collections::HashMap<PathBuf, Option<(String, String)>> = Default::default();
+        let mut found = Vec::new();
+        for (path, project, force) in tasks {
+            let bases = &mut self.bases;
+            let tip = tips
+                .entry(project.clone())
+                .or_insert_with(|| {
+                    let (at, base) = bases.entry(project.clone()).or_insert_with(|| (Instant::now(), base_ref(project)));
+                    if at.elapsed() >= AGAIN {
+                        (*at, *base) = (Instant::now(), base_ref(project));
+                    }
+                    let base = base.clone()?;
+                    let oid = git(project, &["rev-parse", "--verify", "-q", &format!("{base}^{{commit}}")]).map(|s| s.trim().to_string()).filter(|s| !s.is_empty())?;
+                    Some((base, oid))
+                })
+                .clone();
+            let Some((base, base_oid)) = tip else { continue };
+            let dir = git_dir_of(path);
+            let at = |name: &str| dir.as_ref().and_then(|dir| stamp(&dir.join(name)));
+            let key = (at("index"), at("HEAD"), at("logs/HEAD"), base_oid.clone());
+            let seen = self.tasks.get(path).filter(|read| !force && read.key == key && read.key.0.is_some() && read.at.elapsed() < AGAIN);
+            if let Some(read) = seen {
+                found.extend(read.files.clone().map(|files| (files, path.clone())));
+                continue;
+            }
+            let read = self.read_task(path, &base, &base_oid, key);
+            found.extend(read.files.clone().map(|files| (files, path.clone())));
+            self.tasks.insert(path.clone(), read);
+        }
+        found
+    }
+
+    /// As `touched_files`: the files committed since the fork, asked again
+    /// only when HEAD or the base moved, and those the status names.
+    fn read_task(&mut self, path: &Path, base: &str, base_oid: &str, key: (Stamp, Stamp, Stamp, String)) -> TouchedRead {
+        let at = std::time::Instant::now();
+        let Some(raw) = git(path, &["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all", "--ignored=no"]).filter(|raw| !raw.is_empty()) else {
+            return TouchedRead { key, at, committed: Default::default(), files: None };
+        };
+        let status = parse_status(&raw);
+        let committed = match self.tasks.remove(path).map(|read| read.committed) {
+            Some(seen) if seen.0 == status.oid && seen.1 == base_oid && seen.2.is_some() => seen,
+            _ => {
+                let names = git(path, &["merge-base", "HEAD", base])
+                    .map(|s| s.trim().to_string())
+                    .filter(|fork| !fork.is_empty())
+                    .and_then(|fork| git(path, &["diff", "--name-only", "--no-renames", "-z", &fork, "HEAD"]))
+                    .map(|names| Arc::new(names.split('\0').filter(|f| !f.is_empty()).map(str::to_string).collect()));
+                (status.oid.clone(), base_oid.to_string(), names)
+            }
+        };
+        let files = committed.2.as_ref().map(|names| {
+            let mut files = (**names).clone();
+            files.extend(status.changed.iter().chain(&status.untracked).cloned());
+            files.retain(|f| !is_lockfile(f));
+            files
+        });
+        TouchedRead { key, at, committed, files }
+    }
 }
 
 pub fn is_lockfile(path: &str) -> bool {
@@ -2652,7 +2834,7 @@ mod pull_tests {
         let read = refresh(&dir, None, false, &mut known);
         assert!(!read.failed);
         assert_eq!(*read.files, [".env", ".gitignore", "dump.sql", "sub/b.sql"]);
-        assert_eq!(read.ignored, ["node_modules/"]);
+        assert_eq!(read.ignored.as_deref().unwrap(), ["node_modules/"]);
         assert!(read.watch.0.contains(&dir.join("sub/empty")));
         assert!(!read.watch.0.iter().any(|watched| watched.starts_with(dir.join("node_modules"))));
         let again = refresh(&dir, None, false, &mut known);
@@ -2747,7 +2929,7 @@ mod pull_tests {
         let read = refresh(&b, None, false, &mut Known::default());
         assert!(read.files.iter().all(|f| !super::is_junk(f)), "{:?}", read.files);
         assert!(read.files.iter().any(|f| f == "src/kept.txt"), "{:?}", read.files);
-        assert!(read.ignored.iter().all(|f| !super::is_junk(f)), "{:?}", read.ignored);
+        assert!(read.ignored.iter().flatten().all(|f| !super::is_junk(f)), "{:?}", read.ignored);
         assert!(super::is_junk("a/b/desktop.ini") && super::is_junk(".Spotlight-V100/") && !super::is_junk("DS_Store.md") && !super::is_junk("src/main.rs"));
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -3010,6 +3192,24 @@ mod pull_tests {
             echo changed >> f.txt; echo new > n.txt; git fetch -q");
         let files: Vec<String> = super::touched_files(&base.join("b"), "origin/main").unwrap().into_iter().collect();
         assert_eq!(files, ["f.txt", "g.txt", "n.txt"]);
+        // Kept for a task not loaded, read again once its index moved.
+        let b = base.join("b");
+        let mut kept = super::TouchedCache::default();
+        let set = |names: &[&str]| names.iter().map(|name| name.to_string()).collect::<std::collections::BTreeSet<String>>();
+        assert_eq!(kept.read(&[(b.clone(), b.clone(), false)]), [(set(&["f.txt", "g.txt", "n.txt"]), b.clone())]);
+        sh(&base, "cd b; echo m > m.txt; git add n.txt");
+        assert_eq!(kept.read(&[(b.clone(), b.clone(), false)]), [(set(&["f.txt", "g.txt", "m.txt", "n.txt"]), b.clone())]);
+        // Out of view: counted from the status, no patch made, what is ignored not asked for.
+        let mut known = Known::default();
+        let hidden = super::refresh(&b, None, true, &mut known);
+        let light = hidden.light.expect("counted");
+        assert!(hidden.patches.is_none() && hidden.ignored.is_none());
+        assert_eq!(light.count, 3);
+        assert_eq!(light.touched.as_deref(), Some(&set(&["f.txt", "g.txt", "m.txt", "n.txt"])));
+        // In view the patches are made; out of view again with nothing changed, they are what it holds.
+        let shown = super::refresh(&b, None, false, &mut known);
+        assert!(shown.patches.is_some() && shown.light.is_none() && shown.made_of == hidden.made_of);
+        assert!(super::refresh(&b, None, true, &mut known).light.is_none());
         let _ = std::fs::remove_dir_all(&base);
     }
 }
@@ -4409,9 +4609,10 @@ mod refresh_tests {
         assert!(again.patches.is_none() && again.files == read.files && again.info == read.info && again.states == read.states);
         assert!(Arc::ptr_eq(&again.files, &read.files) && Arc::ptr_eq(&again.watch.0, &read.watch.0), "no file came or went: the list is the one made before, not another like it");
         assert!(refresh(&root, None, true, &mut known).patches.is_none());
-        // The patches of a task out of view, and those of the few files named to git, are the same.
-        let light = refresh(&root, None, true, &mut Known::default()).patches.unwrap();
-        assert!(light.working == working && light.branch == branch);
+        // Out of view, nothing made yet: no patch, its files counted as the patch names them.
+        let hidden = refresh(&root, None, true, &mut Known::default());
+        assert!(hidden.patches.is_none() && hidden.light.map(|light| light.count) == Some(DiffFile::parse(&working).unwrap().len()));
+        // The patches of the few files named to git and of all of them are the same.
         let named = changed_patch(&root, "", &["f.txt".to_string(), "src/staged.txt".to_string()], false);
         assert_eq!(named, tracked_patch(&root, "HEAD", false));
         // A changed file changes again, the status the same: asked.

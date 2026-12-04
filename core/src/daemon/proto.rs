@@ -254,6 +254,10 @@ pub enum Msg {
         /// It takes `Owner`.
         #[serde(default)]
         owners: bool,
+        /// Its loopback port of ideae's MCP server over HTTP
+        /// ([`crate::mcp::http`]), for the Claude Code agents it runs.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mcp_port: Option<u16>,
     },
     /// The answer to an `Upgrade` or a `Shutdown` that did not happen: this
     /// daemon goes on serving its sessions.
@@ -369,6 +373,10 @@ pub struct Handover {
 pub struct Handovers {
     pub sessions: Vec<Handover>,
     pub hooks: Vec<Hook>,
+    /// The MCP server's loopback socket ([`crate::mcp::http`]) travels
+    /// last, after the sessions' descriptors: its agents keep their port.
+    #[serde(default)]
+    pub mcp: bool,
 }
 
 pub fn socket_path() -> PathBuf {

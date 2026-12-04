@@ -77,9 +77,10 @@ pub struct VariantInfo {
 }
 
 /// `before` is what was read last: a transcript not written to since is
-/// not read again, long as it may be.
-fn read_info(path: &Path, base: &str, who: Option<&crate::agents::SessionRef>, before: Option<VariantInfo>) -> VariantInfo {
-    let (files, additions, deletions) = git::change_size(path, Some(base)).unwrap_or_default();
+/// not read again, long as it may be. `mark`: the worktree as its task's
+/// view last read it; the same, and its size is not asked again for a while.
+fn read_info(path: &Path, base: &str, who: Option<&crate::agents::SessionRef>, before: Option<VariantInfo>, mark: Option<u64>) -> VariantInfo {
+    let (files, additions, deletions) = change_size(path, base, mark);
     let transcript = who.and_then(|who| who.transcript(path));
     let written = transcript.as_deref().and_then(|t| std::fs::metadata(t).and_then(|m| m.modified()).ok());
     if let Some(before) = before.filter(|b| written.is_some() && b.written == written) {
@@ -89,6 +90,29 @@ fn read_info(path: &Path, base: &str, who: Option<&crate::agents::SessionRef>, b
     let used = transcript.as_deref().zip(adapter).and_then(|(t, a)| a.usage(t)).unwrap_or_default();
     let answer = transcript.as_deref().zip(adapter).and_then(|(t, a)| a.last_answer(t)).unwrap_or_default();
     VariantInfo { files, additions, deletions, tokens: used.input + used.output, answer, written }
+}
+
+/// What `git::change_size` said of each variant's worktree, by the mark it
+/// had then: asked again when the worktree changed, or a minute later
+/// (a base fetched moves what it is compared with).
+fn change_size(path: &Path, base: &str, mark: Option<u64>) -> (usize, usize, usize) {
+    use std::{collections::HashMap, sync::Mutex, time::{Duration, Instant}};
+    type Sized = (u64, String, Instant, (usize, usize, usize));
+    static SIZES: Mutex<Option<HashMap<PathBuf, Sized>>> = Mutex::new(None);
+    let fresh = |(seen, seen_base, at, _): &Sized| mark == Some(*seen) && seen_base == base && at.elapsed() < Duration::from_secs(60);
+    if let Some((.., size)) = SIZES.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).get(path).filter(|sized| fresh(sized)) {
+        return *size;
+    }
+    let size = git::change_size(path, Some(base)).unwrap_or_default();
+    if let Some(mark) = mark {
+        let mut sizes = SIZES.lock().unwrap_or_else(|e| e.into_inner());
+        let sizes = sizes.get_or_insert_with(HashMap::new);
+        if sizes.len() >= 64 {
+            sizes.retain(|_, (.., at, _)| at.elapsed() < Duration::from_secs(60));
+        }
+        sizes.insert(path.to_path_buf(), (mark, base.to_string(), Instant::now(), size));
+    }
+    size
 }
 
 /// Something run for a group off the UI thread, whose output is shown:
@@ -353,7 +377,7 @@ fn judge_brief(task: &str, variants: &[Judged], folder: &Path) -> String {
                 brief.push_str(&format!("Its site as a browser shows it, at {site}, is pictured in {}: read the picture.\n", picture.display()));
             }
         }
-        let said: String = read_info(&v.path, &v.base, v.who.as_ref(), None).answer.trim().chars().take(2500).collect();
+        let said: String = read_info(&v.path, &v.base, v.who.as_ref(), None, None).answer.trim().chars().take(2500).collect();
         if !said.is_empty() {
             brief.push_str(&format!("Its agent's own account, to check against the diff, not to trust:\n<account>\n{said}\n</account>\n"));
         }
@@ -462,7 +486,7 @@ impl Workspace {
         if let Some(check) = self.members(group).first().map(|&(pi, _)| self.projects[pi].check.clone()) {
             self.check_command.update(cx, |input, cx| input.set_value(check, window, cx));
         }
-        self.refresh_variant_info(window, cx);
+        self.refresh_variant_info(true, window, cx);
         self.refresh_touched(true, window, cx);
         cx.notify();
     }
@@ -1306,27 +1330,33 @@ impl Workspace {
     }
 
     /// Reads again what the open group's screen shows of each variant.
-    pub(super) fn refresh_variant_info(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// `exact`: git is asked of every worktree, whatever its view last read
+    /// (a turn just ended, before the view has looked).
+    pub(super) fn refresh_variant_info(&mut self, exact: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(group) = self.active_group.clone() else { return };
         if std::mem::replace(&mut self.reading_variants, true) {
             // Asked while a read is on, of this group or another: once more when that is done.
-            self.read_variants_again = true;
+            self.read_variants_again = Some(exact || self.read_variants_again == Some(true));
             return;
         }
-        let paths: Vec<(PathBuf, String, Option<crate::agents::SessionRef>, Option<VariantInfo>)> = self
+        // The worktree as its view read it last: 0 before its first read.
+        let paths: Vec<_> = self
             .members(&group)
             .into_iter()
             .map(|(pi, ti)| &self.projects[pi].tasks[ti])
             .filter(|t| t.busy.is_none())
-            .map(|t| (t.path.clone(), t.base.clone(), t.session_ref(), self.variant_info.get(&t.path).cloned()))
+            .map(|t| {
+                let mark = t.view.as_ref().map(|view| view.read(cx).worktree_mark()).filter(|mark| *mark != 0 && !exact);
+                (t.path.clone(), t.base.clone(), t.session_ref(), self.variant_info.get(&t.path).cloned(), mark)
+            })
             .collect();
         cx.spawn_in(window, async move |this, cx| {
             let found = cx
                 .background_spawn(async move {
                     paths
                         .into_iter()
-                        .map(|(path, base, who, before)| {
-                            let info = read_info(&path, &base, who.as_ref(), before);
+                        .map(|(path, base, who, before, mark)| {
+                            let info = read_info(&path, &base, who.as_ref(), before, mark);
                             (path, info)
                         })
                         .collect::<Vec<_>>()
@@ -1340,8 +1370,8 @@ impl Workspace {
                         cx.notify();
                     }
                 }
-                if std::mem::take(&mut this.read_variants_again) {
-                    this.refresh_variant_info(window, cx);
+                if let Some(exact) = this.read_variants_again.take() {
+                    this.refresh_variant_info(exact, window, cx);
                 }
             });
         })

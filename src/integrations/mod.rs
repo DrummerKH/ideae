@@ -339,6 +339,31 @@ pub fn of_resolved(resolved: &crate::layers::Resolved) -> Vec<Integration> {
 /// there is one (a fork's requests and issues live there, as gh decides
 /// too), else `origin`. Read where the checkout is.
 pub fn request_remote(root: &Path) -> Option<String> {
+    use std::{collections::HashMap, sync::Mutex, time::{Duration, Instant}};
+    type Kept = (crate::git::Stamp, Instant, Option<String>);
+    static KEPT: Mutex<Option<HashMap<PathBuf, Kept>>> = Mutex::new(None);
+    // Asked again when the repository's settings are written; now and then too, for
+    // the user's own (an `insteadOf` there changes the URL).
+    let stamp = crate::git::config_stamp(root);
+    if stamp.is_some() {
+        let kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, _, url)) = kept.as_ref().and_then(|all| all.get(root)).filter(|(seen, at, _)| *seen == stamp && at.elapsed() < Duration::from_secs(600)) {
+            return url.clone();
+        }
+    }
+    let url = read_request_remote(root);
+    if stamp.is_some() {
+        let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+        let all = kept.get_or_insert_with(HashMap::new);
+        if all.len() >= 256 {
+            all.clear();
+        }
+        all.insert(root.to_path_buf(), (stamp, Instant::now(), url.clone()));
+    }
+    url
+}
+
+fn read_request_remote(root: &Path) -> Option<String> {
     let remotes = crate::git::run(root, "git", &["remote"]).ok()?;
     let names: Vec<&str> = remotes.lines().map(str::trim).collect();
     let name = ["upstream", "origin"].into_iter().find(|n| names.contains(n))?;

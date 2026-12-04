@@ -435,6 +435,10 @@ pub struct Hooks {
     /// The `--mcp-config` file that gives Claude Code ideae's MCP server
     /// (`ideae --mcp`), which finds its task by the terminal's variables.
     pub claude_mcp: Option<PathBuf>,
+    /// The same server over HTTP, the daemon's, one for every agent
+    /// ([`ideae_core::mcp::http`]): taken in place of `claude_mcp` by an
+    /// agent of this machine that runs in a daemon serving it.
+    pub claude_mcp_http: Option<PathBuf>,
 }
 
 static HOOKS: std::sync::RwLock<Option<Hooks>> = std::sync::RwLock::new(None);
@@ -762,6 +766,9 @@ impl Launch {
         };
         if adapter.takes_mcp(hooks.as_ref()) {
             env.extend(crate::mcp::server_for(root).map(|(_, _, env)| env).unwrap_or_default());
+            if let Some(port) = self.mcp_port() {
+                env.extend(crate::mcp::http_env(root, port));
+            }
         }
         env.extend(self.profile.env_vars().into_iter().filter(|(_, v)| crate::secrets::command_value(v).is_none()));
         env
@@ -781,8 +788,25 @@ impl Launch {
     pub fn hooks(&self) -> Option<Hooks> {
         match &self.host {
             Some(host) => host_hooks(host),
-            None => hooks(),
+            None => hooks().map(|hooks| match (self.mcp_port(), &hooks.claude_mcp_http) {
+                (Some(_), Some(http)) => Hooks { claude_mcp: Some(http.clone()), ..hooks },
+                _ => hooks,
+            }),
         }
+    }
+
+    /// The port of the daemon's MCP server over HTTP, when this agent runs
+    /// in a daemon of this machine that serves it: one server for all its
+    /// agents, where `ideae --mcp` was a process of each. One on another
+    /// machine, or in the window (no daemon), runs `ideae --mcp`.
+    fn mcp_port(&self) -> Option<u16> {
+        if self.host.is_some() || hooks().is_none_or(|h| h.claude_mcp_http.is_none()) {
+            return None;
+        }
+        #[cfg(unix)]
+        return crate::daemon::client::get()?.mcp_port();
+        #[cfg(not(unix))]
+        None
     }
 
     /// The same session once more (Restart): what was new is resumed.

@@ -1048,6 +1048,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             // Observe the blink cursor to repaint the view when it changes.
             cx.observe(&blink_cursor, |_, _, cx| cx.notify()),
             // Blink the cursor when the window is active, pause when it's not.
+            // ideae patch: it went on blinking, repainting a window in the back.
             cx.observe_window_activation(window, |input, window, cx| {
                 if window.is_window_active() {
                     let focus_handle = input.focus_handle.clone();
@@ -1056,6 +1057,8 @@ impl<M: InputModeKind> InputBaseState<M> {
                             blink_cursor.start(cx);
                         });
                     }
+                } else {
+                    input.blink_cursor.update(cx, |blink_cursor, cx| blink_cursor.hold(cx));
                 }
             }),
             cx.on_focus(&focus_handle, window, Self::on_focus),
@@ -1846,8 +1849,13 @@ impl<M: InputModeKind> InputBaseState<M> {
     /// Focus the input field.
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.focus_handle.focus(window, cx);
+        let active = window.is_window_active();
         self.blink_cursor.update(cx, |cursor, cx| {
             cursor.start(cx);
+            // ideae patch: focused in a window in the back, it shows and waits.
+            if !active {
+                cursor.hold(cx);
+            }
         });
     }
 
@@ -4147,9 +4155,14 @@ impl<M: InputModeKind> InputBaseState<M> {
             && window.is_window_active()
     }
 
-    fn on_focus(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let active = window.is_window_active();
         self.blink_cursor.update(cx, |cursor, cx| {
             cursor.start(cx);
+            // ideae patch: focused in a window in the back, it shows and waits.
+            if !active {
+                cursor.hold(cx);
+            }
         });
         cx.emit(InputEvent::Focus);
     }

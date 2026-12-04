@@ -312,9 +312,21 @@ mod tests {
                 })
                 .expect("the daemon listens");
             proto::write_msg(&mut stream, &Msg::Hello { protocol: proto::PROTOCOL, version: "test".into() }).unwrap();
-            let Ok(Frame::Msg(Msg::Welcome { sessions, .. })) = proto::read_frame(&mut stream) else { panic!("no welcome") };
+            let Ok(Frame::Msg(Msg::Welcome { sessions, mcp_port, .. })) = proto::read_frame(&mut stream) else { panic!("no welcome") };
             stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
-            (stream, sessions)
+            (stream, sessions, mcp_port.expect("the app's daemon serves MCP over HTTP"))
+        };
+        // Its MCP server over HTTP, asked as a Claude Code agent of worktree `/w/a` asks it.
+        std::fs::write(dir.join("mcp.key"), [7u8; 32]).unwrap();
+        let tools = |port: u16| {
+            use std::io::{Read as _, Write as _};
+            let token = ideae_core::mcp::token_with(&[7u8; 32], std::path::Path::new("/w/a"));
+            let body = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
+            let mut http = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+            write!(http, "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nX-Ideae-Root: /w/a\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+            let mut reply = String::new();
+            http.read_to_string(&mut reply).unwrap();
+            reply
         };
         let attach = |stream: &mut UnixStream| {
             proto::write_msg(stream, &Msg::Open { id: id.clone(), spec: pipe.clone(), size }).unwrap();
@@ -344,7 +356,8 @@ mod tests {
         };
         let answers = |t: &Thread| t.entries.iter().filter(|e| matches!(e, Entry::Agent { .. })).count();
 
-        let (mut stream, _) = connect();
+        let (mut stream, _, port) = connect();
+        assert!(tools(port).contains("\"run_check\""), "its tools listed");
         attach(&mut stream);
         let mut thread = Thread::default();
         until(&mut stream, &mut thread, &|t| t.status == Status::Idle);
@@ -364,8 +377,10 @@ mod tests {
         // The old daemon leaves once the new one has the sessions.
         while proto::read_frame(&mut stream).is_ok() {}
         let _ = daemon.wait();
-        let (mut stream, sessions) = connect();
+        let (mut stream, sessions, after) = connect();
         assert_eq!(sessions, [id.clone()], "the new daemon has the agent's host");
+        assert_eq!(after, port, "its agents' MCP server where they found it");
+        assert!(tools(port).contains("\"run_check\""), "and answering there");
         attach(&mut stream);
         let mut again = Thread::default();
         until(&mut stream, &mut again, &|t| t.status == Status::Done && answers(t) == 1);

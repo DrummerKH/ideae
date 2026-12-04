@@ -694,7 +694,7 @@ impl TaskView {
                         cx.notify();
                     });
                     self.tabs[ix].title = title(&new);
-                    let content = editor.read(cx).value().to_string();
+                    let content = editor.read(cx).text().clone();
                     self.attach_lsp(&new, content, &editor, &file, cx);
                 }
                 TabKind::Binary(binary) => {

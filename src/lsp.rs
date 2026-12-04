@@ -675,6 +675,9 @@ impl LspClient {
             #[cfg(not(unix))]
             Some(_) => unreachable!(),
             None => {
+                if program == "jdtls" {
+                    crate::lsp_install::update_jdtls_launcher(executable);
+                }
                 let mut command = crate::procs::command(executable);
                 command.args(args).args(project_args(program, root)).envs(server_env(program)).current_dir(cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
                 // A group of its own: what it starts (cargo check, a proc-macro
@@ -1800,6 +1803,25 @@ fn read_messages(
     }
 }
 
+/// Servers that index no project, each a Node or native process of 40 to
+/// 100 MB that is up again in under a second: let go of a minute after
+/// their last file closes rather than with the indexing ones.
+pub fn starts_at_once(program: &str) -> bool {
+    matches!(
+        program,
+        "vscode-json-language-server"
+            | "vscode-css-language-server"
+            | "vscode-html-language-server"
+            | "yaml-language-server"
+            | "taplo"
+            | "marksman"
+            | "bash-language-server"
+            | "docker-langserver"
+    )
+}
+
+pub const QUICK_IDLE: Duration = Duration::from_secs(60);
+
 /// The settings a server is given, as an editor's settings file would
 /// hold them: asked for by `workspace/configuration` a section at a time,
 /// and told once after `initialized`, for those that only listen. Mostly
@@ -1807,6 +1829,10 @@ fn read_messages(
 fn settings(program: &str) -> Value {
     match program {
         "gopls" => json!({ "gopls": init_options(program) }),
+        // Asked of again on every configuration change, it takes this in
+        // place of its initialization options: they must be the same.
+        "rust-analyzer" => json!({ "rust-analyzer": init_options(program) }),
+
         // kotlin-lsp shows only the kinds of hints named here as on; with
         // none it shows none.
         "kotlin-lsp" => {
@@ -1856,7 +1882,16 @@ fn section(settings: &Value, name: &str) -> Value {
 pub fn init_options(program: &str) -> Value {
     match program {
         // Go to symbol finds functions and fields too: by itself it knows only types.
-        "rust-analyzer" => json!({ "workspace": { "symbol": { "search": { "kind": "all_symbols" } } } }),
+        // Lighter than its defaults, nothing seen lost: a proc-macro server
+        // (each loads every proc-macro of the project) instead of two; the
+        // first read of a worktree on two threads, not one per core, each
+        // holding its own memory; half as many syntax trees kept.
+        "rust-analyzer" => json!({
+            "workspace": { "symbol": { "search": { "kind": "all_symbols" } } },
+            "procMacro": { "processes": 1 },
+            "cachePriming": { "numThreads": 2 },
+            "lru": { "capacity": 64 },
+        }),
         "gopls" => json!({
             "hints": {
                 "assignVariableTypes": true,
@@ -1867,7 +1902,12 @@ pub fn init_options(program: &str) -> Value {
                 "rangeVariableTypes": true,
             },
         }),
+        // One tsserver, not a second for syntax alone (highlighting and
+        // folding are tree-sitter's here), and no typings installer
+        // downloading @types for plain JavaScript in the background.
         "typescript-language-server" => json!({
+            "tsserver": { "useSyntaxServer": "never" },
+            "disableAutomaticTypingAcquisition": true,
             "preferences": {
                 "includeInlayParameterNameHints": "all",
                 "includeInlayParameterNameHintsWhenArgumentMatchesName": false,
@@ -1995,8 +2035,18 @@ fn prune_jdtls_in(home: &Path) {
 /// worktree has none.
 fn server_env(program: &str) -> Vec<(&'static str, std::ffi::OsString)> {
     let mut env = Vec::new();
+    // glibc's malloc keeps an arena per thread that allocates, up to eight
+    // per core, each holding what was freed in it: rust-analyzer's workers
+    // and a JVM's threads alike. Two hold nearly all a server needs.
+    if cfg!(target_os = "linux") && std::env::var_os("MALLOC_ARENA_MAX").is_none() {
+        env.push(("MALLOC_ARENA_MAX", "2".into()));
+    }
     if let Some(options) = java_options(program, std::env::var_os("JAVA_TOOL_OPTIONS")) {
         env.push(("JAVA_TOOL_OPTIONS", options));
+    }
+    // Read by the launcher ideae writes for it (lsp_install::jdtls_heap).
+    if program == "jdtls" && !["JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS"].iter().any(|v| std::env::var(v).is_ok_and(|o| o.contains("-Xmx"))) {
+        env.push(("IDEAE_JDTLS_HEAP", "-Xmx2G".into()));
     }
     if program != "kotlin-lsp" || ["ANDROID_HOME", "ANDROID_SDK_ROOT"].iter().any(|v| std::env::var_os(v).is_some()) {
         return env;
@@ -2017,7 +2067,8 @@ fn server_env(program: &str) -> Vec<(&'static str, std::ffi::OsString)> {
 /// quiet (about a fifth of kotlin-lsp and its Gradle daemon). Every JVM
 /// they start reads it too, of any Java: one that does not know a flag
 /// (before 12) or another collector leaves it, rather than not start. The
-/// user's own options go after, and win.
+/// user's own options go after, and win over these; the command line (a
+/// server's own -Xmx) wins over both.
 pub(crate) fn java_options(program: &str, user: Option<std::ffi::OsString>) -> Option<std::ffi::OsString> {
     if !matches!(program, "kotlin-lsp" | "jdtls") {
         return None;

@@ -19,7 +19,7 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 pub use ideae_core::mcp::{Answer, Request, run_server};
-use ideae_core::mcp::{CREW_ENV, ROOT_ENV, SOCK_ENV, Stream, TICKET_ENV, TOKEN_ENV};
+use ideae_core::mcp::{CREW_ENV, ID_ENV, PORT_ENV, ROOT_ENV, SOCK_ENV, Stream, TICKET_ENV, TOKEN_ENV};
 #[cfg(all(test, unix))]
 use ideae_core::mcp::ask;
 
@@ -41,7 +41,7 @@ fn key() -> &'static [u8] {
             let _ = ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut key);
             return key;
         }
-        let path = crate::state::state_dir().join("mcp.key");
+        let path = ideae_core::mcp::key_file();
         if let Ok(key) = std::fs::read(&path) {
             if key.len() == 32 {
                 #[cfg(unix)]
@@ -68,32 +68,20 @@ fn key() -> &'static [u8] {
 
 /// The token of a worktree: what proves a question comes from its agent.
 pub fn token(root: &Path) -> String {
-    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, key());
-    let tag = ring::hmac::sign(&key, root.to_string_lossy().as_bytes());
-    tag.as_ref().iter().map(|b| format!("{b:02x}")).collect()
+    ideae_core::mcp::token_with(key(), root)
 }
 
 pub fn token_ok(root: &Path, token: &str) -> bool {
-    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, key());
-    let Some(bytes) = (0..token.len()).step_by(2).map(|i| token.get(i..i + 2).and_then(|h| u8::from_str_radix(h, 16).ok())).collect::<Option<Vec<u8>>>() else { return false };
-    ring::hmac::verify(&key, root.to_string_lossy().as_bytes(), &bytes).is_ok()
+    ideae_core::mcp::token_ok_with(key(), root, token)
 }
 
 // ------------------------------------------------------------ the socket
 
 /// Where the window listens: a socket every run of this state shares, so an
-/// agent that outlives a window finds the next one.
+/// agent that outlives a window finds the next one. This machine's daemon
+/// asks there too, for the agents it serves over HTTP.
 fn socket_path() -> PathBuf {
-    let dir = crate::state::runtime_dir();
-    match std::env::var_os("IDEAE_STATE") {
-        Some(state) => {
-            use std::hash::{Hash as _, Hasher as _};
-            let mut h = std::collections::hash_map::DefaultHasher::new();
-            state.hash(&mut h);
-            dir.join(format!("mcp-{:016x}.sock", h.finish()))
-        }
-        None => dir.join("mcp.sock"),
-    }
+    ideae_core::mcp::window_socket()
 }
 
 /// Where the window listens, for a host's agents to reach it through ssh.
@@ -124,6 +112,31 @@ pub fn server_for(root: &Path) -> Option<(String, Vec<String>, Vec<(String, Stri
         env.push((TICKET_ENV.to_string(), "1".to_string()));
     }
     Some((exe.display().to_string(), vec!["--mcp".to_string()], env))
+}
+
+/// What a Claude Code agent of this machine reaches ideae's server over
+/// HTTP by, at the daemon's `port`: the variables [`ideae_core::mcp::http::claude_config`] names.
+pub fn http_env(root: &Path, port: u16) -> Vec<(String, String)> {
+    let mut env = vec![(PORT_ENV.to_string(), port.to_string()), (ID_ENV.to_string(), ideae_core::mcp::http::encode_root(root))];
+    // A proxy of the user's (HTTP_PROXY) would be asked for the loopback too.
+    for name in ["NO_PROXY", "no_proxy"] {
+        env.push((name.to_string(), with_loopback(std::env::var(name).ok().as_deref())));
+    }
+    env
+}
+
+/// A proxy exclusion list with this machine's loopback in it.
+fn with_loopback(list: Option<&str>) -> String {
+    let mut list = list.unwrap_or_default().trim().to_string();
+    for host in ["127.0.0.1", "localhost"] {
+        if !list.split(',').any(|h| h.trim().eq_ignore_ascii_case(host)) {
+            if !list.is_empty() {
+                list.push(',');
+            }
+            list.push_str(host);
+        }
+    }
+    list
 }
 
 #[cfg(unix)]
@@ -233,6 +246,13 @@ fn unkeyed(text: &str, host: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_loopback_is_kept_from_a_proxy() {
+        assert_eq!(with_loopback(None), "127.0.0.1,localhost");
+        assert_eq!(with_loopback(Some(".corp.example")), ".corp.example,127.0.0.1,localhost");
+        assert_eq!(with_loopback(Some("LOCALHOST, 127.0.0.1")), "LOCALHOST, 127.0.0.1");
+    }
 
     /// What an agent there asks names its files as they are there, and so
     /// does what it is told; the window keys them.

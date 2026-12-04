@@ -4558,10 +4558,12 @@ dependencies = [
  "async-channel",
  "cn-pty",
  "ctor",
+ "hmac 0.12.1",
  "libc",
  "notify",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
 ]
 
 [[package]]

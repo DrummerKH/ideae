@@ -392,15 +392,11 @@ impl TaskView {
         for path in &files.paths {
             // A pane that is not there yet opens with the file.
             self.current = if self.has(pane) { pane } else { self.current };
-            self.open_file_as(path.clone(), 0, 0, OpenAs::Kept, window, cx);
-            let opened = self.tabs.iter().position(|t| match &t.kind {
-                TabKind::File(f) => f.read(cx).path == *path,
-                TabKind::Binary(b) => b.read(cx).path == *path,
-                _ => false,
-            });
-            if let Some(ix) = opened.filter(|&ix| self.tabs[ix].pane != pane) {
-                self.move_to(ix, pane, window, cx);
-            }
+            self.open_file_then(path.clone(), 0, 0, OpenAs::Kept, move |this, ix, window, cx| {
+                if this.tabs[ix].pane != pane {
+                    this.move_to(ix, pane, window, cx);
+                }
+            }, window, cx);
         }
     }
 }

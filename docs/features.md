@@ -406,7 +406,13 @@ all: what is removed stays under `refs/ideae/variants` for two weeks.
 - A task you have not opened for a while (Settings → Language servers) stops
   its language servers. The task on screen stops them too when the app has
   been in the background as long and its agent is not working. They start
-  again when you come back.
+  again when you come back. Servers that index no project (JSON, YAML, CSS,
+  HTML, TOML, Markdown, shell, Dockerfiles) stop a minute after their last
+  file closes.
+- Servers are started lighter than their defaults: rust-analyzer with one
+  proc-macro server and two threads for its first read, TypeScript with one
+  tsserver and no typings downloaded, jdtls with a heap of at most 2 GB, and
+  each with two of glibc's malloc arenas rather than one per thread.
 - Types and parameter names from the server are shown in the code where it
   has them (most of the above; intelephense only with a licence).
 - With a language server: completion as you type, problems underlined (F2
@@ -646,9 +652,11 @@ take the whole page; say what to do with them and send them all in one prompt.
 - `</>` or F12 opens Chrome's DevTools in a panel of the tab, below the page
   or right of it; the page gives it room, and the divider moves.
 - The task's terminals, the agent's included, have the task's DevTools
-  endpoint as `IDEAE_BROWSER_CDP` (a port that stays the task's), so
-  Playwright MCP drives the pages you see. In a project's `.mcp.json` for
-  Claude Code:
+  endpoint as `IDEAE_BROWSER_CDP` (a port that stays the task's), and as
+  `PLAYWRIGHT_MCP_CDP_ENDPOINT`, which Playwright MCP reads by itself: an
+  agent's Playwright drives the pages you see, with the task's logins,
+  rather than starting a Chromium of its own. In a project's `.mcp.json` for
+  Claude Code, where none is set up yet:
 
   ```json
   { "mcpServers": { "playwright": { "command": "npx",

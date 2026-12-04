@@ -43,21 +43,29 @@ pub fn made_by_agent(path: &Path, all: &[PathBuf]) -> Option<Option<PathBuf>> {
 /// next to the subagent's transcript, under the projects folder of the
 /// session that started it (`from`, the worktree that session ran in).
 pub fn about(path: &Path, from: &Path) -> Option<String> {
-    use std::{collections::HashMap, sync::Mutex};
+    use std::{collections::HashMap, sync::Mutex, time::{Duration, Instant}};
     // Asked every time the worktrees are read again; it never changes.
-    static KNOWN: Mutex<Option<HashMap<PathBuf, String>>> = Mutex::new(None);
+    static KNOWN: Mutex<Option<HashMap<PathBuf, Result<String, (Instant, Instant)>>>> = Mutex::new(None);
     let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
     let known = known.get_or_insert_with(HashMap::new);
-    if let Some(about) = known.get(path) {
-        return Some(about.clone());
+    // Not found: Claude Code may write it a moment after the worktree, so
+    // looked for at every read for a minute, then every five (each look
+    // reads a folder of every session of the project).
+    match known.get(path) {
+        Some(Ok(about)) => return Some(about.clone()),
+        Some(Err((first, last))) if first.elapsed() >= Duration::from_secs(60) && last.elapsed() < Duration::from_secs(300) => return None,
+        _ => {}
     }
-    // Not found is not kept: Claude Code may write it a moment after the worktree.
-    let about = read_about(path, from)?;
     if known.len() >= 256 {
         known.clear();
     }
-    known.insert(path.to_path_buf(), about.clone());
-    Some(about)
+    let about = read_about(path, from);
+    let entry = match &about {
+        Some(about) => Ok(about.clone()),
+        None => Err((known.get(path).and_then(|was| was.as_ref().err()).map_or_else(Instant::now, |(first, _)| *first), Instant::now())),
+    };
+    known.insert(path.to_path_buf(), entry);
+    about
 }
 
 fn read_about(path: &Path, from: &Path) -> Option<String> {
