@@ -381,6 +381,9 @@ impl Workspace {
     pub(super) fn clean_up_archives(&mut self, cx: &mut Context<Self>) {
         // Java's index of a worktree that is gone, with the archives' sweep.
         cx.background_spawn(async move { crate::lsp::prune_jdtls() }).detach();
+        // Worktrees set aside by a run that ended before they were deleted.
+        let worktrees: Vec<PathBuf> = self.projects.iter().filter(|p| !crate::hosts::is_remote(&p.path)).map(|p| git::task_worktrees(&p.path)).collect();
+        cx.background_spawn(async move { worktrees.iter().for_each(|dir| git::empty_trash(dir)) }).detach();
         let days = state::with_settings(|s| s.archive_keep_days);
         if days == 0 {
             return;

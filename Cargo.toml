@@ -51,6 +51,7 @@ boa_engine = "0.22"
 # Already in the tree (rustls): seals the agents' keys (src/secrets.rs).
 ring = "0.17"
 tar = { version = "0.4", default-features = false }
+zstd = { version = "0.13", default-features = false }
 toml = "0.8"
 toml_edit = "0.22"
 tree-sitter = "0.26"

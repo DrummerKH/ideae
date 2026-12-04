@@ -5,7 +5,7 @@
 //! branch go. Restoring makes a new worktree and lets the agent go on with
 //! the same conversation.
 //!
-//! One `.tar.gz` per task, in `<state dir>/archive/<project>-<hash>/`:
+//! One `.tar.zst` per task (`.tar.gz` of before read as well), in `<state dir>/archive/<project>-<hash>/`:
 //! - `task.json`, first, so a list reads only that (`Meta`);
 //! - `sessions/<n>/<file>`: the files of the task's n-th agent session,
 //!   relative to where its adapter keeps them (`Adapter::session_base`);
@@ -17,9 +17,11 @@
 //! it comes back on: `deferred.json` in the archive folder says which, so
 //! deferring and changing one's day write no archive again.
 //!
-//! gzip and not zstd: `flate2` (pure Rust) is in the build already, through
-//! the image crates, where zstd would add a C library to every target; an
-//! archive is mostly text and written once.
+//! zstd and not gzip: an agent's transcripts run to tens of megabytes, which
+//! zstd packs some fifteen times faster and to half the size; read back
+//! whole to check it, its frames' own checksum checked as well. Builds
+//! compile C for every target already (SQLite). An archive on another
+//! machine is made there by its `tar`, gzip still: zstd may not be there.
 
 use std::{
     fs::File,
@@ -32,7 +34,9 @@ use serde::{Deserialize, Serialize};
 use crate::agents::{Kind, Profile};
 
 pub const FORMAT: u32 = 1;
-const EXT: &str = ".tar.gz";
+const EXT: &str = ".tar.zst";
+/// Archives written before zstd, and those made on another machine.
+const GZ_EXT: &str = ".tar.gz";
 const META: &str = "task.json";
 const BUNDLE: &str = "work/unpushed.bundle";
 const PATCH: &str = "work/uncommitted.patch";
@@ -158,7 +162,7 @@ pub fn file_of(root: &Path, project: &Path, key: &str) -> PathBuf {
 
 /// The key of an archive file, its name without the extension.
 pub fn key_of(file: &Path) -> String {
-    file.file_name().map(|n| n.to_string_lossy().trim_end_matches(EXT).trim_end_matches(STUB_EXT).to_string()).unwrap_or_default()
+    file.file_name().map(|n| n.to_string_lossy().trim_end_matches(EXT).trim_end_matches(GZ_EXT).trim_end_matches(STUB_EXT).to_string()).unwrap_or_default()
 }
 
 /// A day as `2026-11-17`, UTC.
@@ -214,7 +218,8 @@ fn going_with(root: &Path, own: &str) -> Vec<String> {
 
 /// Everything not committed in `root`, new files not ignored too, as one
 /// binary-safe patch against HEAD, with the names of its files. The
-/// worktree's own index is not touched: a scratch one is.
+/// worktree's own index is not touched: a copy of it is, whose stat data
+/// spares git reading every file again (an empty index has it hash them all).
 fn uncommitted_patch(root: &Path, scratch_index: &Path, out: &Path) -> Result<Vec<String>, String> {
     let with_index = |args: &[&str]| -> Result<std::process::Output, String> {
         crate::procs::command("git")
@@ -227,7 +232,16 @@ fn uncommitted_patch(root: &Path, scratch_index: &Path, out: &Path) -> Result<Ve
             .map_err(|e| format!("git: {e}"))
             .and_then(|o| if o.status.success() { Ok(o) } else { Err(String::from_utf8_lossy(&o.stderr).trim().to_string()) })
     };
-    with_index(&["read-tree", "HEAD"])?;
+    // Asked without GIT_INDEX_FILE, which `--git-path index` would name.
+    let own = git(root, &["rev-parse", "--path-format=absolute", "--git-path", "index"]).ok().map(|o| PathBuf::from(o.trim()));
+    let copied = own.is_some_and(|own| std::fs::copy(own, scratch_index).is_ok());
+    // An entry marked assume-unchanged (a lowercase tag) or skip-worktree (S)
+    // is not looked at by `add -A`: its changes would be left out, then gone
+    // with the worktree. Such an index is not taken: HEAD's is.
+    let flagged = || with_index(&["ls-files", "-v"]).map_or(true, |o| o.stdout.split(|b| *b == b'\n').any(|l| l.first().is_some_and(|t| t.is_ascii_lowercase() || *t == b'S')));
+    if !copied || flagged() {
+        with_index(&["read-tree", "HEAD"])?;
+    }
     with_index(&["add", "-A"])?;
     let names = with_index(&["diff", "--cached", "--name-only", "-z", "HEAD"])?;
     let names: Vec<String> = String::from_utf8_lossy(&names.stdout).split('\0').filter(|n| !n.is_empty()).map(str::to_string).collect();
@@ -282,22 +296,63 @@ pub fn write(job: Job) -> Result<Meta, String> {
     let _ = std::fs::remove_dir_all(&scratch.0);
     std::fs::create_dir_all(&scratch.0).map_err(|e| e.to_string())?;
 
-    fill(&mut meta, &root)?;
+    // Three parts that wait on none of the others, at once: what git tells
+    // of the commits (and their bundle), the uncommitted changes, the
+    // agents' sessions.
+    let (meta_ref, profiles_ref, root_ref, scratch_ref) = (&meta, &profiles, &root, &scratch);
+    let (commits, uncommitted, found) = std::thread::scope(|scope| {
+        let (meta, profiles, root, scratch) = (meta_ref, profiles_ref, root_ref, scratch_ref);
+        let commits = scope.spawn(move || -> Result<(Meta, Option<PathBuf>), String> {
+            let mut meta = meta.clone();
+            fill(&mut meta, root)?;
+            if meta.unpushed.is_empty() {
+                return Ok((meta, None));
+            }
+            let bundle = scratch.0.join("unpushed.bundle");
+            let bundle_s = bundle.to_string_lossy().into_owned();
+            let mut args = vec!["bundle", "create", "-q", &bundle_s, "HEAD", "--not", "--remotes"];
+            let going = going_with(root, &meta.branch);
+            args.extend(going.iter().map(String::as_str));
+            args.push("--branches");
+            git(root, &args).map_err(|e| format!("the bundle of unpushed commits: {e}"))?;
+            Ok((meta, Some(bundle)))
+        });
+        let patch = scratch.0.join("uncommitted.patch");
+        let uncommitted = scope.spawn(move || uncommitted_patch(root, &scratch.0.join("index"), &patch).map(|names| (names, patch.clone())).map_err(|e| format!("the uncommitted changes: {e}")));
+        let found = scope.spawn(move || {
+            let mut sessions = meta.sessions.clone();
+            let mut files: Vec<(PathBuf, String)> = Vec::new();
+            for (n, (session, profile)) in sessions.iter_mut().zip(profiles).enumerate() {
+                let Some(profile) = profile else { continue };
+                let Some(found) = profile.adapter().session_files(profile, root, session.id.as_deref()) else { continue };
+                if session.id.is_none() {
+                    session.id = found.id.clone();
+                }
+                for rel in found.files {
+                    let Some(name) = archive_name(&rel) else { continue };
+                    files.push((found.base.join(&rel), format!("sessions/{n}/{name}")));
+                    session.files.push(name);
+                }
+            }
+            let said = meta.said.clone().or_else(|| {
+                let last = sessions.iter().zip(profiles).rev().find_map(|(s, p)| Some((s, p.as_ref()?)));
+                last.and_then(|(s, p)| p.adapter().last_answer(&p.adapter().transcript(p, &root, s.id.as_deref())?))
+            });
+            (sessions, files, said)
+        });
+        let joined = |e: Box<dyn std::any::Any + Send>| e.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| e.downcast_ref::<String>().cloned()).unwrap_or_else(|| "a part of the archive failed".into());
+        (commits.join().map_err(joined).and_then(|r| r), uncommitted.join().map_err(joined).and_then(|r| r), found.join().map_err(joined))
+    });
+    let (filled, bundle) = commits?;
+    let (names, patch) = uncommitted?;
+    let (sessions_meta, sessions, said) = found?;
+    meta = Meta { sessions: sessions_meta, said, uncommitted: names, ..filled };
 
     // What exists nowhere else: in files of the scratch folder first.
     let mut work: Vec<(PathBuf, &str)> = Vec::new();
-    if !meta.unpushed.is_empty() {
-        let bundle = scratch.0.join("unpushed.bundle");
-        let bundle_s = bundle.to_string_lossy().into_owned();
-        let mut args = vec!["bundle", "create", "-q", &bundle_s, "HEAD", "--not", "--remotes"];
-        let going = going_with(&root, &meta.branch);
-        args.extend(going.iter().map(String::as_str));
-        args.push("--branches");
-        git(&root, &args).map_err(|e| format!("the bundle of unpushed commits: {e}"))?;
+    if let Some(bundle) = bundle {
         work.push((bundle, BUNDLE));
     }
-    let patch = scratch.0.join("uncommitted.patch");
-    meta.uncommitted = uncommitted_patch(&root, &scratch.0.join("index"), &patch).map_err(|e| format!("the uncommitted changes: {e}"))?;
     if !meta.uncommitted.is_empty() {
         work.push((patch, PATCH));
     }
@@ -306,29 +361,12 @@ pub fn write(job: Job) -> Result<Meta, String> {
         work.push((chat, CHAT));
     }
 
-    // The agents' sessions, through their adapters.
-    let mut sessions: Vec<(PathBuf, String)> = Vec::new();
-    for (n, (session, profile)) in meta.sessions.iter_mut().zip(&profiles).enumerate() {
-        let Some(profile) = profile else { continue };
-        let Some(found) = profile.adapter().session_files(profile, &root, session.id.as_deref()) else { continue };
-        if session.id.is_none() {
-            session.id = found.id.clone();
-        }
-        for rel in found.files {
-            let Some(name) = archive_name(&rel) else { continue };
-            sessions.push((found.base.join(&rel), format!("sessions/{n}/{name}")));
-            session.files.push(name);
-        }
-    }
-    if meta.said.is_none() {
-        let last = meta.sessions.iter().zip(&profiles).rev().find_map(|(s, p)| Some((s, p.as_ref()?)));
-        meta.said = last.and_then(|(s, p)| p.adapter().last_answer(&p.adapter().transcript(p, &root, s.id.as_deref())?));
-    }
-
     let tmp = dir.join(format!(".{name}.tmp{}", std::process::id()));
     let written = (|| -> Result<Vec<(String, u64)>, String> {
         let file = File::create(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
-        let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(BufWriter::new(file), flate2::Compression::default()));
+        let mut zstd = zstd::stream::write::Encoder::new(BufWriter::new(file), 3).map_err(|e| e.to_string())?;
+        zstd.include_checksum(true).map_err(|e| e.to_string())?;
+        let mut tar = tar::Builder::new(zstd);
         let mut expected = Vec::new();
         let json = serde_json::to_vec_pretty(&meta).map_err(|e| e.to_string())?;
         let mut header = tar::Header::new_gnu();
@@ -350,8 +388,8 @@ pub fn write(job: Job) -> Result<Meta, String> {
             tar.append_data(&mut header, name, (&mut source).take(size)).map_err(|e| format!("{}: {e}", from.display()))?;
             expected.push((name.to_string(), size));
         }
-        let gz = tar.into_inner().map_err(|e| e.to_string())?;
-        let file = gz.finish().map_err(|e| e.to_string())?.into_inner().map_err(|e| e.to_string())?;
+        let zstd = tar.into_inner().map_err(|e| e.to_string())?;
+        let file = zstd.finish().map_err(|e| e.to_string())?.into_inner().map_err(|e| e.to_string())?;
         file.sync_all().map_err(|e| e.to_string())?;
         Ok(expected)
     })();
@@ -365,6 +403,11 @@ pub fn write(job: Job) -> Result<Meta, String> {
     if let Err(e) = verified.and_then(|()| std::fs::rename(&tmp, &dest).map_err(|e| e.to_string())) {
         let _ = std::fs::remove_file(&tmp);
         return Err(e);
+    }
+    // Archived again in the place of one of before zstd: that one is this one now.
+    let before = dest.with_file_name(format!("{}{GZ_EXT}", key_of(&dest)));
+    if before != dest {
+        let _ = std::fs::remove_file(before);
     }
     Ok(meta)
 }
@@ -434,7 +477,7 @@ fn write_remote(job: Job) -> Result<Meta, String> {
     let project = project_dir(Path::new(""), &meta.project);
     let dir = Path::new(&home).join(".local/share").join(crate::state::APP_ID).join("archive").join(&project);
     let key = key_of(&dest);
-    let file = dir.join(format!("{key}{EXT}"));
+    let file = dir.join(format!("{key}{GZ_EXT}"));
     let scratch = dir.join(format!(".{key}.work"));
     let (file_s, scratch_s) = (file.display().to_string(), scratch.display().to_string());
 
@@ -445,8 +488,10 @@ fn write_remote(job: Job) -> Result<Meta, String> {
     let gather = r#"set -e; s=$1; bundle=$2; shift 2
 rm -rf "$s"; mkdir -p "$s/work"
 if [ "$bundle" = 1 ]; then git bundle create -q "$s/work/unpushed.bundle" HEAD --not --remotes "$@" --branches; fi
+own=$(git rev-parse --path-format=absolute --git-path index 2>/dev/null) || own=
 export GIT_INDEX_FILE="$s/index"
-git read-tree HEAD; git add -A
+if ! { [ -n "$own" ] && cp "$own" "$s/index" 2>/dev/null; } || git ls-files -v | grep -q '^[a-zS]'; then git read-tree HEAD; fi
+git add -A
 git -c core.quotePath=false diff --cached --name-only -z HEAD
 git diff --cached --binary --no-color --no-ext-diff --no-textconv HEAD > "$s/work/uncommitted.patch"
 rm -f "$s/index""#;
@@ -517,13 +562,22 @@ fn safe_rel(name: &str) -> Option<PathBuf> {
     rel.components().all(|c| matches!(c, Component::Normal(_))).then_some(rel)
 }
 
-fn open(file: &Path) -> Result<tar::Archive<flate2::read::GzDecoder<BufReader<File>>>, String> {
-    let f = File::open(file).map_err(|e| format!("{}: {e}", file.display()))?;
-    Ok(tar::Archive::new(flate2::read::GzDecoder::new(BufReader::new(f))))
+/// An archive's own file, not a stub's.
+fn is_archive_name(name: &str) -> bool {
+    name.ends_with(EXT) || name.ends_with(GZ_EXT)
 }
 
-/// Every entry of an archive with its size, all of it read (the gzip
-/// checksum is checked at its end).
+/// An archive opened by what it starts with, zstd or gzip, whatever its name.
+fn open(file: &Path) -> Result<tar::Archive<Box<dyn std::io::Read>>, String> {
+    let mut f = BufReader::new(File::open(file).map_err(|e| format!("{}: {e}", file.display()))?);
+    let zstd = std::io::BufRead::fill_buf(&mut f).map_err(|e| format!("{}: {e}", file.display()))?.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]);
+    let read: Box<dyn std::io::Read> =
+        if zstd { Box::new(zstd::stream::read::Decoder::with_buffer(f).map_err(|e| format!("{}: {e}", file.display()))?) } else { Box::new(flate2::read::GzDecoder::new(f)) };
+    Ok(tar::Archive::new(read))
+}
+
+/// Every entry of an archive with its size, all of it read (the checksum
+/// of its compression is checked at its end).
 pub fn entries(file: &Path) -> Result<Vec<(String, u64)>, String> {
     let mut archive = open(file)?;
     let mut found = Vec::new();
@@ -591,7 +645,7 @@ impl Deferred {
 /// One at a time: a read, a change and a write of `deferred.json`.
 static DEFERRING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// The deferred archives, by file name under `root` (`<project>/<key>.tar.gz`).
+/// The deferred archives, by file name under `root` (`<project>/<key>.tar.zst`).
 fn read_deferred(root: &Path) -> std::collections::BTreeMap<String, Deferred> {
     std::fs::read_to_string(root.join(DEFERRED)).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
 }
@@ -665,7 +719,7 @@ pub fn list(root: &Path) -> Vec<Archived> {
         for entry in std::fs::read_dir(dir.path()).into_iter().flatten().flatten() {
             let file = entry.path();
             let name = entry.file_name().to_string_lossy().into_owned();
-            if name.starts_with('.') || !(name.ends_with(EXT) || name.ends_with(STUB_EXT)) {
+            if name.starts_with('.') || !(is_archive_name(&name) || name.ends_with(STUB_EXT)) {
                 continue;
             }
             let stat = entry.metadata().ok();
@@ -723,7 +777,7 @@ pub fn clean_up(root: &Path, max_age: u64, now: u64) -> usize {
             if name.starts_with('.') && age > 86_400 {
                 let path = entry.path();
                 let _ = if path.is_dir() { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
-            } else if !name.starts_with('.') && name.ends_with(EXT) && max_age > 0 && age > max_age && !kept(&entry.path()) && std::fs::remove_file(entry.path()).is_ok() {
+            } else if !name.starts_with('.') && is_archive_name(&name) && max_age > 0 && age > max_age && !kept(&entry.path()) && std::fs::remove_file(entry.path()).is_ok() {
                 removed += 1;
             } else if !name.starts_with('.') && name.ends_with(STUB_EXT) && max_age > 0 && age > max_age && !kept(&entry.path()) && crate::hostfs::reachable(&read_stub(&entry.path()).map(|s| s.there).unwrap_or_default()) && delete(&entry.path()).is_ok() {
                 removed += 1;
@@ -1249,7 +1303,8 @@ mod tests {
             git fetch -q origin; git worktree add -q -b fix ../fix origin/main
             cd ../fix; echo pushed > p.txt; git add p.txt; git commit -qm 'pushed one'; git push -q origin fix
             echo two >> f.txt; git commit -qam 'not pushed'
-            echo changed >> f.txt; printf 'bin\\000ary' > new.bin");
+            echo changed >> f.txt; printf 'bin\\000ary' > new.bin
+            git update-index --assume-unchanged f.txt");
         let (repo, task) = (dir.join("repo").canonicalize().unwrap(), dir.join("fix").canonicalize().unwrap());
         let unpushed_now = unpushed(&task);
         assert_eq!(unpushed_now.iter().map(|c| c.subject.as_str()).collect::<Vec<_>>(), ["not pushed"], "the pushed commit is on a remote");
@@ -1285,16 +1340,32 @@ mod tests {
         let written = write(Job { meta, profiles: vec![Some(claude.clone())], dest: dest.clone() }).unwrap();
         assert_eq!(std::fs::read(git(&task, &["rev-parse", "--path-format=absolute", "--git-path", "index"]).unwrap().trim()).unwrap(), index_before, "its index untouched");
         assert_eq!(written.said.as_deref(), Some("Done with the form."));
-        assert_eq!(written.uncommitted, ["f.txt", "new.bin"]);
+        assert_eq!(written.uncommitted, ["f.txt", "new.bin"], "one marked assume-unchanged too");
         assert_eq!(written.commits.len(), 2);
         let names: Vec<String> = entries(&dest).unwrap().into_iter().map(|(n, _)| n).collect();
         assert_eq!(names, ["task.json", "sessions/0/s-1.jsonl", "sessions/0/s-1/subagents/agent-a.jsonl", BUNDLE, PATCH, CHAT]);
         let listed = list(&archives);
         assert_eq!((listed.len(), listed[0].meta.title.as_str(), listed[0].key()), (1, "Fix login", "fix-1".to_string()));
+        assert!(std::fs::read(&dest).unwrap().starts_with(&[0x28, 0xb5, 0x2f, 0xfd]), "zstd");
+        // One of before zstd, gzip, is read the same; archived again by its key, it is replaced.
+        let old = dest.with_file_name(format!("old-1{GZ_EXT}"));
+        let tar = zstd::decode_all(File::open(&dest).unwrap()).unwrap();
+        let mut gz = flate2::write::GzEncoder::new(File::create(&old).unwrap(), flate2::Compression::default());
+        gz.write_all(&tar).unwrap();
+        gz.finish().unwrap();
+        assert_eq!(entries(&old).unwrap(), entries(&dest).unwrap());
+        assert_eq!(read_meta(&old).unwrap().title, "Fix login");
+        assert_eq!(key_of(&old), "old-1");
+        assert_eq!(list(&archives).len(), 2);
+        let again = write(Job { meta: written.clone(), profiles: vec![None], dest: file_of(&archives, &repo, "old-1") }).unwrap();
+        assert_eq!(again.title, "Fix login");
+        assert!(!old.exists(), "the gzip one replaced");
+        std::fs::remove_file(file_of(&archives, &repo, "old-1")).unwrap();
 
         // Gone, as an archive leaves it.
         crate::git::remove_task_worktree(&repo, &task, "fix", false).unwrap();
         assert!(!task.exists() && !crate::git::branch_exists(&repo, "fix"));
+        assert!(!git(&repo, &["worktree", "list", "--porcelain"]).unwrap().contains(&*task.to_string_lossy()), "out of git's list at once");
         assert!(!chat.exists(), "the chat went with its task");
 
         let plan = Plan { start: Start::Origin, branch: crate::git::free_branch_name(&repo, "fix"), commits: true, changes: true, profiles: vec![Some(claude)], copy_env: false };
@@ -1325,6 +1396,23 @@ mod tests {
         let Applied::Failed { kept, .. } = &again.changes else { panic!("{:?}", again.changes) };
         assert!(Path::new(kept).is_file(), "the patch kept");
         assert!(again.left_something());
+
+        // What a run that ended left in the trash goes at the next.
+        let left = dir.join(".ideae-trash/fix-1-1/deep");
+        std::fs::create_dir_all(&left).unwrap();
+        std::fs::write(left.join("f"), "x").unwrap();
+        // A read-only folder is deleted; one a link points to, elsewhere, is not touched.
+        let outside = dir.join("outside/ro");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("kept"), "x").unwrap();
+        sh(&dir, "chmod 0555 outside/ro; mkdir -p .ideae-trash/fix-1-1/cache/ro; touch .ideae-trash/fix-1-1/cache/ro/f; chmod 0555 .ideae-trash/fix-1-1/cache/ro
+            ln -s ../../../outside/ro .ideae-trash/fix-1-1/linked; ln -s ../../outside .ideae-trash/fix-1-1/cache/up");
+        crate::git::empty_trash(&dir);
+        assert!(!dir.join(".ideae-trash").exists());
+        assert!(outside.join("kept").is_file(), "not followed into");
+        use std::os::unix::fs::PermissionsExt as _;
+        assert_eq!(std::fs::metadata(&outside).unwrap().permissions().mode() & 0o777, 0o555, "nor made writable");
+        sh(&dir, "chmod 0755 outside/ro");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

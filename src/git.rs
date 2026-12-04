@@ -2610,6 +2610,38 @@ mod pull_tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    /// origin asked as New Task opens: Create starts from what it said,
+    /// main fetched as origin has it, a branch of the title's name found,
+    /// and nothing asked again while the answer stands.
+    #[test]
+    fn origin_asked_ahead_answers_create() {
+        let base = setup("origin-ahead");
+        let b = base.join("b");
+        let head = |dir: &Path, rev: &str| super::git(dir, &["rev-parse", rev]).map(|s| s.trim().to_string());
+        sh(&b, "cd ../a; echo m > m.txt; git add m.txt; git commit -qm moved; git push -q origin main 2>/dev/null
+            git checkout -q -b DEV-20; echo d > d.txt; git add d.txt; git commit -qm d; git push -q origin DEV-20 2>/dev/null");
+        super::ask_origin(&b);
+        let (task, told) = super::new_task_worktree(&b, "DEV-21", "", false).unwrap();
+        assert!(told.is_none() && task.join("m.txt").is_file(), "from main as origin has it now");
+        let (theirs, told) = super::new_task_worktree(&b, "DEV-20", "", false).unwrap();
+        assert!(theirs.join("d.txt").is_file() && told.is_some_and(|t| t.contains("on origin already")));
+        // Moved since it was asked: the answer stands, origin is not asked again.
+        sh(&b, "cd ../a; git checkout -q main; echo n > n.txt; git add n.txt; git commit -qm again; git push -q origin main 2>/dev/null");
+        let (later, _) = super::new_task_worktree(&b, "DEV-22", "", false).unwrap();
+        assert!(!later.join("n.txt").exists(), "as origin said a moment ago");
+        assert_ne!(head(&b, "origin/main"), head(&base.join("a"), "main"));
+        // An answer longer than a pipe holds is read while git writes it.
+        let big = "x".repeat(300_000);
+        std::fs::write(b.join("big.txt"), &big).unwrap();
+        let blob = super::git(&b, &["hash-object", "-w", "big.txt"]).unwrap();
+        assert_eq!(super::git_status_within(&b, &["cat-file", "-p", blob.trim()], std::time::Duration::from_secs(5)).map(|o| o.len()), Ok(big.len()));
+        // A fetch of all of origin is an answer as good.
+        super::fetch_all(&b).unwrap();
+        let (fetched, _) = super::new_task_worktree(&b, "DEV-23", "", false).unwrap();
+        assert!(fetched.join("n.txt").is_file());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     #[test]
     fn a_folder_without_git_lists_its_files() {
         let dir = std::env::temp_dir().join(format!("ideae-plain-folder-{}", std::process::id()));
@@ -3270,9 +3302,12 @@ pub fn fetch_base(repo: &Path) -> Result<(), String> {
 /// all branches.
 pub fn fetch_all(repo: &Path) -> Result<(), String> {
     if crate::hosts::is_remote(repo) {
-        return git_status(repo, &["fetch", "--quiet", "--prune", "origin"]).map(|_| ());
+        git_status(repo, &["fetch", "--quiet", "--prune", "origin"])?;
+    } else {
+        fetch_quietly(repo, &["fetch", "--quiet", "--no-auto-maintenance", "--prune", "origin"])?;
     }
-    fetch_quietly(repo, &["fetch", "--quiet", "--no-auto-maintenance", "--prune", "origin"])
+    fetched_all(repo);
+    Ok(())
 }
 
 /// A fetch that never asks for a password and gives up after a minute.
@@ -3302,25 +3337,6 @@ fn fetch_quietly(repo: &Path, args: &[&str]) -> Result<(), String> {
             None => std::thread::sleep(std::time::Duration::from_millis(200)),
         }
     }
-}
-
-/// Where a new task branches from: the remote's default branch, fetched
-/// first, else the main worktree's branch.
-/// A base the project names: origin's branch of that name, fetched, when
-/// there is one; else as it is said (a local branch, a tag, a commit).
-fn chosen_base(repo: &Path, base: &str) -> String {
-    let name = base.strip_prefix("origin/").unwrap_or(base);
-    let _ = git_status(repo, &["fetch", "--quiet", "origin", name]);
-    let remote = format!("origin/{name}");
-    if git(repo, &["rev-parse", "--verify", "-q", &format!("{remote}^{{commit}}")]).is_some_and(|s| !s.trim().is_empty()) { remote } else { base.to_string() }
-}
-
-fn new_task_base(repo: &Path) -> String {
-    if let Some(branch) = remote_default(repo) {
-        let _ = git_status(repo, &["fetch", "--quiet", "origin", &branch]);
-        return format!("origin/{branch}");
-    }
-    git(repo, &["rev-parse", "--abbrev-ref", "HEAD"]).map(|s| s.trim().to_string()).unwrap_or_else(|| "HEAD".into())
 }
 
 pub fn task_worktree_dir(repo: &Path, branch: &str) -> PathBuf {
@@ -3448,8 +3464,9 @@ pub fn home_expanded(dir: &str) -> PathBuf {
 /// `.env*` files into it.
 /// `base`: where the project's tasks branch from, empty for the remote's default.
 pub fn create_task_worktree(repo: &Path, branch: &str, base: &str, copy_env: bool) -> Result<PathBuf, String> {
-    let base = if base.trim().is_empty() { new_task_base(repo) } else { chosen_base(repo, base.trim()) };
-    worktree_at(repo, branch, &base, copy_env)
+    let name = base_name(repo, base);
+    let now = name.as_deref().and_then(|name| origin_now(repo, &[name]));
+    worktree_at(repo, branch, &base_start(repo, base, now.as_deref()), copy_env)
 }
 
 /// A new task's worktree: on origin's branch of its name when it has one,
@@ -3470,21 +3487,27 @@ pub fn review_worktree(repo: &Path, branch: &str, copy_env: bool) -> Result<(Pat
 }
 
 /// `new_task_worktree`, or with no `base` a review's.
+/// origin is asked once, for the task's branch and the base together, or
+/// not at all when the dialog asked it a moment ago ([`ask_origin`]); a
+/// branch is fetched only when origin's is not what was fetched last.
 fn task_worktree_on(repo: &Path, branch: &str, base: Option<&str>, copy_env: bool) -> Result<(PathBuf, Option<String>), String> {
     let theirs = format!("origin/{branch}");
-    let on_origin = match git_status_within(repo, &["ls-remote", "--heads", "origin", &format!("refs/heads/{branch}")], ORIGIN_ASKED_FOR) {
-        Ok(listed) => !listed.trim().is_empty(),
-        // Not reached (offline, no origin, a network that does not answer): as last fetched.
-        Err(_) => git_status(repo, &["rev-parse", "--verify", "-q", &format!("refs/remotes/{theirs}")]).is_ok(),
+    let base_branch = base.and_then(|base| base_name(repo, base));
+    let wanted: Vec<&str> = std::iter::once(branch).chain(base_branch.as_deref()).collect();
+    // None: origin not reached (offline, no origin, a network that does not answer): as last fetched.
+    let now = origin_now(repo, &wanted);
+    let on_origin = match &now {
+        Some(now) => now.contains_key(branch),
+        None => git_status(repo, &["rev-parse", "--verify", "-q", &format!("refs/remotes/{theirs}")]).is_ok(),
     };
     let here = branch_exists(repo, branch);
     if !on_origin && !here {
         let Some(base) = base else { return Err(format!("{branch} is not on origin any more, nor here: nothing to review")) };
-        return create_task_worktree(repo, branch, base, copy_env).map(|dir| (dir, None));
+        return worktree_at(repo, branch, &base_start(repo, base, now.as_deref()), copy_env).map(|dir| (dir, None));
     }
-    if on_origin {
-        // Its commits as they are now; offline, as last fetched.
-        let _ = git_status(repo, &["fetch", "--quiet", "--no-auto-maintenance", "origin", &format!("+refs/heads/{branch}:refs/remotes/{theirs}")]);
+    if let Some(now) = &now {
+        // Its commits as they are now.
+        fetch_if_moved(repo, branch, now);
     }
     // Followed apart from making it: `--track` fails where no fetch refspec
     // maps to origin's branch (a single-branch or shallow clone).
@@ -3511,6 +3534,166 @@ fn task_worktree_on(repo: &Path, branch: &str, base: Option<&str>, copy_env: boo
         format!("{branch} was a branch here already: the task is on it, up to date with origin's.")
     };
     Ok((dir, Some(told)))
+}
+
+/// The branch of origin a new task starts from, without `origin/`: the one
+/// the project names, else the remote's default. None: no remote's branch
+/// to ask about (no origin/HEAD, no main or master of origin's).
+fn base_name(repo: &Path, base: &str) -> Option<String> {
+    match base.trim() {
+        "" => remote_default(repo),
+        base => Some(base.strip_prefix("origin/").unwrap_or(base).to_string()),
+    }
+}
+
+/// Where a new task starts, `base` as the project says it (empty: the
+/// remote's default), fetched first when origin's has moved since it was
+/// fetched last. `now`: what origin has now, None when it was not reached.
+fn base_start(repo: &Path, base: &str, now: Option<&Heads>) -> String {
+    let Some(name) = base_name(repo, base) else {
+        return git(repo, &["rev-parse", "--abbrev-ref", "HEAD"]).map(|s| s.trim().to_string()).unwrap_or_else(|| "HEAD".into());
+    };
+    if let Some(now) = now {
+        fetch_if_moved(repo, &name, now);
+    }
+    let remote = format!("origin/{name}");
+    let fetched = git(repo, &["rev-parse", "--verify", "-q", &format!("{remote}^{{commit}}")]).is_some_and(|s| !s.trim().is_empty());
+    match base.trim() {
+        "" => remote,
+        // A local branch, a tag or a commit, when origin has no branch of that name.
+        said if !fetched => said.to_string(),
+        _ => remote,
+    }
+}
+
+/// Fetches origin's `branch` when what origin has of it (`now`) is not
+/// what was fetched last; not at all when origin has none.
+fn fetch_if_moved(repo: &Path, branch: &str, now: &Heads) {
+    let Some(theirs) = now.get(branch) else { return };
+    let ours = git(repo, &["rev-parse", "--verify", "-q", &format!("refs/remotes/origin/{branch}")]).map(|s| s.trim().to_string());
+    if ours.as_deref() != Some(theirs.as_str()) {
+        let _ = git_status(repo, &["fetch", "--quiet", "--no-auto-maintenance", "origin", &format!("+refs/heads/{branch}:refs/remotes/origin/{branch}")]);
+    }
+}
+
+/// origin's branches and their commits: `name` (without `refs/heads/`) → hash.
+pub type Heads = std::collections::HashMap<String, String>;
+
+/// One asking of origin for all its branches, shared by whoever wants it
+/// while it goes and for a while after.
+struct Asked {
+    at: std::time::Instant,
+    /// Some once answered: None inside when origin was not reached.
+    answer: std::sync::Mutex<Option<Option<Arc<Heads>>>>,
+    done: std::sync::Condvar,
+}
+
+impl Asked {
+    fn new(answer: Option<Option<Arc<Heads>>>) -> Arc<Self> {
+        Arc::new(Self { at: std::time::Instant::now(), answer: std::sync::Mutex::new(answer), done: std::sync::Condvar::new() })
+    }
+
+    fn set(&self, heads: Option<Heads>) {
+        *self.answer.lock().unwrap_or_else(|e| e.into_inner()) = Some(heads.map(Arc::new));
+        self.done.notify_all();
+    }
+
+    /// Its answer once there; None, as origin not reached, if none comes
+    /// in the time an asking takes (its thread gone without one).
+    fn wait(&self) -> Option<Arc<Heads>> {
+        let deadline = std::time::Instant::now() + ORIGIN_ASKED_FOR + std::time::Duration::from_secs(2);
+        let mut answer = self.answer.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if let Some(answer) = answer.as_ref() {
+                return answer.clone();
+            }
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                return None;
+            }
+            answer = self.done.wait_timeout(answer, left).unwrap_or_else(|e| e.into_inner()).0;
+        }
+    }
+}
+
+/// What origin was asked lately, by repository.
+static ASKED: std::sync::Mutex<Option<std::collections::HashMap<PathBuf, Arc<Asked>>>> = std::sync::Mutex::new(None);
+
+/// How long what origin said stands for a new task: the time a title is
+/// typed in, not more.
+const ORIGIN_STANDS: std::time::Duration = std::time::Duration::from_secs(90);
+
+/// Asks origin for all its branches on a thread of its own, unless it was
+/// a moment ago or is being asked: as New Task opens, so that Create finds
+/// the answer there and waits on no network.
+pub fn ask_origin(repo: &Path) {
+    let asked = {
+        let mut all = ASKED.lock().unwrap_or_else(|e| e.into_inner());
+        let all = all.get_or_insert_default();
+        // Kept no longer than they stand: one per repository asked lately.
+        all.retain(|_, a| a.at.elapsed() < ORIGIN_STANDS);
+        if all.contains_key(repo) {
+            return;
+        }
+        let asked = Asked::new(None);
+        all.insert(repo.to_path_buf(), asked.clone());
+        asked
+    };
+    let repo = repo.to_path_buf();
+    std::thread::spawn(move || {
+        let heads = ls_remote(&repo, &[]);
+        // Not reached: not kept either, so that Create asks again itself.
+        if heads.is_none() {
+            let mut all = ASKED.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(all) = all.as_mut()
+                && all.get(&repo).is_some_and(|a| Arc::ptr_eq(a, &asked))
+            {
+                all.remove(&repo);
+            }
+        }
+        asked.set(heads);
+    });
+}
+
+/// What origin has now of `wanted` branches (all of them when asked
+/// lately), None when it cannot be reached: from [`ask_origin`]'s answer
+/// when that is recent, waited for while it comes; else asked now, for
+/// those alone. Not for the UI thread.
+fn origin_now(repo: &Path, wanted: &[&str]) -> Option<Arc<Heads>> {
+    let asked = ASKED.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|all| all.get(repo).cloned()).filter(|a| a.at.elapsed() < ORIGIN_STANDS);
+    if let Some(asked) = asked {
+        return asked.wait();
+    }
+    if wanted.is_empty() {
+        return Some(Arc::default());
+    }
+    ls_remote(repo, wanted).map(Arc::new)
+}
+
+/// What origin has now after a fetch of all its branches (`--prune`): what
+/// a new task asks of it, for a while. Only where the fetch brings every
+/// branch: a single-branch clone's has origin's main alone.
+fn fetched_all(repo: &Path) {
+    let refspecs = git(repo, &["config", "--get-all", "remote.origin.fetch"]).unwrap_or_default();
+    if !refspecs.lines().any(|r| r.trim() == "+refs/heads/*:refs/remotes/origin/*") {
+        return;
+    }
+    let listed = git(repo, &["for-each-ref", "--format=%(objectname) %(refname:lstrip=3)", "refs/remotes/origin"]).unwrap_or_default();
+    let heads: Heads = listed.lines().filter_map(|l| l.split_once(' ')).filter(|(_, name)| *name != "HEAD").map(|(hash, name)| (name.to_string(), hash.to_string())).collect();
+    let mut all = ASKED.lock().unwrap_or_else(|e| e.into_inner());
+    let all = all.get_or_insert_default();
+    all.retain(|_, a| a.at.elapsed() < ORIGIN_STANDS);
+    all.insert(repo.to_path_buf(), Asked::new(Some(Some(Arc::new(heads)))));
+}
+
+/// `git ls-remote --heads origin`, of `wanted` branches alone when there are
+/// any; None when origin did not answer in time.
+fn ls_remote(repo: &Path, wanted: &[&str]) -> Option<Heads> {
+    let refs: Vec<String> = wanted.iter().map(|b| format!("refs/heads/{b}")).collect();
+    let mut args = vec!["ls-remote", "--heads", "origin"];
+    args.extend(refs.iter().map(String::as_str));
+    let listed = git_status_within(repo, &args, ORIGIN_ASKED_FOR).ok()?;
+    Some(listed.lines().filter_map(|l| l.split_once('\t')).filter_map(|(hash, name)| Some((name.trim().strip_prefix("refs/heads/")?.to_string(), hash.trim().to_string()))).collect())
 }
 
 /// How long a new task waits for origin to say whether it has its branch:
@@ -3541,10 +3724,25 @@ fn git_status_within(root: &Path, args: &[&str], within: std::time::Duration) ->
         .stderr(std::process::Stdio::piped())
         .spawn()
         .map_err(|e| format!("git: {e}"))?;
+    // Read while git runs: all of origin's branches fill a pipe, and git
+    // would wait on it till given up. Not joined when given up: ssh, its
+    // child, may hold the pipe a while longer.
+    let read = |pipe: Option<Box<dyn std::io::Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut out = Vec::new();
+            if let Some(mut pipe) = pipe {
+                let _ = pipe.read_to_end(&mut out);
+            }
+            out
+        })
+    };
+    use std::io::Read as _;
+    let stdout = read(child.stdout.take().map(|p| Box::new(p) as Box<dyn std::io::Read + Send>));
+    let stderr = read(child.stderr.take().map(|p| Box::new(p) as Box<dyn std::io::Read + Send>));
     let deadline = std::time::Instant::now() + within;
-    loop {
+    let status = loop {
         match child.try_wait() {
-            Ok(Some(_)) => break,
+            Ok(Some(status)) => break status,
             Ok(None) if std::time::Instant::now() < deadline => std::thread::sleep(std::time::Duration::from_millis(20)),
             _ => {
                 let _ = child.kill();
@@ -3552,10 +3750,9 @@ fn git_status_within(root: &Path, args: &[&str], within: std::time::Duration) ->
                 return Err(gave_up());
             }
         }
-    }
-    // Its output is a line or two: it fits the pipe while git runs.
-    let out = child.wait_with_output().map_err(|e| format!("git: {e}"))?;
-    if out.status.success() { Ok(String::from_utf8_lossy(&out.stdout).into_owned()) } else { Err(String::from_utf8_lossy(&out.stderr).trim().to_string()) }
+    };
+    let (out, err) = (stdout.join().unwrap_or_default(), stderr.join().unwrap_or_default());
+    if status.success() { Ok(String::from_utf8_lossy(&out).into_owned()) } else { Err(String::from_utf8_lossy(&err).trim().to_string()) }
 }
 
 fn worktree_at(repo: &Path, branch: &str, base: &str, copy_env: bool) -> Result<PathBuf, String> {
@@ -3585,8 +3782,10 @@ fn add_worktree(repo: &Path, branch: &str, how: &[&str], start: &str, copy_env: 
 pub fn create_variant_worktrees(repo: &Path, branches: &[String], from: Option<&str>, base: &str, copy_env: bool) -> Result<(String, Vec<Result<PathBuf, String>>), String> {
     let base = match from {
         Some(from) => from.to_string(),
-        None if !base.trim().is_empty() => chosen_base(repo, base.trim()),
-        None => new_task_base(repo),
+        None => {
+            let now = base_name(repo, base).and_then(|name| origin_now(repo, &[&name]));
+            base_start(repo, base, now.as_deref())
+        }
     };
     let commit = git(repo, &["rev-parse", "--verify", "-q", &format!("{base}^{{commit}}")])
         .map(|s| s.trim().to_string())
@@ -3887,7 +4086,10 @@ pub fn remove_task_worktree(repo: &Path, path: &Path, branch: &str, unlock: bool
     // So do its browser's logins.
     crate::browser::forget(path);
     let path_s = crate::hosts::there(path).to_string_lossy().into_owned();
-    if exists {
+    if exists && let Some(trash) = set_aside(repo, path, unlock) {
+        // Its files, build output and all, go after: the task is gone at once.
+        std::thread::spawn(move || delete_tree(&trash));
+    } else if exists {
         let mut args = vec!["worktree", "remove", "--force"];
         if unlock {
             args.push("--force");
@@ -3909,6 +4111,80 @@ pub fn remove_task_worktree(repo: &Path, path: &Path, branch: &str, unlock: bool
     }
     let _ = git_status(repo, &["branch", "-D", branch]);
     Ok(None)
+}
+
+/// Where a project's worktrees set aside wait to be deleted: beside them,
+/// on their file system, so that setting one aside is a rename.
+fn trash_of(worktree: &Path) -> Option<PathBuf> {
+    Some(worktree.parent()?.join(".ideae-trash"))
+}
+
+/// A local worktree taken out of git and out of the way at once, as `git
+/// worktree remove` would, its files still to delete: moved to the trash
+/// beside it, git's own record of it removed. None, nothing done, where
+/// that cannot be (a remote one, locked and not to be unlocked, a move
+/// across file systems, a file open on Windows): `git worktree remove` then.
+fn set_aside(repo: &Path, path: &Path, unlock: bool) -> Option<PathBuf> {
+    // Only where the start's sweep looks ([`empty_trash`]): the project's folder of tasks.
+    if crate::hosts::is_remote(path) || path.parent() != Some(task_worktrees(repo).as_path()) {
+        return None;
+    }
+    let pointer = std::fs::read_to_string(path.join(".git")).ok()?;
+    let admin = path.join(pointer.strip_prefix("gitdir:")?.trim());
+    let common = git(repo, &["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
+    let worktrees = Path::new(common.trim()).join("worktrees");
+    // git's record of this worktree and nothing else.
+    let admin = admin.canonicalize().ok()?;
+    if admin.parent() != Some(worktrees.canonicalize().ok()?.as_path()) {
+        return None;
+    }
+    if admin.join("locked").exists() && !unlock {
+        return None;
+    }
+    let trash = trash_of(path)?;
+    std::fs::create_dir_all(&trash).ok()?;
+    let name = path.file_name()?.to_string_lossy();
+    let aside = trash.join(format!("{name}-{}-{}", crate::state::now(), std::process::id()));
+    std::fs::rename(path, &aside).ok()?;
+    if std::fs::remove_dir_all(&admin).is_err() {
+        let _ = git_status(repo, &["worktree", "prune"]);
+    }
+    Some(aside)
+}
+
+/// Deletes a worktree set aside, its folders made writable first where
+/// one is not (a Go module cache's are read-only). What stays is said on
+/// stderr, and tried again at the next start.
+fn delete_tree(tree: &Path) {
+    if std::fs::remove_dir_all(tree).is_ok() || !tree.exists() {
+        return;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mut dirs = vec![tree.to_path_buf()];
+        while let Some(dir) = dirs.pop() {
+            let Ok(meta) = std::fs::symlink_metadata(&dir) else { continue };
+            if !meta.is_dir() {
+                continue;
+            }
+            let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(meta.permissions().mode() | 0o700));
+            dirs.extend(std::fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| e.path()));
+        }
+    }
+    if let Err(e) = std::fs::remove_dir_all(tree) {
+        eprintln!("{} stays: {e}", tree.display());
+    }
+}
+
+/// Deletes what the trash beside `worktrees` (a project's folder of them)
+/// still holds: worktrees set aside by a run that ended before it had.
+pub fn empty_trash(worktrees: &Path) {
+    let trash = worktrees.join(".ideae-trash");
+    for entry in std::fs::read_dir(&trash).into_iter().flatten().flatten() {
+        delete_tree(&entry.path());
+    }
+    let _ = std::fs::remove_dir(trash);
 }
 
 #[cfg(test)]

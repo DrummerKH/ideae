@@ -2130,14 +2130,23 @@ impl Workspace {
         let template = p.values().branch.clone();
         let keyed_history = p.keys_in_history == Some(true);
         // origin's branches as last fetched, read once as the dialog opens, no
-        // network: what Create will start from is said before it. Create asks origin itself.
+        // network: what Create will start from is said before it. origin is asked
+        // meanwhile, for Create.
         let on_origin: Rc<RefCell<OnOrigin>> = Rc::default();
         {
             let (repo, on_origin) = (repo.clone(), on_origin.clone());
             cx.spawn_in(window, async move |_, cx| {
                 // On the app's executor: a thread of its own would wake the dialog
                 // from outside it, which a test's scheduler takes for a race.
-                let read = cx.background_spawn(async move { OnOrigin::read(&repo) }).await;
+                let read = cx
+                    .background_spawn(async move {
+                        // origin asked now, while the title is typed: Create finds its answer and waits on no network.
+                        if crate::hostfs::reachable(&repo) {
+                            git::ask_origin(&repo);
+                        }
+                        OnOrigin::read(&repo)
+                    })
+                    .await;
                 *on_origin.borrow_mut() = read;
                 let _ = cx.update(|window, _| window.refresh());
             })

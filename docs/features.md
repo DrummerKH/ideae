@@ -14,7 +14,9 @@ title, in a line of its own, with who made its last commit and when, and
 names origin's other branches of the title's key; **Review instead…** there
 opens Review… on it, for a colleague's work. A branch of the name here with
 no task is taken as it is; a task already on it keeps it, and the new one is
-refused. A project's [settings](services.md) can install
+refused. origin is asked once, while the title is typed: Create finds its
+answer there, and fetches the default branch only when origin's has moved
+since it was last fetched. A project's [settings](services.md) can install
 what it needs there, check the agent's work after each turn and clean up
 when the task goes.
 
@@ -174,7 +176,7 @@ lines; again, it unfolds them all.
 
 Archive is how a task ends when it is done, merged or not: one click, since
 nothing is lost. The task is paused, then one file is written for it,
-`archive/<project>/<branch>-<time>.tar.gz` next to the state
+`archive/<project>/<branch>-<time>.tar.zst` next to the state
 (`~/.local/share/ideae/archive`; `IDEAE_ARCHIVE_DIR` puts it elsewhere):
 
 - `task.json`: title, prompt, project, branch, base and last commit, the
@@ -185,8 +187,10 @@ nothing is lost. The task is paused, then one file is written for it,
 - work that exists nowhere else: commits on no remote and no other branch
   (a git bundle) and changes not committed, new files too (a binary patch).
 
-The file is read back before anything goes; only then the worktree and the
-local branch are removed. Remote branches are never touched. If the archive
+The task leaves the list at once; it comes back if its archive fails. The
+file is read back before anything goes; only then the worktree and the
+local branch are removed, the worktree moved aside in a moment and its
+files (build output and all) deleted after. Remote branches are never touched. If the archive
 cannot be written, nothing is removed and you are told. A project's menu
 archives all of its tasks whose PR was merged at once.
 
