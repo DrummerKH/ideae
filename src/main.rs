@@ -175,7 +175,14 @@ impl Render for Workspace {
                                 // Not read while saving power, so not shown: its numbers would be old.
                                 // Nor while presenting: what the machine and the agents do is not for the audience.
                                 .when(self.load_shown(&shown), |row| {
-                                    row.child(div().mr_2().child(self.sysmon.clone()))
+                                    row.child(
+                                        div()
+                                            .id("sysmon-open")
+                                            .mr_2()
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(|w, _, window, cx| w.show_resources(window, cx)))
+                                            .child(self.sysmon.clone()),
+                                    )
                                 })
                                 .when(shown.show_tokens && !quiet && self.tokens_of_the_day() > 0, |row| {
                                     row.child(

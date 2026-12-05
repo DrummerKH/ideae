@@ -13,7 +13,7 @@
 //! language server or Chrome of gigabytes feels. In between, a process's
 //! PSS follows its resident size, which comes with the process list.
 
-use std::{collections::HashMap, path::PathBuf, rc::Rc, time::{Duration, Instant}};
+use std::{collections::HashMap, rc::Rc, time::{Duration, Instant}};
 
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::{prelude::FluentBuilder as _, *};
@@ -39,7 +39,7 @@ fn is_browser(name: &str) -> bool {
 }
 
 impl Kind {
-    fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
             Kind::Editor => "editor",
             Kind::Daemon => "daemon",
@@ -58,11 +58,11 @@ pub struct Proc {
     pub pid: i32,
     pub depth: usize,
     pub name: String,
-    /// The task a terminal session belongs to (its worktree's name), on the
+    /// The task a terminal session belongs to (its worktree's path), on the
     /// session's first row.
     pub task: Option<String>,
     /// The task it runs for, on every row of the session.
-    owner: Option<String>,
+    pub owner: Option<String>,
     pub kind: Kind,
     /// The app's child this process descends from (itself for those).
     top: i32,
@@ -70,9 +70,31 @@ pub struct Proc {
     pub mem: u64,
 }
 
+impl Kind {
+    /// Its name in a list, agents with how many tasks run them.
+    pub fn counted(self, n: usize) -> String {
+        if self == Kind::Agent { format!("{} ({n})", self.label()) } else { self.label().to_string() }
+    }
+}
+
+impl Snapshot {
+    /// The machine's load and the app's, a line each.
+    pub fn summary(&self) -> [String; 4] {
+        let mem_pct = if self.mem_total > 0 { 100. * self.mem_used as f32 / self.mem_total as f32 } else { 0. };
+        [
+            format!("CPU {:.0}% of {} cores", self.cpu, self.cores),
+            format!("RAM {} of {} ({mem_pct:.0}%)", bytes(self.mem_used), bytes(self.mem_total)),
+            format!("ideae with everything it started: {} · {:.1}% CPU", bytes(self.app_mem), self.app_cpu),
+            format!("ideae itself (window, daemon, its language servers, browser): {}", bytes(self.own_mem)),
+        ]
+    }
+}
+
 #[derive(Default)]
 pub struct Snapshot {
     pub cpu: f32,
+    /// What the process may use, read once (cgroup files on Linux).
+    pub cores: usize,
     pub mem_used: u64,
     pub mem_total: u64,
     /// The app's tree, parents before children.
@@ -445,7 +467,8 @@ impl Sampler {
         #[cfg(not(target_os = "linux"))]
         let _ = fresh;
 
-        let mut snap = Snapshot::default();
+        static CORES: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+        let mut snap = Snapshot { cores: *CORES.get_or_init(|| std::thread::available_parallelism().map_or(1, |n| n.get())), ..Default::default() };
         let (cores, cpu) = os::cpu();
         if let Some((total, idle)) = cpu {
             if let Some((pt, pi)) = self.cpu {
@@ -666,7 +689,7 @@ fn own_env(pid: i32) -> Option<Env> {
     let (mut task, mut agent, mut sock) = (None, false, None);
     for var in env.split(|&b| b == 0).filter_map(|v| std::str::from_utf8(v).ok()) {
         if let Some(path) = var.strip_prefix(&task_key) {
-            task = PathBuf::from(path).file_name().map(|n| n.to_string_lossy().into_owned());
+            task = Some(path.to_string());
         } else if let Some(s) = var.strip_prefix(&sock_key) {
             sock = Some(s.to_string());
         } else if var == role {
@@ -734,9 +757,9 @@ struct Readout {
 
 impl Readout {
     fn of(s: &Snapshot) -> Self {
-        let mem_pct = if s.mem_total > 0 { 100. * s.mem_used as f32 / s.mem_total as f32 } else { 0. };
         // Amber, then red, as the load gets high.
         let figure = |pct: f32| (format!("{:.0}%", pct.clamp(0., 100.)), if pct >= 85. { 2 } else if pct >= 60. { 1 } else { 0 });
+        let mem_pct = if s.mem_total > 0 { 100. * s.mem_used as f32 / s.mem_total as f32 } else { 0. };
         Self {
             cpu: figure(s.cpu),
             ram: figure(mem_pct),
@@ -771,7 +794,8 @@ impl SysMon {
             loop {
                 let Ok((wanted, fresh)) = this.read_with(cx, |m, _| {
                     let detail = m.detail.load(std::sync::atomic::Ordering::Relaxed) > 0;
-                    (m.seen && (m.active || detail || m.sampled < 2), detail)
+                    // A tab of the processes follows them even with the readout hidden.
+                    (detail || m.seen && (m.active || m.sampled < 2), detail)
                 }) else {
                     break;
                 };
@@ -814,6 +838,13 @@ impl SysMon {
         if seen && (active && !was || self.sampled < 2) {
             let _ = self.wake.try_send(());
         }
+    }
+
+    /// Samples taken every tick while it is held, the first now.
+    pub fn hold(&self) -> Detail {
+        self.detail.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let _ = self.wake.try_send(());
+        Detail(self.detail.clone())
     }
 
     fn take(&mut self, snap: Snapshot, cx: &mut Context<Self>) {
@@ -863,8 +894,9 @@ impl Render for SysMon {
     }
 }
 
-/// Counts a tooltip open while it lives.
-struct Detail(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+/// Counts a tooltip or a tab of the processes open while it lives:
+/// samples are taken then, PSS read at each.
+pub struct Detail(std::sync::Arc<std::sync::atomic::AtomicUsize>);
 
 impl Drop for Detail {
     fn drop(&mut self) {
@@ -882,26 +914,31 @@ struct SysTooltip {
 impl SysTooltip {
     fn new(mon: Entity<SysMon>, cx: &mut Context<Self>) -> Self {
         let observe = cx.observe(&mon, |_, _, cx| cx.notify());
-        let detail = mon.update(cx, |m, _| {
-            m.detail.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let _ = m.wake.try_send(());
-            Detail(m.detail.clone())
-        });
+        let detail = mon.read(cx).hold();
         Self { mon, _observe: observe, _detail: detail }
     }
 }
 
-const TREE_ROWS: usize = 60;
+/// The heaviest tasks the tooltip names; the tab has them all.
+const TOP_TASKS: usize = 5;
 
-/// The tasks not in the window, by the name of their folder, as the
-/// workspace last said: they are not listed by name here either.
+/// The tasks not in the window, by their path, as the workspace last
+/// said: they are not listed by name here either.
 pub static OUT_OF_WINDOW: std::sync::Mutex<std::collections::BTreeSet<String>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+/// The window's tasks by their path: `project · task`, as the workspace last said.
+pub static TASK_NAMES: std::sync::Mutex<Option<HashMap<String, String>>> = std::sync::Mutex::new(None);
+
+/// A task as the readout names it: its project's and its own name, else its folder's.
+pub fn task_name(path: &str) -> String {
+    let named = TASK_NAMES.lock().unwrap().as_ref().and_then(|names| names.get(path).cloned());
+    named.unwrap_or_else(|| std::path::Path::new(path).file_name().map_or_else(|| path.to_string(), |n| n.to_string_lossy().into_owned()))
+}
 
 impl Render for SysTooltip {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let s = self.mon.read(cx).snap.clone();
         let muted = cx.theme().muted_foreground;
-        let mem_pct = if s.mem_total > 0 { 100. * s.mem_used as f32 / s.mem_total as f32 } else { 0. };
         let row = |left: AnyElement, mem: u64, cpu: f32| {
             h_flex()
                 .gap_3()
@@ -909,7 +946,6 @@ impl Render for SysTooltip {
                 .child(div().w(px(56.)).text_right().child(bytes(mem)))
                 .child(div().w(px(44.)).text_right().child(format!("{cpu:.1}%")))
         };
-        let shown = s.procs.len().min(TREE_ROWS);
         v_flex()
             .w(px(460.))
             .p_3()
@@ -922,45 +958,22 @@ impl Render for SysTooltip {
             .border_color(cx.theme().border)
             .rounded_md()
             .shadow_lg()
-            .child(
-                v_flex()
-                    .child(format!("CPU {:.0}% of {} cores", s.cpu, std::thread::available_parallelism().map_or(1, |n| n.get())))
-                    .child(format!("RAM {} of {} ({mem_pct:.0}%)", bytes(s.mem_used), bytes(s.mem_total)))
-                    .child(format!("ideae with everything it started: {} · {:.1}% CPU", bytes(s.app_mem), s.app_cpu))
-                    .child(format!("ideae itself (window, daemon, its language servers, browser): {}", bytes(s.own_mem))),
-            )
+            .child(v_flex().children(s.summary()))
             .child(div().text_color(muted).child("BY TYPE"))
             .child(v_flex().children(s.by_kind.iter().map(|&(kind, n, cpu, mem)| {
-                let label = if kind == Kind::Agent { format!("{} ({n})", kind.label()) } else { kind.label().to_string() };
-                row(div().child(label).into_any_element(), mem, cpu)
+                row(div().child(kind.counted(n)).into_any_element(), mem, cpu)
             })))
             .when(!s.by_task.is_empty(), |el| {
                 // Not the tasks out of the window: another space's, or left out of a presentation.
                 let out = OUT_OF_WINDOW.lock().unwrap();
+                let shown: Vec<_> = s.by_task.iter().filter(|(task, ..)| !out.contains(task)).collect();
                 el.child(div().text_color(muted).child("BY TASK")).child(
-                    v_flex().children(s.by_task.iter().filter(|(task, ..)| !out.contains(task)).map(|(task, cpu, mem)| row(div().child(task.clone()).into_any_element(), *mem, *cpu))),
+                    v_flex()
+                        .children(shown.iter().take(TOP_TASKS).map(|(task, cpu, mem)| row(div().child(task_name(task)).into_any_element(), *mem, *cpu)))
+                        .when(shown.len() > TOP_TASKS, |el| el.child(div().text_color(muted).child(format!("… {} more", shown.len() - TOP_TASKS)))),
                 )
             })
-            .child(div().text_color(muted).child("PROCESSES"))
-            .child(
-                v_flex().font_family(cx.theme().mono_font_family.clone()).children(s.procs.iter().take(TREE_ROWS).map(|p| {
-                    let name = h_flex()
-                        .gap_2()
-                        .pl(px(10. * p.depth as f32))
-                        .child(p.name.clone())
-                        .child(div().text_color(muted).child(p.pid.to_string()))
-                        .when(p.kind == Kind::Daemon, |s| s.child(div().text_color(muted).child("[daemon]")))
-                        .when_some(p.task.clone(), |s, task| {
-                            let role = if p.kind == Kind::Agent { "agent" } else { "terminal" };
-                            s.child(div().text_color(muted).child(format!("[{task} · {role}]")))
-                        })
-                        .into_any_element();
-                    row(name, p.mem, p.cpu)
-                })),
-            )
-            .when(s.procs.len() > shown, |el| {
-                el.child(div().text_color(muted).child(format!("… {} more", s.procs.len() - shown)))
-            })
+            .child(div().text_color(muted).child(format!("Click for every process ({})", s.procs.len())))
     }
 }
 
@@ -974,7 +987,7 @@ mod tests {
         assert!(!super::is_browser("rust-analyzer") && !super::is_browser("gopls"));
     }
 
-    use super::{Kind, Sampler};
+    use super::{Kind, Sampler, task_name};
 
     /// Stands in for what runs in a terminal: started again by the test below.
     #[test]
@@ -1044,8 +1057,9 @@ mod tests {
         assert!(own.kind == Kind::Editor && own.mem > 1024 * 1024, "{} bytes", own.mem);
         assert!(own.cpu > 0., "a busy process uses CPU");
         let agent = snap.procs.iter().find(|p| p.pid == shell.id() as i32).expect("the shell it started");
-        assert_eq!((agent.task.as_deref(), agent.kind == Kind::Agent), (Some("a-task"), true));
+        assert_eq!((agent.task.as_deref(), agent.kind == Kind::Agent), (Some("/somewhere/a-task"), true));
+        assert_eq!(task_name("/somewhere/a-task"), "a-task", "a task the window does not name: its folder");
         // Among the others: tests running alongside start tasks' processes of their own.
-        assert!(snap.by_task.iter().any(|t| t.0 == "a-task"), "{:?}", snap.by_task.iter().map(|t| &t.0).collect::<Vec<_>>());
+        assert!(snap.by_task.iter().any(|t| t.0 == "/somewhere/a-task"), "{:?}", snap.by_task.iter().map(|t| &t.0).collect::<Vec<_>>());
     }
 }

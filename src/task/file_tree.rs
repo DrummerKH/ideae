@@ -451,22 +451,23 @@ type NameJob = Arc<dyn Fn(&str) -> Result<PathBuf, String> + Send + Sync>;
 /// What is done after, on the UI thread, with that path.
 type MadeIt = Rc<dyn Fn(&mut TaskView, PathBuf, &mut Window, &mut Context<TaskView>)>;
 
-/// Shows `path` in the system's file manager: the folder, or the folder
-/// of the file (on Windows and macOS with the file picked).
+/// Shows `path` in the system's file manager: a folder opened, a file's
+/// folder (on Windows and macOS with the file picked).
 pub(super) fn reveal(path: PathBuf, folder: bool, cx: &mut App) {
     cx.background_spawn(crate::procs::on_thread(move || {
         #[cfg(target_os = "macos")]
         let mut command = {
-            let _ = folder;
             let mut command = crate::procs::command("open");
-            command.arg("-R").arg(&path);
+            if !folder {
+                command.arg("-R");
+            }
+            command.arg(&path);
             command
         };
         #[cfg(windows)]
         let mut command = {
-            let _ = folder;
             let mut command = crate::procs::command("explorer");
-            command.arg(format!("/select,{}", path.display()));
+            command.arg(if folder { path.display().to_string() } else { format!("/select,{}", path.display()) });
             command
         };
         #[cfg(all(unix, not(target_os = "macos")))]

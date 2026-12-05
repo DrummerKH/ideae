@@ -893,6 +893,26 @@ mod tests {
         while !matches!(proto::read_frame(stream), Ok(Frame::Msg(Msg::Pong)) | Err(_)) {}
     }
 
+    /// Waits until every thread of `pid` is stopped: SIGSTOP is taken by
+    /// each when it is next scheduled.
+    fn stopped(pid: i32) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        #[cfg(target_os = "linux")]
+        while Instant::now() < deadline {
+            let threads: Vec<String> = std::fs::read_dir(format!("/proc/{pid}/task"))
+                .map(|dir| dir.flatten().filter_map(|t| std::fs::read_to_string(t.path().join("stat")).ok()).collect())
+                .unwrap_or_default();
+            // The state follows the name, which is in parentheses and may hold any.
+            let all = !threads.is_empty() && threads.iter().all(|stat| stat.rsplit_once(')').is_some_and(|(_, rest)| rest.trim_start().starts_with('T')));
+            if all {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        #[cfg(not(target_os = "linux"))]
+        std::thread::sleep(Duration::from_millis(200).min(deadline - Instant::now()));
+    }
+
     fn until(events: &async_channel::Receiver<PipeEvent>, want: &str, reattached: &mut bool) -> String {
         let deadline = Instant::now() + Duration::from_secs(20);
         let mut got = String::new();
@@ -976,6 +996,9 @@ mod tests {
         reattached = false;
         let second = wire.pid().unwrap();
         unsafe { libc::kill(second, libc::SIGSTOP) };
+        // Stopped by now, every thread of it, not only told to: on a busy machine the one
+        // that hands the window's frames on (a splice) may pass on what comes next first.
+        stopped(second);
         // Those two end now, while the link is dead and before it is found to be.
         std::fs::write(dir.join("gate"), "").unwrap();
         // The link is dead and not yet known to be: what is opened and ended now is lost on the way.

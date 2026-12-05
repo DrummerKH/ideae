@@ -273,6 +273,7 @@ impl TaskView {
             TabKind::History => drawn("side-icons/history.svg"),
             TabKind::Diff(_) => drawn("side-icons/git-compare.svg"),
             TabKind::ServerLog(_) => drawn("side-icons/server.svg"),
+            TabKind::Resources(_) => drawn("side-icons/activity.svg"),
             _ => return None,
         })
     }

@@ -2461,8 +2461,7 @@ pub(crate) mod tests {
             assert_eq!((saved.space.as_deref(), saved.projects[0].space.as_deref()), (Some("Home"), Some("Work")), "by name, for older versions");
             assert_eq!((saved.space_id.as_deref(), saved.projects[0].space_id.as_deref()), (Some("h"), Some("w")));
             assert!(!saved.tells_of(&paths[1]), "nor is it told of with the window closed");
-            let folder = paths[1].file_name().unwrap().to_string_lossy().into_owned();
-            assert!(crate::sysmon::OUT_OF_WINDOW.lock().unwrap().contains(&folder), "nor named in the load readout");
+            assert!(crate::sysmon::OUT_OF_WINDOW.lock().unwrap().contains(&paths[1].display().to_string()), "nor named in the load readout");
             let long = crate::workspace::spaces::Space { name: "Client".into(), icon: "CLIENT".into(), color: 2, ..Default::default() };
             assert_eq!((long.mark(), crate::workspace::spaces::Space { name: "home".into(), ..Default::default() }.mark()), ("CLI".to_string(), "H".to_string()));
         });

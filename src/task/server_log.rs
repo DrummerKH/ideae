@@ -28,7 +28,6 @@ pub struct ServerLogView {
 impl ServerLogView {
     pub fn new(key: ServerKey, task: WeakEntity<TaskView>, log: Arc<ServerLog>, client: Weak<crate::lsp::LspClient>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let editor = cx.new(|cx| EditorState::new(window, cx).language("text").line_number(false).indent_guides(false).soft_wrap(true));
-        editor.update(cx, |state, cx| state.set_readonly(true, cx));
         let follow = cx.spawn_in(window, async move |this, cx| loop {
             cx.background_executor().timer(LOOK_EVERY).await;
             if this.update_in(cx, |this, window, cx| this.look(window, cx)).is_err() {
@@ -167,7 +166,7 @@ impl Render for ServerLogView {
         v_flex()
             .size_full()
             .child(h_flex().flex_none().gap_1().px_2().py_1().border_b_1().border_color(cx.theme().border).child(servers).child(restart))
-            .child(div().flex_1().min_h_0().child(Editor::new(&self.editor).size_full()))
+            .child(div().flex_1().min_h_0().child(Editor::new(&self.editor).readonly(true).size_full()))
     }
 }
 

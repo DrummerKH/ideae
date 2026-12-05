@@ -624,7 +624,8 @@ requests to start from. While presenting, a request as it went is not shown.
 ## Terminals and browser tabs
 
 Terminals are built on libghostty-vt; Ctrl+click on paths, `file:line`, class
-and function names opens them in the editor. They live in a daemon, so the
+and function names opens them in the editor; a folder written as one
+(`dir/`, `~/x`, `./x`, `/x/y`) opens in the system's file manager. They live in a daemon, so the
 agents keep running when the window restarts.
 
 Browser tabs are headless Chrome streamed into a tab, with as many pixels
@@ -768,6 +769,12 @@ whose it is.
   past its widest it is the sidebar again, while the pointer still drags. Its
   rows scroll under its buttons and follow Rows (compact, default,
   comfortable) as the sidebar's do.
+- The load readout in the title bar (CPU, RAM, what ideae and the tasks
+  take) tells the machine's load, the app's by kind and its heaviest tasks,
+  by project and task, when hovered. A click opens Processes in the task in
+  view: all of it and every process the app started, followed while the tab
+  is in front and held still while text in it is selected; Copy All for the
+  whole page, a process's menu to copy it, go to its task, or end it.
 - Power save mode stops the language servers, the background fetch and the
   load readout; on a battery running low the app suggests it once.
 - While an agent works, or a setup or a check runs, the system does not go to

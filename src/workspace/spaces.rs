@@ -91,17 +91,23 @@ impl Workspace {
     }
 
     /// Tells the load readout which tasks are out of the window, so that
-    /// it does not name them: after anything that changes what is shown.
+    /// it does not name them, and what the others are called: after
+    /// anything that changes what is shown.
     pub fn tell_what_is_hidden(&self) {
-        let hidden = self
-            .projects
-            .iter()
-            .enumerate()
-            .flat_map(|(pi, project)| project.tasks.iter().enumerate().map(move |(ti, task)| (pi, ti, task)))
-            .filter(|(pi, ti, _)| !self.shows(*pi, *ti))
-            .filter_map(|(_, _, task)| task.path.file_name().map(|name| name.to_string_lossy().into_owned()))
-            .collect();
+        let mut hidden = std::collections::BTreeSet::new();
+        let mut names = std::collections::HashMap::new();
+        for (pi, project) in self.projects.iter().enumerate() {
+            for (ti, task) in project.tasks.iter().enumerate() {
+                let path = task.path.display().to_string();
+                if self.shows(pi, ti) {
+                    names.insert(path, format!("{} · {}", project.name, task.label()));
+                } else {
+                    hidden.insert(path);
+                }
+            }
+        }
         *crate::sysmon::OUT_OF_WINDOW.lock().unwrap() = hidden;
+        *crate::sysmon::TASK_NAMES.lock().unwrap() = Some(names);
     }
 
     /// The first project of the space in the window: where a new task

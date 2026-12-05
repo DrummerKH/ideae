@@ -125,6 +125,7 @@ mod strip;
 mod side_tabs;
 mod tell;
 mod server_log;
+mod resources;
 use file_tree::*;
 use git_ui::*;
 pub use helpers::*;
@@ -168,6 +169,7 @@ enum TabKind {
     Diff(Entity<DiffTab>),
     /// A language server's log: not kept over a restart.
     ServerLog(Entity<server_log::ServerLogView>),
+    Resources(Entity<resources::ResourcesView>),
     /// The task's shell, started when the task is first seen: a run of many
     /// tasks starts no shell (and what its rc runs) for those not looked at.
     ShellLater,
@@ -1700,20 +1702,37 @@ impl TaskView {
         } else {
             cwd.into_iter().map(|d| d.join(&path)).chain([self.root.join(&path)]).collect()
         };
-        let found = candidates.into_iter().find(|p| p.is_file()).or_else(|| {
-            // Agents and compilers often print a bare name ("Providers.kt:554")
-            // or a partial path: match the end of a project file's path.
-            let needle = path.to_string_lossy().trim_start_matches("./").to_string();
-            let suffix = format!("/{needle}");
-            self.tree_files
-                .iter()
-                .filter(|f| **f == needle || f.ends_with(&suffix))
-                .min_by_key(|f| f.len())
-                .map(|f| self.root.join(f))
-        });
-        if let Some(found) = found {
-            self.open_file(found, line.saturating_sub(1), window, cx);
-        }
+        // Agents and compilers often print a bare name ("Providers.kt:554")
+        // or a partial path: the end of a project file's path, if none is there.
+        let needle = path.to_string_lossy().trim_start_matches("./").trim_end_matches('/').to_string();
+        let suffix = format!("/{needle}");
+        let in_tree = self.tree_files.iter().filter(|f| **f == needle || f.ends_with(&suffix)).min_by_key(|f| f.len()).map(|f| self.root.join(f));
+        // A folder opens in the system's file manager, a remote task's is not here to show.
+        let local = !crate::hosts::is_remote(&self.root);
+        cx.spawn_in(window, async move |this, cx| {
+            let found = cx
+                .background_spawn(async move {
+                    candidates.into_iter().find_map(|p| {
+                        let folder = if local {
+                            let meta = std::fs::metadata(&p).ok()?;
+                            (meta.is_dir() || meta.is_file()).then_some(meta.is_dir())?
+                        } else {
+                            // A path of here in a remote task's output is not one of its files.
+                            let stat = crate::hosts::is_remote(&p).then(|| crate::hostfs::stat(&p).ok()).flatten()?;
+                            // A link may be to a folder: not opened as a file.
+                            stat.file.then_some(false)?
+                        };
+                        Some((p, folder))
+                    })
+                })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| match found.or(in_tree.map(|p| (p, false))) {
+                Some((folder, true)) => file_tree::reveal(folder, true, cx),
+                Some((file, false)) => this.open_file(file, line.saturating_sub(1), window, cx),
+                None => {}
+            });
+        })
+        .detach();
     }
 
     /// `Class.member` or `Class` from terminal output: a file of that name, or
@@ -2229,7 +2248,7 @@ impl TaskView {
                         })
                 })
             }
-            Some(TabKind::ServerLog(_)) => self.remove_tab(ix, window, cx),
+            Some(TabKind::ServerLog(_) | TabKind::Resources(_)) => self.remove_tab(ix, window, cx),
             Some(TabKind::File(_) | TabKind::Browser(_) | TabKind::Binary(_) | TabKind::Diff(_) | TabKind::Changes | TabKind::History) => {
                 self.remember_closed(ix, cx);
                 self.remove_tab(ix, window, cx)
@@ -3638,7 +3657,7 @@ fn closed_in_bulk(tab: &TabItem, cx: &App) -> bool {
     !tab.pinned
         && match &tab.kind {
             TabKind::File(f) => !f.read(cx).dirty && f.read(cx).saving.is_none() && !f.read(cx).sql_busy() && !f.read(cx).sql_holds(cx),
-            TabKind::Binary(_) | TabKind::Browser(_) | TabKind::Diff(_) | TabKind::ServerLog(_) | TabKind::Changes | TabKind::History => true,
+            TabKind::Binary(_) | TabKind::Browser(_) | TabKind::Diff(_) | TabKind::ServerLog(_) | TabKind::Resources(_) | TabKind::Changes | TabKind::History => true,
             TabKind::Terminal(_) | TabKind::Chat(_) | TabKind::Asleep | TabKind::ShellLater => false,
         }
 }

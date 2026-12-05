@@ -107,9 +107,20 @@ fn path_target(token: &str) -> Option<String> {
     match line {
         Some(line) if has_extension || path.contains('/') => Some(format!("{path}:{line}")),
         None if has_extension && path.contains('/') => Some(path.to_string()),
+        // ideae patch: a folder, written as one: `dir/`, `~/x`, `./x`, `../x`, `/x/y`.
+        None if is_folder_like(path) => Some(path.to_string()),
         None if !path.contains('/') => symbol_target(path),
         _ => None,
     }
+}
+
+fn is_folder_like(path: &str) -> bool {
+    !path.trim_matches(['/', '.', '~']).is_empty()
+        && (path.ends_with('/')
+            || path.starts_with("~/")
+            || path.starts_with("./")
+            || path.starts_with("../")
+            || path.strip_prefix('/').is_some_and(|rest| rest.contains('/')))
 }
 
 /// `Class.member` or a CamelCase `Class`, as in stack traces and agent
@@ -286,6 +297,20 @@ mod tests {
         assert_eq!(link.columns, 4..25);
         assert!(at(&found, 26).is_none());
         assert!(at(&row("xhttps://example.com"), 3).is_none());
+    }
+
+    #[test]
+    fn a_folder_is_a_path_when_written_as_one() {
+        assert_eq!(path_target("~/Downloads/player-list-categories/").as_deref(), Some("~/Downloads/player-list-categories/"));
+        assert_eq!(path_target("~/Downloads").as_deref(), Some("~/Downloads"));
+        assert_eq!(path_target("./target").as_deref(), Some("./target"));
+        assert_eq!(path_target("src/task/").as_deref(), Some("src/task/"));
+        assert_eq!(path_target("/usr/lib").as_deref(), Some("/usr/lib"));
+        assert_eq!(path_target("and/or"), None, "a word with a slash is not a folder");
+        assert_eq!(path_target("/help"), None);
+        assert_eq!(path_target("/"), None);
+        assert_eq!(path_target("~/"), None);
+        assert_eq!(path_target("./"), None);
     }
 
     #[test]

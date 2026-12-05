@@ -43,6 +43,7 @@ src/task/          one task, a module: what is private to it is seen by all of i
   side_tabs.rs     tabs in the side: the Tabs panel listing them by pane, a pane's label in place of its row of tabs
   nav.rs           back and forward
   lookups.rs       outline, usages and places, installing a language server
+  resources.rs     the Processes tab: the load readout's all, every process the app started, followed while drawn, text selected across rows
   file.rs          an open file: editor, save and reload, blame, the language server's bridge
   changes.rs       the Changes tab: the diff, review notes, single changes, review by keys (J/K, N/P, V, S, R, C)
   change_popup.rs  a change of an open file, from its mark in the gutter: what was there, Revert, Stage

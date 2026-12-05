@@ -60,7 +60,7 @@ impl TaskView {
                         s.path = Some(rel(&view.read(cx).path));
                     }
                     // Asked for once: the restart opens without it.
-                    TabKind::Diff(_) | TabKind::ServerLog(_) => s.kind = "diff".into(),
+                    TabKind::Diff(_) | TabKind::ServerLog(_) | TabKind::Resources(_) => s.kind = "diff".into(),
                     TabKind::Browser(view) => {
                         // A tab of the user's browser: opened again in the browser of the project's space then.
                         s.kind = if view.read(cx).is_user() { "user-browser" } else { "browser" }.into();

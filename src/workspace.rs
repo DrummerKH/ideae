@@ -1459,6 +1459,8 @@ impl Workspace {
     /// The now-and-then save: what it takes from the UI thread is the copy
     /// of the state; turning it into text and writing it happen off it.
     pub(crate) fn save_later(&mut self, cx: &mut Context<Self>) {
+        // A task added or renamed: the load readout names it so at once.
+        self.tell_what_is_hidden();
         let snapshot = (self.snapshot(cx), crate::machine::taken_in(self.store), self.kept_aside());
         self.save_seq += 1;
         let (seq, last) = (self.save_seq, self.last_saved.clone());
@@ -3624,6 +3626,17 @@ impl Workspace {
             return self.open_group(&group, window, cx);
         }
         self.show_task(path, window, cx);
+    }
+
+    /// The tab of every process, in the task in view: the window's one, so
+    /// another task's is closed.
+    pub fn show_resources(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(view) = self.active_view() else { return };
+        for other in self.projects.iter().flat_map(|p| &p.tasks).filter_map(|t| t.view.clone()).filter(|v| *v != view) {
+            other.update(cx, |t, cx| t.drop_resources(window, cx));
+        }
+        let (mon, me) = (self.sysmon.clone(), cx.weak_entity());
+        view.update(cx, |t, cx| t.show_resources(mon, me, window, cx));
     }
 
     /// The task in view, its agent in front; one with no agent running as it was left.
