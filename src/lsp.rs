@@ -158,6 +158,11 @@ pub struct LspClient {
     pub log: Arc<crate::lsp_log::ServerLog>,
     /// How long its answer to `initialize` is waited for.
     init_wait: Duration,
+    pub program: String,
+    ours: bool,
+    /// A copy ideae installed, counted running so that no update replaces
+    /// it under it: let go of when it ends.
+    in_use: Arc<Mutex<Option<crate::lsp_update::InUse>>>,
 }
 
 /// A JVM server's first start reads a platform and imports the build: its
@@ -675,6 +680,8 @@ impl LspClient {
         init_options: Value,
     ) -> Result<Arc<Self>> {
         let log: Arc<crate::lsp_log::ServerLog> = Arc::default();
+        let in_use: Arc<Mutex<Option<crate::lsp_update::InUse>>> = Arc::default();
+        let mut ours = false;
         let words: Vec<String> = std::iter::once(executable.display().to_string()).chain(args.iter().map(|a| a.to_string())).collect();
         log.add(&format!("ideae: starting {} in {}", words.join(" "), cwd.display()));
         if crate::hosts::is_remote(root) {
@@ -691,11 +698,18 @@ impl LspClient {
             #[cfg(not(unix))]
             Some(_) => unreachable!(),
             None => {
+                let (counted, said) = crate::lsp_update::starting(program, executable);
+                ours = counted.is_some();
+                *in_use.lock().unwrap() = counted;
+                if let Some(said) = said {
+                    log.add(&said);
+                }
                 if program == "jdtls" {
                     crate::lsp_install::update_jdtls_launcher(executable);
                 }
                 let mut command = crate::procs::command(executable);
-                command.args(args).args(project_args(program, root)).envs(server_env(program)).current_dir(cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+                command.args(args).args(project_args(program, executable, root, cwd)).envs(server_env(program)).current_dir(cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+
                 // A group of its own: what it starts (cargo check, a proc-macro
                 // server, tsserver) is ended with it, not left to notice.
                 #[cfg(unix)]
@@ -734,11 +748,13 @@ impl LspClient {
         let reader_log = log.clone();
         let columns: Arc<crate::lsp_columns::Columns> = Arc::default();
         let reader_columns = columns.clone();
+        let reader_in_use = in_use.clone();
         thread::Builder::new()
             .name(format!("lsp-read-{program}"))
             .spawn(move || {
                 read_loop(stdout, reader_out, reader_pending, reader_progress, reader_import, reader_problems, reader_opened, reader_commanded, reader_settings, reader_warming, reader_columns, &reader_log);
                 reader_gone.store(true, Ordering::Relaxed);
+                reader_in_use.lock().unwrap().take();
                 reader_log.add("ideae: the server ended");
             })?;
 
@@ -765,6 +781,9 @@ impl LspClient {
             columns,
             log,
             init_wait: init_wait(program),
+            in_use,
+            program: program.to_string(),
+            ours,
         });
 
         let init = client.clone();
@@ -899,6 +918,17 @@ impl LspClient {
         }
         let since = self.folder_of(path).and_then(|folder| self.warming.lock().unwrap().get(&folder).copied());
         since.is_some_and(|at| at.elapsed() < Duration::from_secs(15))
+    }
+
+    /// A copy ideae installed, not one on PATH or on a task's host.
+    pub fn is_ours(&self) -> bool {
+        self.ours
+    }
+
+    /// It ended before it answered `initialize`: started again, it would
+    /// end again (a build that expired, a Java too old).
+    pub fn ended_before_starting(&self) -> bool {
+        self.is_gone() && !matches!(*self.ready.0.lock().unwrap(), Some(Ok(())))
     }
 
     /// The server has ended, crashed or killed.
@@ -1394,7 +1424,15 @@ impl LspClient {
         let message = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
         let sent = self.send(if early { Out::Now(message) } else { Out::Later(message) });
         // Ends at once when the server is gone: the reader drops what waits.
-        let result = sent.and_then(|()| rx.recv_timeout(wait).map_err(|_| anyhow!("{method}: no response in {} s (its log says what it did)", wait.as_secs())));
+        let result = sent.and_then(|()| {
+            rx.recv_timeout(wait).map_err(|e| match e {
+                mpsc::RecvTimeoutError::Timeout => anyhow!("{method}: no response in {} s (its log says what it did)", wait.as_secs()),
+                mpsc::RecvTimeoutError::Disconnected => match self.log.last_said() {
+                    Some(said) => anyhow!("{method}: the server ended: {said}"),
+                    None => anyhow!("{method}: the server ended"),
+                },
+            })
+        });
         self.pending.lock().unwrap().remove(&id);
         result?
     }
@@ -1434,9 +1472,12 @@ impl LspClient {
         }
         let _ = child.kill();
         // Reaping one that held gigabytes takes a while: not on this thread,
-        // which is the UI's more often than not.
+        // which is the UI's more often than not. Its copy is free for an
+        // update once it is gone.
+        let in_use = self.in_use.lock().unwrap().take();
         std::thread::spawn(move || {
             let _ = child.wait();
+            drop(in_use);
         });
     }
 }
@@ -2051,21 +2092,42 @@ fn build_failure(log: &[String]) -> Option<String> {
 /// workspace of its own, by default one per directory *name*: two tasks'
 /// worktrees of one name would share it, and the second server fails on
 /// its lock. One per project path instead.
-fn project_args(program: &str, root: &Path) -> Vec<std::ffi::OsString> {
-    if program != "jdtls" {
-        return Vec::new();
+fn project_args(program: &str, executable: &Path, root: &Path, cwd: &Path) -> Vec<std::ffi::OsString> {
+    match program {
+        // A worker per two cores, at most four: one per core held a gigabyte
+        // and more while it indexed. Precompiled headers on disk, not in memory.
+        "clangd" => {
+            let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
+            vec![format!("-j={}", (cores / 2).clamp(1, 4)).into(), "--pch-storage=disk".into()]
+        }
+        // Its config, system folder and lock in a folder of the project's,
+        // not one new in /tmp each start. Older builds do not know the
+        // option: only a copy ideae installed since it notes versions.
+        "kotlin-lsp" if crate::lsp_update::version(program).is_some() && executable.starts_with(crate::lsp_install::root()) => {
+            let system = project_data(&crate::state::data_home().join("ideae").join("kotlin-lsp"), cwd);
+            let mut arg = std::ffi::OsString::from("--system-path=");
+            arg.push(system);
+            vec![arg]
+        }
+        "jdtls" => vec!["-data".into(), project_data(&jdtls_home(), root).into_os_string()],
+        _ => Vec::new(),
     }
+}
+
+/// A server's own folder for a project, named after its path, which it
+/// names for `prune_jdtls` once the worktree is gone.
+fn project_data(home: &Path, root: &Path) -> PathBuf {
     use sha2::Digest as _;
     let hash = sha2::Sha256::digest(root.to_string_lossy().as_bytes());
     let name: String = hash.iter().take(8).map(|b| format!("{b:02x}")).collect();
-    let data = jdtls_home().join(name);
+    let data = home.join(name);
     // Which project it is of, for `prune_jdtls` once the worktree is gone.
     let (marker, project) = (data.join(PROJECT_MARK), root.to_path_buf());
     std::thread::spawn(move || {
         let _ = std::fs::create_dir_all(marker.parent().unwrap_or(&marker));
         let _ = std::fs::write(&marker, project.to_string_lossy().as_bytes());
     });
-    vec!["-data".into(), data.into_os_string()]
+    data
 }
 
 const PROJECT_MARK: &str = ".ideae-project";
@@ -2078,6 +2140,7 @@ fn jdtls_home() -> PathBuf {
 /// are gone go. Run off the UI thread.
 pub fn prune_jdtls() {
     prune_jdtls_in(&jdtls_home());
+    prune_jdtls_in(&crate::state::data_home().join("ideae").join("kotlin-lsp"));
 }
 
 fn prune_jdtls_in(home: &Path) {
@@ -2125,7 +2188,10 @@ fn server_env(program: &str) -> Vec<(&'static str, std::ffi::OsString)> {
 
 /// The JVM servers keep the heap they once grew to, gigabytes, for as long
 /// as they run; G1 gives back what is free when it collects every 30 s of
-/// quiet (about a fifth of kotlin-lsp and its Gradle daemon). Every JVM
+/// quiet (about a fifth of kotlin-lsp and its Gradle daemon). A Gradle
+/// daemon they start leaves their process group and lived on for hours,
+/// gigabytes: it ends after two idle minutes (not ended with the server: it
+/// may be building for another one). Every JVM
 /// they start reads it too, of any Java: one that does not know a flag
 /// (before 12) or another collector leaves it, rather than not start. The
 /// user's own options go after, and win over these; the command line (a
@@ -2135,7 +2201,7 @@ pub(crate) fn java_options(program: &str, user: Option<std::ffi::OsString>) -> O
         return None;
     }
     let mut options = std::ffi::OsString::from(
-        "-XX:+IgnoreUnrecognizedVMOptions -XX:G1PeriodicGCInterval=30000 -XX:MinHeapFreeRatio=10 -XX:MaxHeapFreeRatio=30",
+        "-XX:+IgnoreUnrecognizedVMOptions -XX:G1PeriodicGCInterval=30000 -XX:MinHeapFreeRatio=10 -XX:MaxHeapFreeRatio=30 -Dorg.gradle.daemon.idletimeout=120000",
     );
     if let Some(user) = user.filter(|u| !u.is_empty()) {
         options.push(" ");

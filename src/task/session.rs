@@ -476,8 +476,40 @@ impl TaskView {
     /// that had them: a shared one for every task it served, each joining
     /// the new one.
     pub fn restart_lost_language_servers(&mut self, cx: &mut Context<Self>) {
-        let lost: Vec<_> = self.lsp.entries().into_iter().filter(|(key, client)| client.is_gone() && crate::lsp_share::may_restart(key.0, client)).collect();
+        // One of ideae's copies that ended before it answered would end
+        // again (a build that expired): updated once, then started. The
+        // others are started again as any server that ended.
+        let (failed, lost): (Vec<_>, Vec<_>) = self
+            .lsp
+            .entries()
+            .into_iter()
+            .filter(|(_, client)| client.is_gone())
+            .partition(|(key, client)| client.ended_before_starting() && client.is_ours() && crate::lsp_update::may_update_after_failure(key.0));
+        let lost = lost.into_iter().filter(|(key, client)| crate::lsp_share::may_restart(key.0, client)).collect();
         self.start_again(lost, cx);
+        let Some(program) = failed.first().map(|(key, _)| key.0) else { return };
+        let failed: Vec<_> = failed.into_iter().filter(|(key, _)| key.0 == program).collect();
+        for (_, client) in &failed {
+            client.log.add("ideae: it ended before it answered; looking for a newer version of it");
+        }
+        let update = cx.background_spawn(crate::procs::on_thread(move || crate::lsp_update::after_failure(program)));
+        cx.spawn(async move |this, cx| {
+            let updated = update.await;
+            for (_, client) in &failed {
+                client.log.add(&match &updated {
+                    Ok(true) => "ideae: a newer version is in place; starting it".to_string(),
+                    Ok(false) => "ideae: no newer version in place (none found, or a copy still runs); see its log above".to_string(),
+                    Err(e) => format!("ideae: could not update it: {e:#}"),
+                });
+            }
+            if matches!(updated, Ok(true)) {
+                let _ = this.update(cx, |this, cx| {
+                    let again: Vec<_> = failed.into_iter().filter(|(key, client)| this.lsp.entries().iter().any(|(k, c)| k == key && Arc::ptr_eq(c, client))).collect();
+                    this.start_again(again, cx);
+                });
+            }
+        })
+        .detach();
     }
 
     /// The user restarted this server: its files here join the new one, and a log tab follows it.

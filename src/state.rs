@@ -169,6 +169,10 @@ pub struct Settings {
     /// Every task has its own language servers, not one for the project's
     /// tasks (`lsp_share`).
     pub lsp_separate: bool,
+    /// The servers ideae installed are updated (`lsp_update`).
+    pub lsp_update: bool,
+    /// Only when the user says so, from the server's menu.
+    pub lsp_update_ask: bool,
     /// Minutes a task out of view keeps its language servers.
     pub lsp_idle_minutes: u32,
     /// Minutes a chat agent with nothing to do keeps running in a task out
@@ -390,6 +394,8 @@ impl Default for Settings {
             lsp_choice: Default::default(),
             lsp_licence: None,
             lsp_separate: false,
+            lsp_update: true,
+            lsp_update_ask: false,
             lsp_idle_minutes: 15,
             agent_idle_minutes: 30,
             sleep_terminal_agents: false,

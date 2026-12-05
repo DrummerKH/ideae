@@ -97,7 +97,7 @@ pub fn home(program: &str) -> &str {
 }
 
 /// What npm installs for a server, when npm does.
-fn npm_packages(program: &str) -> Option<&'static [&'static str]> {
+pub(crate) fn npm_packages(program: &str) -> Option<&'static [&'static str]> {
     Some(match program {
         // TypeScript 7 is native and has no tsserver.js for the server to run.
         "typescript-language-server" => &["typescript-language-server", "typescript@6"],
@@ -177,24 +177,45 @@ fn install_inner(program: &str) -> Result<PathBuf> {
     if let Some(tool) = missing_tool(&recipe) {
         bail!("{tool} is not on PATH");
     }
-    let root = root();
-    let home = home(program);
-    let staging = root.join(format!(".{home}.partial"));
+    // Noted for updates (lsp_update): asked first, the build fetches its own latest.
+    let version = crate::lsp_update::latest_version(program).ok();
+    let target = root().join(home(program));
+    build_into(program, &target, version.as_deref())?;
+    installed(program).ok_or_else(|| anyhow!("{program} installed, but {} is missing", executable(program).unwrap_or_default()))
+}
+
+/// Installs `program` into `target`, which is replaced once the new copy is
+/// complete, with `version` noted in it.
+fn build_into(program: &str, target: &Path, version: Option<&str>) -> Result<()> {
+    let staging = root().join(format!(".{}.partial", home(program)));
     let _ = std::fs::remove_dir_all(&staging);
     std::fs::create_dir_all(&staging).with_context(|| format!("creating {}", staging.display()))?;
-    let built = build(program, &staging);
-    let built = match built {
+    let built = match build(program, &staging) {
         Ok(dir) => dir,
         Err(e) => {
             let _ = std::fs::remove_dir_all(&staging);
             return Err(e);
         }
     };
-    let target = root.join(home);
-    let _ = std::fs::remove_dir_all(&target);
-    std::fs::rename(&built, &target).with_context(|| format!("moving into {}", target.display()))?;
+    if let Some(version) = version {
+        crate::lsp_update::note_version(&built, version);
+    }
+    let _ = std::fs::remove_dir_all(target);
+    let moved = std::fs::rename(&built, target).with_context(|| format!("moving into {}", target.display()));
     let _ = std::fs::remove_dir_all(&staging);
-    installed(program).ok_or_else(|| anyhow!("{program} installed, but {} is missing", executable(program).unwrap_or_default()))
+    moved
+}
+
+/// An update: `program` installed into `next`, beside the copy that may be
+/// running, with `version` noted. Not while it is being installed anew.
+pub(crate) fn install_beside(program: &str, next: &Path, version: &str) -> Result<()> {
+    let home = home(program);
+    if !INSTALLING.lock().unwrap().get_or_insert_with(HashSet::new).insert(home.to_string()) {
+        bail!("{home} is already being installed");
+    }
+    let result = build_into(program, next, Some(version));
+    INSTALLING.lock().unwrap().as_mut().unwrap().remove(home);
+    result
 }
 
 /// Fills `staging` and returns the directory to become the server's own:
@@ -463,7 +484,7 @@ fn write_jdtls_launcher(dir: &Path) -> Result<()> {
 
 /// The tag of a GitHub repository's latest release, checked before it
 /// goes into a URL.
-fn latest_tag(repo: &str) -> Result<String> {
+pub(crate) fn latest_tag(repo: &str) -> Result<String> {
     let release = fetch(&format!("https://api.github.com/repos/{repo}/releases/latest"))?;
     let release: serde_json::Value = serde_json::from_slice(&release).context("reading the latest release")?;
     let tag = release["tag_name"].as_str().unwrap_or_default();
@@ -474,7 +495,7 @@ fn latest_tag(repo: &str) -> Result<String> {
 }
 
 /// `kotlin-lsp/v271.2085.0` → `271.2085.0`.
-fn kotlin_version(tag: &str) -> Option<&str> {
+pub(crate) fn kotlin_version(tag: &str) -> Option<&str> {
     let version = tag.rsplit('/').next()?.trim_start_matches('v');
     (!version.is_empty() && version.chars().all(|c| c.is_ascii_digit() || c == '.')).then_some(version)
 }
@@ -521,7 +542,7 @@ fn make_executable(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn fetch(url: &str) -> Result<Vec<u8>> {
+pub(crate) fn fetch(url: &str) -> Result<Vec<u8>> {
     let out = crate::procs::command("curl").args(["-fsSL", "--retry", "2", url]).stdin(Stdio::null()).output()?;
     if !out.status.success() {
         bail!("{url}: {}", last_line(&out.stderr));

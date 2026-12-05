@@ -69,6 +69,18 @@ impl ServerLog {
         Since { lines: inner.lines.iter().skip(from).cloned().collect(), seen: inner.added, cut }
     }
 
+    /// The last line the server itself said, not ideae's of it.
+    pub fn last_said(&self) -> Option<String> {
+        let inner = self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        inner
+            .lines
+            .iter()
+            .rev()
+            .filter_map(|line| line.trim_start().split_once("  ").map(|(_, text)| text.trim()))
+            .find(|text| !text.is_empty() && !text.starts_with("ideae:"))
+            .map(str::to_string)
+    }
+
     pub fn added(&self) -> u64 {
         self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner).added
     }
@@ -150,6 +162,16 @@ mod tests {
         assert!(after.cut, "the bound dropped what the reader had not seen");
         assert!(after.lines.iter().all(|l| l.ends_with('…')));
         assert!(after.lines.iter().map(String::len).sum::<usize>() <= MAX_BYTES);
+    }
+
+    #[test]
+    fn the_last_line_the_server_said_is_its_own() {
+        let log = ServerLog::default();
+        assert_eq!(log.last_said(), None);
+        log.add("ideae: starting it");
+        log.add("This build of kotlin-server has expired.  Download a new one");
+        log.add("ideae: the server ended");
+        assert_eq!(log.last_said().as_deref(), Some("This build of kotlin-server has expired.  Download a new one"));
     }
 
     #[test]

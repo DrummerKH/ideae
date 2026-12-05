@@ -1280,6 +1280,25 @@ impl Render for FileView {
                                     .item(gpui_kit::component::menu::PopupMenuItem::new("Restart Server").on_click(move |_, _, cx| {
                                         let _ = restart_task.update(cx, |t, cx| t.restart_client(&restart_client, cx));
                                     }))
+                                    // Found by the daily look, when updates are asked for first.
+                                    .when_some(crate::lsp_update::available(&client.program), |menu, version| {
+                                        let (task, client) = (task.clone(), client.clone());
+                                        menu.item(gpui_kit::component::menu::PopupMenuItem::new(format!("Update to {version}")).on_click(move |_, _, cx| {
+                                            let (task, client) = (task.clone(), client.clone());
+                                            let program = client.program.clone();
+                                            client.log.add(&format!("ideae: updating it to {version}"));
+                                            let update = cx.background_spawn(crate::procs::on_thread(move || crate::lsp_update::check(&program, true)));
+                                            cx.spawn(async move |cx| {
+                                                match update.await {
+                                                    Ok(()) => {
+                                                        let _ = task.update(cx, |t, cx| t.restart_client(&client, cx));
+                                                    }
+                                                    Err(e) => client.log.add(&format!("ideae: could not update it: {e:#}")),
+                                                }
+                                            })
+                                            .detach();
+                                        }))
+                                    })
                                 })
                                 .into_any_element()
                             }

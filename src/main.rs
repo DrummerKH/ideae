@@ -52,6 +52,7 @@ mod lsp_log;
 #[cfg(target_os = "macos")]
 mod mac_notify;
 mod lsp_install;
+mod lsp_update;
 mod lsp_share;
 mod merged_branches;
 mod commands;

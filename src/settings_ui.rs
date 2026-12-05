@@ -734,6 +734,23 @@ fn pages(
                 |s| s.lsp_separate,
                 |s, v| s.lsp_separate = v,
             )),
+            SettingGroup::new().title("Updates")
+                .item(switch(
+                    draft,
+                    "lsp_update",
+                    "Keep installed servers up to date",
+                    "The servers ideae installed for you are checked once a day, as they start; a newer version is installed beside the one running and used from its next start. One that ends before it answers (a build that expired) is updated at once. Servers on your PATH are yours: never touched.",
+                    |s| s.lsp_update,
+                    |s, v| s.lsp_update = v,
+                ))
+                .item(switch(
+                    draft,
+                    "lsp_update_ask",
+                    "Ask before updating",
+                    "A newer version found is offered in the server's menu (its mark at the top of a file), not installed by itself.",
+                    |s| s.lsp_update_ask,
+                    |s, v| s.lsp_update_ask = v,
+                )),
             SettingGroup::new().title("Sleep").item(
                 SettingItem::new("Sleep after (minutes)", idle)
                     .description("A task you have not opened for this long stops its language servers. The task on screen stops them too when the app has been in the background this long and its agent is not working. They start again when you come back."),
