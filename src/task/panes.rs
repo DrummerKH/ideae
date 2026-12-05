@@ -196,6 +196,8 @@ impl TaskView {
     pub(super) fn tab_content(&self, ix: Option<usize>, cx: &mut Context<Self>) -> AnyElement {
         match ix.and_then(|ix| self.tabs.get(ix)).map(|t| &t.kind) {
             Some(TabKind::Terminal(view)) => view.clone().into_any_element(),
+            // Started as the task comes into view: a frame, at most.
+            Some(TabKind::ShellLater) => div().size_full().into_any_element(),
             Some(TabKind::Chat(chat)) => chat.clone().into_any_element(),
             Some(TabKind::Asleep) => match ix {
                 Some(ix) => self.render_asleep(ix, cx),

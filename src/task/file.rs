@@ -91,6 +91,9 @@ pub struct FileView {
     /// The file as the last commit has it, for the gutter's marks of what
     /// changed since; None for a file that commit lacks.
     pub(super) committed: Option<Arc<str>>,
+    /// Its task out of view: blame and the committed text are read when it comes back.
+    pub(super) blame_held: bool,
+    pub(super) blame_due: bool,
     pub(super) _marks: Task<()>,
     /// The changes the gutter marks, and the one opened from its mark.
     pub(super) change_runs: Rc<Vec<crate::edit::ChangeRun>>,
@@ -539,6 +542,11 @@ impl FileView {
     }
 
     pub fn load_blame(&mut self, cx: &mut Context<Self>) {
+        if self.blame_held {
+            self.blame_due = true;
+            return;
+        }
+        self.blame_due = false;
         let (root, path) = (self.root.clone(), self.path.clone());
         self._blame = cx.spawn(async move |this, cx| {
             let since_base = crate::state::settings().gutter_since_base;
@@ -554,6 +562,14 @@ impl FileView {
                 cx.notify();
             });
         });
+    }
+
+    /// Its task came into view or left it.
+    pub(super) fn hold_blame(&mut self, held: bool, cx: &mut Context<Self>) {
+        self.blame_held = held;
+        if !held && self.blame_due {
+            self.load_blame(cx);
+        }
     }
 
     pub(super) fn render_blame(&self, cx: &mut Context<Self>) -> Option<AnyElement> {

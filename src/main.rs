@@ -719,6 +719,10 @@ fn main() {
     }
     crash::install("ideae");
     procs::adopt_shell_env();
+    #[cfg(unix)]
+    if std::env::var_os("IDEAE_NO_DAEMON").is_none() {
+        daemon::client::dial_early();
+    }
     std::thread::spawn(desktop::refresh_entry);
     procs::catch_quit_signals();
 

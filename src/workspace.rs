@@ -1100,16 +1100,20 @@ impl Workspace {
             });
         })
         .detach();
-        // The other tasks of the last run come back one at a time, the
-        // window drawn in between: it is there with the task in view.
+        // The other tasks of the last run come back a few milliseconds' worth
+        // at a time, the window drawn in between: it is there with the task in
+        // view, and not a frame is spent on each of the rest.
         cx.spawn_in(window, async move |this, cx| {
             loop {
                 yield_now().await;
                 let more = this.update_in(cx, |this, window, cx| {
-                    let Some(path) = this.restoring.pop() else { return false };
-                    this.load(&path, window, cx);
+                    let began = std::time::Instant::now();
+                    while began.elapsed() < std::time::Duration::from_millis(6) {
+                        let Some(path) = this.restoring.pop() else { break };
+                        this.load(&path, window, cx);
+                    }
                     cx.notify();
-                    true
+                    !this.restoring.is_empty()
                 });
                 if !matches!(more, Ok(true)) {
                     break;

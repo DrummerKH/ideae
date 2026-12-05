@@ -952,18 +952,55 @@ struct History {
     off_default: Option<OffDefault>,
 }
 
+/// A path as git prints it on the task's machine, which may be another
+/// system than this one: `/…` there, or `C:/…` on Windows.
+fn absolute_there(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    path.starts_with('/') || (bytes.len() > 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && (bytes[2] == b'/' || bytes[2] == b'\\'))
+}
+
+/// Whether a repository has origin, and the branch work starts from: the
+/// same for all its worktrees, asked once a minute for them all.
+fn of_repository(root: &Path, common: &Path) -> (bool, Option<String>) {
+    type Seen = std::collections::HashMap<PathBuf, (std::time::Instant, bool, Option<String>)>;
+    static SEEN: std::sync::LazyLock<std::sync::Mutex<Seen>> = std::sync::LazyLock::new(Default::default);
+    if let Some((at, origin, base)) = SEEN.lock().unwrap().get(common)
+        && at.elapsed() < std::time::Duration::from_secs(60)
+    {
+        return (*origin, base.clone());
+    }
+    let (origin, base) = (git(root, &["remote", "get-url", "origin"]).is_some(), base_ref(root));
+    let mut seen = SEEN.lock().unwrap();
+    // Bounded: projects come and go over a long run.
+    if seen.len() > 256 {
+        seen.clear();
+    }
+    seen.insert(common.to_path_buf(), (std::time::Instant::now(), origin, base.clone()));
+    (origin, base)
+}
+
 impl Known {
     fn fresh(&mut self, root: &Path) {
         if self.age % 30 == 0 {
             // Paths on the task's machine: keyed as the window knows it (a
             // remote one's are not looked at here).
-            self.git_dir = git(root, &["rev-parse", "--absolute-git-dir"]).map(|dir| crate::hostfs::rekey(root, PathBuf::from(dir.trim())));
-            let common = git(root, &["rev-parse", "--path-format=absolute", "--git-common-dir"]).map(|common| crate::hostfs::rekey(root, PathBuf::from(common.trim())));
+            // Both in one asking: the worktree's own folder, and the repository's.
+            // A git before 2.31 knows no --path-format and says it back as a
+            // line of its answer: its folder asked alone then.
+            let dirs = git(root, &["rev-parse", "--path-format=absolute", "--absolute-git-dir", "--git-common-dir"]).unwrap_or_default();
+            let mut dirs = dirs.lines().map(str::trim).filter(|dir| absolute_there(dir)).map(|dir| crate::hostfs::rekey(root, PathBuf::from(dir)));
+            let (git_dir, common) = match (dirs.next(), dirs.next()) {
+                (Some(dir), Some(common)) => (Some(dir), Some(common)),
+                _ => (git(root, &["rev-parse", "--absolute-git-dir"]).map(|dir| crate::hostfs::rekey(root, PathBuf::from(dir.trim()))), None),
+            };
+            self.git_dir = git_dir;
             self.main_worktree = self.git_dir.is_some() && self.git_dir == common;
             self.refs_there = common.as_ref().filter(|_| crate::hosts::is_remote(root)).map(|common| common.join("refs"));
-            self.refs = common.map(|common| common.join("refs")).filter(|refs| refs.is_dir());
-            self.has_origin = git(root, &["remote", "get-url", "origin"]).is_some();
-            self.base = base_ref(root);
+            self.refs = common.as_ref().map(|common| common.join("refs")).filter(|refs| refs.is_dir());
+            (self.has_origin, self.base) = match &common {
+                Some(common) => of_repository(root, common),
+                None => (git(root, &["remote", "get-url", "origin"]).is_some(), base_ref(root)),
+            };
         }
         self.age += 1;
     }
@@ -1260,11 +1297,13 @@ pub fn refresh(root: &Path, picked: Option<String>, light: bool, known: &mut Kno
     let history = match (&key, &known.history) {
         (Some(key), Some((seen, history))) if key == seen => history.clone(),
         _ => {
-            let count = |range: String| git(root, &["rev-list", "--count", &range]).and_then(|n| n.trim().parse().ok()).unwrap_or(0);
             let mut history = History::default();
             if let Some(base) = &base {
-                history.behind_base = count(format!("HEAD..{base}"));
-                history.ahead_of_base = count(format!("{base}..HEAD"));
+                // Both ways in one walk: "ahead behind".
+                let counts = git(root, &["rev-list", "--left-right", "--count", &format!("HEAD...{base}")]).unwrap_or_default();
+                let mut counts = counts.split_whitespace().map(|n| n.parse().unwrap_or(0));
+                history.ahead_of_base = counts.next().unwrap_or(0);
+                history.behind_base = counts.next().unwrap_or(0);
             }
             if let Some(last) = git(root, &["log", "-1", "--format=%h%x1f%s"]) {
                 if let Some((hash, subject)) = last.trim_end().split_once('\x1f') {
@@ -2623,6 +2662,12 @@ mod snapshot_tests {
 #[cfg(test)]
 mod lock_tests {
     use super::*;
+
+    #[test]
+    fn an_old_git_saying_an_option_back_gives_no_folder() {
+        assert!(absolute_there("/repo/.git/worktrees/t") && absolute_there("C:/repo/.git") && absolute_there("D:\\r\\.git"));
+        assert!(!absolute_there("--path-format=absolute") && !absolute_there(".git") && !absolute_there(""));
+    }
 
     #[test]
     fn lock_owner_and_liveness() {

@@ -168,6 +168,9 @@ enum TabKind {
     Diff(Entity<DiffTab>),
     /// A language server's log: not kept over a restart.
     ServerLog(Entity<server_log::ServerLogView>),
+    /// The task's shell, started when the task is first seen: a run of many
+    /// tasks starts no shell (and what its rc runs) for those not looked at.
+    ShellLater,
 }
 
 /// What the menu bar's tab items have to act on.
@@ -872,6 +875,8 @@ impl TaskView {
         match &launch {
             Some(launch) if start_agent && !deferred => tabs.push(Self::make_agent_tab(&root, hook_socket.as_ref(), Who::Main, launch, task_env.clone(), window, cx)),
             Some(launch) => tabs.push(TabItem { agent: Some(Who::Main), ..TabItem::new(launch.profile.name.clone(), TabKind::Asleep) }),
+            // One a window of before left running is attached to now: that costs no new shell.
+            _ if !Self::shell_runs(&root) => tabs.push(TabItem::new("shell", TabKind::ShellLater)),
             _ => tabs.push(Self::make_terminal(&root, hook_socket.as_ref(), Term::Shell { title: "shell".into(), seq: 1 }, None, task_env.clone(), None, window, cx)),
         }
         // Changes and History open on demand: the Log button, a changed file,
@@ -2000,8 +2005,35 @@ impl TaskView {
         self.branch_info.ahead
     }
 
+    #[cfg(unix)]
+    fn shell_runs(root: &std::path::Path) -> bool {
+        crate::daemon::client::for_path(root).is_some_and(|d| d.runs(&format!("{}#shell-1", root.display())))
+    }
+
+    #[cfg(not(unix))]
+    fn shell_runs(_: &std::path::Path) -> bool {
+        false
+    }
+
+    /// The shell that waited for the task to be seen.
+    fn wake_shell(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ix) = self.tabs.iter().position(|t| matches!(t.kind, TabKind::ShellLater)) else { return };
+        let tab = Self::make_terminal(&self.root, self.hook_socket.as_ref(), Term::Shell { title: "shell".into(), seq: 1 }, None, self.terminal_env(), None, window, cx);
+        let (id, pane, pinned) = (self.tabs[ix].id, self.tabs[ix].pane, self.tabs[ix].pinned);
+        self.tabs[ix] = TabItem { id, pane, pinned, ..tab };
+        cx.notify();
+    }
+
     pub fn set_visible(&mut self, visible: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.visible = visible;
+        if visible {
+            self.wake_shell(window, cx);
+        }
+        for tab in &self.tabs {
+            if let TabKind::File(file) = &tab.kind {
+                file.update(cx, |f, cx| f.hold_blame(!visible, cx));
+            }
+        }
         self.fill_tree(cx);
         self.sync_visibility(cx);
         if visible {
@@ -3597,7 +3629,7 @@ fn closed_in_bulk(tab: &TabItem, cx: &App) -> bool {
         && match &tab.kind {
             TabKind::File(f) => !f.read(cx).dirty && f.read(cx).saving.is_none() && !f.read(cx).sql_busy() && !f.read(cx).sql_holds(cx),
             TabKind::Binary(_) | TabKind::Browser(_) | TabKind::Diff(_) | TabKind::ServerLog(_) | TabKind::Changes | TabKind::History => true,
-            TabKind::Terminal(_) | TabKind::Chat(_) | TabKind::Asleep => false,
+            TabKind::Terminal(_) | TabKind::Chat(_) | TabKind::Asleep | TabKind::ShellLater => false,
         }
 }
 

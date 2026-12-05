@@ -225,8 +225,10 @@ impl TaskView {
             cx.emit(TaskEvent::Worktrees);
         }
         self.history.update(cx, |h, cx| h.sync_head(&info.last_hash, cx));
-        // A new commit changes who last touched the lines.
-        if info.last_hash != self.branch_info.last_hash {
+        // A new commit changes who last touched the lines; the first read of
+        // the branch (no head known yet) is not one, the files read theirs as
+        // they opened. A first commit of a new repository is.
+        if info.last_hash != self.branch_info.last_hash && !self.branch_info.head.is_empty() {
             for tab in &self.tabs {
                 if let TabKind::File(file) = &tab.kind {
                     file.update(cx, |f, cx| f.load_blame(cx));

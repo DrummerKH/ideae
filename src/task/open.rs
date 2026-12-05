@@ -233,6 +233,8 @@ impl TaskView {
             veiled,
             occurrence: None,
             committed: None,
+            blame_held: !self.visible,
+            blame_due: false,
             _marks: Task::ready(()),
             change_runs: Rc::default(),
             change_popup: None,

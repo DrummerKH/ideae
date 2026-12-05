@@ -133,11 +133,27 @@ pub fn remotes() -> Vec<Arc<Daemon>> {
     REMOTES.lock().unwrap().values().cloned().collect()
 }
 
+type Dialed = (UnixStream, UnixStream, Vec<Hook>, Vec<String>, Option<u16>);
+
+/// The daemon looked for as the app starts, while the window is made: by
+/// then it is usually there, started or handed over to this build.
+static EARLY: Mutex<Option<std::thread::JoinHandle<Option<Dialed>>>> = Mutex::new(None);
+
+pub fn dial_early() {
+    if let Ok(dialing) = std::thread::Builder::new().name("daemon-dial".into()).spawn(|| dial(true)) {
+        *EARLY.lock().unwrap() = Some(dialing);
+    }
+}
+
 /// Connects, starting the daemon when none runs, and moving its sessions
 /// to a daemon of this build when it runs another. Hook reports and the
 /// latest ones the daemon kept go to `on_hook`.
 pub fn connect(on_hook: impl Fn(Hook) + Send + Sync + 'static) -> Option<(Arc<Daemon>, Vec<Hook>)> {
-    let (writer, reader, hooks, sessions, mcp_port) = dial(true)?;
+    let early = EARLY.lock().unwrap().take();
+    let (writer, reader, hooks, sessions, mcp_port) = match early {
+        Some(dialing) => dialing.join().ok().flatten()?,
+        None => dial(true)?,
+    };
     let daemon = Arc::new(Daemon {
         pid: peer_pid(&writer).into(),
         writer: Mutex::new(Box::new(writer)),
@@ -222,7 +238,7 @@ pub fn window_id() -> String {
 
 /// A connection that said hello: the writer, the reader, the kept hooks,
 /// the sessions that run, its MCP server's port.
-fn dial(upgrade: bool) -> Option<(UnixStream, UnixStream, Vec<Hook>, Vec<String>, Option<u16>)> {
+fn dial(upgrade: bool) -> Option<Dialed> {
     let path = proto::socket_path();
     let deadline = Instant::now() + Duration::from_secs(10);
     let mut started = false;
@@ -243,7 +259,7 @@ fn dial(upgrade: bool) -> Option<(UnixStream, UnixStream, Vec<Hook>, Vec<String>
                     started = true;
                     ideae_core::daemon::start().ok()?;
                 }
-                std::thread::sleep(Duration::from_millis(50));
+                std::thread::sleep(Duration::from_millis(5));
                 continue;
             }
         };
@@ -371,6 +387,11 @@ impl Daemon {
 
     pub(super) fn send(&self, frame: Vec<u8>) {
         let _ = self.writer.lock().unwrap().write_all(&frame);
+    }
+
+    /// It runs this session now (a window of before left it).
+    pub fn runs(&self, id: &str) -> bool {
+        self.running.lock().unwrap().contains(id)
     }
 
     /// After a reconnect: every terminal attaches again, its screen cleared
