@@ -191,6 +191,7 @@ impl TaskView {
             }})
             .detach();
             FileView {
+                drawn_at: std::time::Instant::now(),
             path: path.clone(),
             editor: editor.clone(),
             indent,

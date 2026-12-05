@@ -605,6 +605,9 @@ pub struct InputBaseState<M: InputModeKind> {
     pub(super) sticky_scopes: std::rc::Rc<Vec<std::ops::Range<usize>>>,
     /// ideae patch: lines to fold once the highlighter has said what folds.
     folds_to_restore: Vec<usize>,
+    /// ideae patch: the highlighter let go of by [`Self::sleep_highlighter`],
+    /// built again when the editor is drawn.
+    highlighter_slept: bool,
     /// Where the sticky lines were drawn last, and the line each stands for.
     pub(super) sticky_hits: Vec<(Bounds<Pixels>, usize)>,
     pub(super) clean_on_escape: bool,
@@ -1110,6 +1113,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             gutter: Default::default(),
             sticky_scopes: Default::default(),
             folds_to_restore: Vec::new(),
+            highlighter_slept: false,
             sticky_hits: Vec::new(),
             clean_on_escape: false,
             submit_on_enter: false,
@@ -1218,6 +1222,21 @@ impl<M: InputModeKind> InputBaseState<M> {
             _ => {}
         }
         cx.notify();
+    }
+
+    /// ideae patch: lets go of the syntax tree, some thirty bytes for each
+    /// byte of the text, of an editor not drawn for a while: the next frame
+    /// parses the text again, as at the start. Whether there was one.
+    pub fn sleep_highlighter(&mut self) -> bool {
+        let Some(highlighter) = self.mode.highlighter() else {
+            return false;
+        };
+        if highlighter.borrow_mut().take().is_none() {
+            return false;
+        }
+        self.highlighter_slept = true;
+        self.token_layout_cache = None;
+        true
     }
 
     /// Install the parser/highlighter adapter used by code-editor mode.
@@ -4555,25 +4574,30 @@ impl<M: InputModeKind> InputBaseState<M> {
                     highlighter_edits.push((edit, self.text.clone()));
                 }
             } else {
-                self.mode.update_highlighter(
-                    super::mode::HighlighterUpdate {
-                        selected_range: range,
-                        old_text: &old_text,
-                        new_text: &self.text,
-                        change_text: new_text,
-                        force: true,
-                    },
-                    window,
-                    cx,
-                );
+                // ideae patch: asleep, the tree is built when drawn, not per edit.
+                if !self.highlighter_slept {
+                    self.mode.update_highlighter(
+                        super::mode::HighlighterUpdate {
+                            selected_range: range,
+                            old_text: &old_text,
+                            new_text: &self.text,
+                            change_text: new_text,
+                            force: true,
+                        },
+                        window,
+                        cx,
+                    );
+                }
 
                 self.update_fold_candidates_incremental(range, new_text);
             }
         }
 
         if group {
-            self.mode
-                .update_highlighter_batch::<M>(&highlighter_edits, window, cx);
+            if !self.highlighter_slept {
+                self.mode
+                    .update_highlighter_batch::<M>(&highlighter_edits, window, cx);
+            }
 
             // Fold candidates are read from the reparsed document, so each
             // edit is located where it ended up once every edit was applied.
@@ -4946,17 +4970,20 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
         self.display_map
             .on_text_changed(&self.text, &range, &Rope::from(new_text), cx);
 
-        self.mode.update_highlighter::<M>(
-            super::mode::HighlighterUpdate {
-                selected_range: &range,
-                old_text: &old_text,
-                new_text: &self.text,
-                change_text: &new_text,
-                force: true,
-            },
-            window,
-            cx,
-        );
+        // ideae patch: asleep, the tree is built when drawn, not per edit.
+        if !self.highlighter_slept {
+            self.mode.update_highlighter::<M>(
+                super::mode::HighlighterUpdate {
+                    selected_range: &range,
+                    old_text: &old_text,
+                    new_text: &self.text,
+                    change_text: &new_text,
+                    force: true,
+                },
+                window,
+                cx,
+            );
+        }
 
         self.update_fold_candidates_incremental(&range, new_text);
         M::refresh_language_features(self, window, cx);
@@ -5065,17 +5092,20 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
         self.display_map
             .on_text_changed(&self.text, &range, &Rope::from(new_text), cx);
 
-        self.mode.update_highlighter::<M>(
-            super::mode::HighlighterUpdate {
-                selected_range: &range,
-                old_text: &old_text,
-                new_text: &self.text,
-                change_text: &new_text,
-                force: true,
-            },
-            window,
-            cx,
-        );
+        // ideae patch: asleep, the tree is built when drawn, not per edit.
+        if !self.highlighter_slept {
+            self.mode.update_highlighter::<M>(
+                super::mode::HighlighterUpdate {
+                    selected_range: &range,
+                    old_text: &old_text,
+                    new_text: &self.text,
+                    change_text: &new_text,
+                    force: true,
+                },
+                window,
+                cx,
+            );
+        }
 
         self.update_fold_candidates_incremental(&range, new_text);
         M::refresh_language_features(self, window, cx);
@@ -5232,6 +5262,28 @@ impl<M: InputModeKind> Render for InputBaseState<M> {
             .projected_editor_style
             .resolved(&crate::Theme::global(cx).tokens);
         let entity = cx.entity();
+        // ideae patch: woken, the text is parsed again; what is folded stays
+        // folded until the new tree says what folds (its candidates are not
+        // asked now: a tree still being parsed has none, and folds not among
+        // them would be opened).
+        if self.highlighter_slept {
+            self.highlighter_slept = false;
+            let folded = self.display_map.folded_ranges().iter().map(|f| f.start_line);
+            self.folds_to_restore.extend(folded.collect::<Vec<_>>());
+            self.folds_to_restore.sort_unstable();
+            self.folds_to_restore.dedup();
+            self.mode.update_highlighter::<M>(
+                super::mode::HighlighterUpdate {
+                    selected_range: &(0..0),
+                    old_text: &self.text,
+                    new_text: &self.text,
+                    change_text: "",
+                    force: false,
+                },
+                window,
+                cx,
+            );
+        }
         if self._pending_update {
             self.mode.update_highlighter::<M>(
                 super::mode::HighlighterUpdate {
@@ -12642,6 +12694,11 @@ impl InputBaseState<crate::input::EditorMode> {
     /// ideae patch: the text changed under folds still to be restored.
     pub fn forget_folds_to_restore(&mut self) {
         self.folds_to_restore.clear();
+    }
+
+    /// ideae patch: the first lines of what is folded now.
+    pub fn folded_lines(&self) -> Vec<usize> {
+        self.display_map.folded_ranges().iter().map(|f| f.start_line).collect()
     }
 
     /// ideae patch: the first lines of what is folded or is to be.

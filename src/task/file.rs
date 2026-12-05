@@ -20,6 +20,9 @@ pub struct ShowView(pub usize);
 pub struct ShowSidePanel(pub usize);
 
 pub struct FileView {
+    /// When it was last drawn, or seen shown: one unseen a while lets go of
+    /// its syntax tree ([`TaskView::rest_unseen_files`]).
+    pub(super) drawn_at: std::time::Instant,
     pub(super) path: PathBuf,
     pub(super) editor: Entity<EditorState>,
     /// How the file is indented: what Tab inserts and formatting is asked for.
@@ -1144,6 +1147,7 @@ impl FileView {
 
 impl Render for FileView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.drawn_at = std::time::Instant::now();
         let veil = self.veiled && crate::workspace::present::on() && crate::state::with_settings(|s| s.present_veil);
         let warning = hsla(0.08, 0.9, 0.55, 1.);
         v_flex()
@@ -1830,7 +1834,7 @@ mod sticky_tests {
 mod release_tests {
     use gpui_kit::component::input::{Editor, EditorState};
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{AppContext as _, Bounds, Entity, Focusable as _, Point, Styled as _, TestAppContext, WindowBounds, WindowOptions, px, size};
+    use gpui_kit::{AppContext as _, Bounds, Entity, Point, Styled as _, TestAppContext, WindowBounds, WindowOptions, px, size};
 
     /// Draws an editor as a file's tab does, its menu built by what it is given.
     struct Tab(Option<Entity<EditorState>>, bool);
@@ -1874,7 +1878,6 @@ mod release_tests {
             .unwrap();
         cx.run_until_parked();
         cx.update_window(handle, |_, window, cx| {
-            cx.focus_handle().focus(window, cx);
             tab.update(cx, |t, _| t.0 = None);
             window.render_frame(cx);
         })
@@ -1891,5 +1894,66 @@ mod release_tests {
         cx.update(gpui_kit::init);
         assert!(let_go(cx, false), "an editor whose menu holds it weakly is gone");
         assert!(!let_go(cx, true), "one whose menu holds it is kept: the reason FileView's holds it weakly");
+    }
+
+    /// An editor out of sight lets go of its syntax tree: an edit then (an
+    /// agent's change reloaded) builds none, drawn again it parses its text
+    /// again, and what was folded stays folded.
+    #[gpui_kit::test]
+    fn an_unseen_editor_s_tree_is_parsed_again_when_drawn(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (handle, tab) = cx.update(|cx| {
+            let bounds = Bounds { origin: Point::default(), size: size(px(1200.), px(800.)) };
+            let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
+            let mut tab = None;
+            let handle = gpui_kit::open_window(options, cx, |_, cx| {
+                let t = cx.new(|_| Tab(None, false));
+                tab = Some(t.clone());
+                t
+            })
+            .expect("a test window")
+            .0;
+            (handle, tab.unwrap())
+        });
+        let draw = |cx: &mut TestAppContext| {
+            cx.update_window(handle, |_, window, cx| window.render_frame(cx)).unwrap();
+            // Folds are read after a pause in parsing.
+            cx.executor().advance_clock(std::time::Duration::from_secs(1));
+            cx.run_until_parked();
+        };
+        // Past what is parsed while drawing: its tree comes from the background.
+        let text: String = (0..10_000).map(|i| format!("fn f{i}() {{\n    let x = {i};\n}}\n")).collect();
+        assert!(text.len() > 256 * 1024);
+        let editor = cx
+            .update_window(handle, |_, window, cx| {
+                let editor = cx.new(|cx| EditorState::new(window, cx).language("rust"));
+                editor.update(cx, |state, cx| {
+                    state.set_value(text.clone(), window, cx);
+                    state.restore_folds(vec![15]);
+                });
+                tab.update(cx, |t, _| t.0 = Some(editor.clone()));
+                editor
+            })
+            .unwrap();
+        draw(cx);
+        let folded = |cx: &mut TestAppContext| cx.update(|cx| editor.read(cx).folded_lines());
+        assert_eq!(folded(cx), vec![15], "f5 is folded");
+        let slept = |cx: &mut TestAppContext| cx.update(|cx| editor.update(cx, |state, _| state.sleep_highlighter()));
+        // Out of sight, as a tab not shown.
+        cx.update(|cx| tab.update(cx, |t, _| t.0 = None));
+        draw(cx);
+        assert!(slept(cx), "a drawn editor has a tree to let go of");
+        assert!(!slept(cx), "and none once it has");
+        cx.update_window(handle, |_, window, cx| {
+            editor.update(cx, |state, cx| state.replace_from_outside(0..0, "// a line\n", window, cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert!(!slept(cx), "an edit out of sight builds no tree");
+        cx.update(|cx| tab.update(cx, |t, _| t.0 = Some(editor.clone())));
+        draw(cx);
+        assert!(slept(cx), "drawn again, it parsed its text again");
+        draw(cx);
+        assert_eq!(folded(cx), vec![16], "and f5, a line lower, is still folded");
     }
 }

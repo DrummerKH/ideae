@@ -409,7 +409,37 @@ impl TaskView {
 
 pub(super) const ASLEEP: &str = "language server asleep: the task or the window was left a while ago";
 
+/// How long a file's tab goes undrawn before its syntax tree is let go of.
+const UNSEEN: Duration = Duration::from_secs(300);
+
 impl TaskView {
+    /// A file's syntax tree costs some thirty bytes for each byte of the
+    /// file, megabytes for a long one, in every tab open: one not drawn for
+    /// [`UNSEEN`] lets go of it, and is parsed again when it is shown. A tab
+    /// shown is not drawn while nothing changes in the window: it counts as
+    /// seen here.
+    pub(super) fn rest_unseen_files(&mut self, cx: &mut Context<Self>) {
+        let now = std::time::Instant::now();
+        let mut rested = false;
+        for tab in &self.tabs {
+            let TabKind::File(file) = &tab.kind else { continue };
+            if self.visible && self.is_shown(tab.id) {
+                file.update(cx, |f, _| f.drawn_at = now);
+                continue;
+            }
+            let (drawn_at, editor) = {
+                let f = file.read(cx);
+                (f.drawn_at, f.editor.clone())
+            };
+            if now.duration_since(drawn_at) >= UNSEEN {
+                rested |= editor.update(cx, |state, _| state.sleep_highlighter());
+            }
+        }
+        if rested {
+            crate::procs::trim_memory_later();
+        }
+    }
+
     /// Stops the language servers of a task out of view, or of the one in
     /// view in a window left long ago; they cost
     /// gigabytes each, and reindexing on the way back takes a minute or two.

@@ -925,6 +925,9 @@ impl TaskView {
                 cx.background_executor().timer(Duration::from_secs(10)).await;
                 n += 1;
                 let Ok(visible) = this.read_with(cx, |t, _| t.visible) else { break };
+                if n % 6 == 0 {
+                    let _ = this.update(cx, |t, cx| t.rest_unseen_files(cx));
+                }
                 // A remote task's daemon tells of its changes: in view, looked at again every half
                 // minute alone, should its watching there fail (too many folders for the system);
                 // every ten seconds where the daemon there watches nothing.
