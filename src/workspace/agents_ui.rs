@@ -403,6 +403,11 @@ mod tests {
         // As after a restart: its view gone, what was saved of it left; shown, it wakes by itself.
         let saved = workspace.update(cx, |w, cx| w.snapshot(cx).projects[0].tasks.iter().find(|t| t.path == a).unwrap().session.clone());
         assert!(saved.tabs.iter().any(|tab| tab.kind == "slept-agent"), "saved as asleep, not paused");
+        // Left on a file: shown on it, it sleeps on; its tab brought to the front, it wakes.
+        std::fs::write(a.join("notes.txt"), "notes\n").unwrap();
+        let mut saved = saved.clone();
+        saved.tabs.push(crate::state::TabSession { kind: "file".into(), path: Some("notes.txt".into()), ..Default::default() });
+        saved.left_active = Some(saved.tabs.len() - 1);
         step(cx, &mut |w, _, cx| {
             let entry = w.entry_mut(&a).unwrap();
             if let Some(view) = entry.view.take() {
@@ -412,6 +417,12 @@ mod tests {
         });
         step(cx, &mut |w, window, cx| w.switch(&a, window, cx));
         let view_a = workspace.update(cx, |w, _| w.projects[0].work()[0].view.clone().unwrap());
+        cx.run_until_parked();
+        assert!(asleep(cx, &view_a), "shown on a file, its agent sleeps on");
+        step(cx, &mut |w, window, cx| {
+            let view = w.active_view().unwrap();
+            view.update(cx, |t, cx| t.bring_main_tab(window, cx));
+        });
         wait(cx, "A's agent resumed", &mut |_| {
             std::fs::metadata(a.join(".claude-args")).and_then(|m| m.modified()).is_ok_and(|at| at > started_again)
                 && std::fs::read_to_string(a.join(".claude-args")).is_ok_and(|args| args.contains("--resume after-clear"))

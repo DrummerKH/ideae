@@ -408,6 +408,8 @@ impl ChatView {
     /// Text into the prompt, after what is there; `send` sends it all.
     pub fn put(&mut self, text: String, send: bool, window: &mut Window, cx: &mut Context<Self>) {
         if send {
+            // Asleep, it would go nowhere.
+            self.wake(cx);
             return self.send(ToHost::prompt(text));
         }
         let before = self.input.read(cx).value().to_string();

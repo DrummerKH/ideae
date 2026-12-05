@@ -331,6 +331,17 @@ impl Workspace {
             }
             return;
         }
+        if let TaskEvent::AgentInSight = event {
+            // Looked at only with the window in front: else on coming back to it.
+            if window.is_window_active() {
+                let root = view.read(cx).root.clone();
+                if let Some(entry) = self.entry_mut(&root) {
+                    entry.seen_at = crate::state::now();
+                }
+                view.update(cx, |t, _| t.unseen = false);
+            }
+            return cx.notify();
+        }
         if let TaskEvent::Kept = event {
             self.save_later(cx);
             return cx.notify();

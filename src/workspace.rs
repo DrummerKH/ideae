@@ -1572,12 +1572,15 @@ impl Workspace {
             Some(group) => self.members(group).into_iter().map(|(pi, ti)| self.projects[pi].tasks[ti].path.clone()).collect(),
             None => self.active.iter().cloned().collect(),
         };
+        // A group's screen shows each variant's agent.
+        let group = self.active_group.is_some();
         for path in looked {
             let Some(entry) = self.entry_mut(&path) else { continue };
             entry.seen_at = now;
             if let Some(view) = entry.view.clone().filter(|_| window.is_window_active()) {
                 view.update(cx, |t, cx| {
-                    if t.unseen {
+                    // Behind a question's or a file's tab, what its agent did is not looked at.
+                    if t.unseen && (group || t.agent_in_sight(crate::task::Who::Main) || t.agentless()) {
                         t.unseen = false;
                         cx.notify();
                     }
@@ -1614,10 +1617,13 @@ impl Workspace {
             entry.seen_at = state::now();
         }
         view.update(cx, |t, cx| {
-            t.unseen = false;
             t.wake_language_servers(cx);
             t.wake_agent(window, cx);
-            t.set_visible(true, window, cx)
+            t.set_visible(true, window, cx);
+            // Shown on a question's or a file's tab, what its agent did waits for its own.
+            if t.agent_in_sight(crate::task::Who::Main) || t.agentless() {
+                t.unseen = false;
+            }
         });
         // A question in front is read by coming into view.
         let front = view.read(cx).questions_in_front();
@@ -3075,6 +3081,8 @@ impl Workspace {
         let variant = variants::letter(entry.variant);
         // A group on its screen is in view with all its variants.
         let in_view = self.active.as_deref() == Some(event.task.as_path()) || (group.is_some() && self.active_group == group);
+        // A question's or a file's tab in front of it: the task is in view, its agent is not.
+        let in_view = in_view && (self.active_group.is_some() || view.read(cx).agent_in_sight(crate::task::Who::Main));
         let looked = in_view && window.is_window_active();
         // Heard again after a restart: new only when it came after the last look.
         let seen = looked || event.replayed.is_some_and(|at| at <= entry.seen_at);

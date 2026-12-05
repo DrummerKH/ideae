@@ -202,7 +202,7 @@ impl Workspace {
                     Child::Task(path) => self.entry_mut(&path).and_then(|e| e.view.clone()).map(|view| {
                         view.update(cx, |t, cx| {
                             if t.agent_slept() {
-                                t.wake_agent(window, cx);
+                                t.wake_agent_now(window, cx);
                             }
                             match t.agent.status {
                                 AgentStatus::Unknown => {

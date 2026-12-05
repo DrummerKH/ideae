@@ -354,6 +354,18 @@ impl TaskView {
         }
     }
 
+    /// Its tab in front of a pane of the task in view.
+    pub fn agent_in_sight(&self, who: Who) -> bool {
+        self.visible && self.tabs.iter().any(|t| t.agent == Some(who) && self.is_shown(t.id))
+    }
+
+    /// Its tab, asleep or not, brought to the front as a click on it would.
+    #[cfg(all(test, unix))]
+    pub fn bring_main_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let ix = self.tabs.iter().position(|t| t.agent == Some(Who::Main)).expect("its tab");
+        self.activate(ix, window, cx);
+    }
+
     /// Those whose tab is in front of a pane.
     pub fn questions_in_front(&self) -> Vec<u32> {
         self.active.iter().flatten().filter_map(|id| self.tabs.iter().find(|t| t.id == *id)).filter_map(|t| match t.agent {
@@ -1263,12 +1275,50 @@ impl TaskView {
         self.sleep_terminal_agent(cx);
     }
 
+    /// Agents asleep for having nothing to do go on when their tab is in
+    /// front: a task brought into view on a file, or that file's tab
+    /// chosen, leaves them asleep.
     pub fn wake_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // What is in front is known once the tabs of before are back.
+        if self.restoring.is_some() {
+            return;
+        }
+        let shown: Vec<Entity<ChatView>> = self
+            .tabs
+            .iter()
+            .filter(|t| self.is_shown(t.id))
+            .filter_map(|t| match &t.kind {
+                TabKind::Chat(chat) => Some(chat.clone()),
+                _ => None,
+            })
+            .collect();
+        for chat in shown {
+            chat.update(cx, |c, cx| c.wake(cx));
+        }
+        if self.agent_slept && self.asleep_ix(Who::Main).is_some_and(|ix| self.is_shown(self.tabs[ix].id)) {
+            self.start_main_agent(window, cx);
+        }
+    }
+
+    /// Woken whatever is in front: for a message that must reach it.
+    pub fn wake_agent_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         for chat in self.chats().collect::<Vec<_>>() {
             chat.update(cx, |c, cx| c.wake(cx));
         }
         if self.agent_slept {
             self.start_main_agent(window, cx);
+        }
+    }
+
+    /// Another tab came to the front of a pane: an agent asleep there
+    /// wakes, and what the task's agent did is looked at once its tab is.
+    pub(super) fn front_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.visible || self.restoring.is_some() {
+            return;
+        }
+        self.wake_agent(window, cx);
+        if self.unseen && self.agent_in_sight(Who::Main) {
+            cx.emit(TaskEvent::AgentInSight);
         }
     }
 

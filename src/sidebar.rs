@@ -930,8 +930,9 @@ impl Workspace {
             for ti in tasks {
                 rail = rail.child(self.render_rail_row(pi, ti, "project", dialed, cx));
                 rail = self.render_rail_questions(rail, pi, ti, QuestionRows::All, "project", cx);
-                for kept in self.projects[pi].tasks[ti].kept(cx) {
-                    rail = rail.child(self.kept_row(pi, ti, kept, true, cx));
+                let front = self.front_row(pi, ti, cx);
+                for (at, kept) in self.projects[pi].tasks[ti].kept(cx).into_iter().enumerate() {
+                    rail = rail.child(self.kept_row(pi, ti, kept, front == Some(crate::task::FrontRow::Kept(at)), true, cx));
                 }
             }
         }
@@ -1189,6 +1190,7 @@ impl Workspace {
         let muted = cx.theme().muted_foreground;
         let in_hand = self.active.as_deref() == Some(t.path.as_path());
         let front = t.view.as_ref().filter(|_| in_hand).map_or_else(Vec::new, |v| v.read(cx).questions_in_front());
+        let focused = self.front_row(pi, ti, cx);
         for q in t.questions.iter().filter(|q| q.closed == 0) {
             let n = q.id;
             let v = t.view.as_ref().map(|view| view.read(cx));
@@ -1212,6 +1214,7 @@ impl Workspace {
                 (None, false) => format!("{}\n{state}", q.title).into(),
             };
             let color = if front.contains(&n) { cx.theme().foreground } else { muted };
+            let in_hand = focused == Some(crate::task::FrontRow::Question(n));
             let icon = if q.unread { cx.theme().primary } else { muted };
             let path = t.path.clone();
             rail = rail.child(
@@ -1226,6 +1229,7 @@ impl Workspace {
                     .text_size(px(10.))
                     .text_color(color)
                     .cursor_pointer()
+                    .when(in_hand, |s| s.bg(cx.theme().accent))
                     .hover(|s| s.text_color(cx.theme().foreground))
                     .child(svg().path("side-icons/message-circle-question-mark.svg").size(px(11.)).flex_none().text_color(icon))
                     .children(glyph.map(|(glyph, mark)| div().flex_none().text_color(mark).child(glyph)))
@@ -1291,7 +1295,7 @@ impl Workspace {
                         .cursor_pointer()
                         .border_l_4()
                         .border_color(side)
-                        .when(in_hand, |row| row.bg(cx.theme().accent))
+                        .when(in_hand && self.front_row(pi, ti, cx) == Some(crate::task::FrontRow::Own), |row| row.bg(cx.theme().accent))
                         .hover(|row| row.bg(cx.theme().accent.opacity(0.6)))
                         .child(
                             h_flex()
@@ -1310,7 +1314,7 @@ impl Workspace {
                                         .map(|name| if density == Density::Comfortable { name.line_clamp(2).text_ellipsis() } else { name.truncate() })
                                         .text_size(px(12.))
                                         .when(paused, |name| name.text_color(muted))
-                                        .when(unseen && !in_hand, |name| name.font_weight(FontWeight::SEMIBOLD))
+                                        .when(unseen, |name| name.font_weight(FontWeight::SEMIBOLD))
                                         .child(title),
                                 )
                                 .when(dialed && fill > 0., |row| row.child(context_dial(fill, px(12.), cx))),
@@ -1460,7 +1464,8 @@ impl Workspace {
                     // is looked at once, when all of it is ready.
                     asks || v.unseen && (t.group.is_empty() || self.group_settled(&t.group, cx))
                 });
-                let in_view = self.active.as_deref() == Some(t.path.as_path())
+                // Its agent's tab behind a question's or a file's: what it did is not in view.
+                let in_view = (self.active.as_deref() == Some(t.path.as_path()) && t.view.as_ref().is_none_or(|v| v.read(cx).agent_in_sight(crate::task::Who::Main)))
                     || (!t.group.is_empty() && self.active_group.as_deref() == Some(t.group.as_str()));
                 if waiting && (!in_view || unread) && self.shows(pi, ti) {
                     rows.push((pi, ti));
@@ -1878,6 +1883,7 @@ impl Workspace {
         // A paused task's are listed too: each goes on when it is opened.
         let view = t.view.as_ref();
         let muted = cx.theme().muted_foreground;
+        let front = self.front_row(pi, ti, cx);
         for q in t.questions.iter().filter(|q| q.closed == 0) {
             let (n, path) = (q.id, t.path.clone());
             let v = view.map(|view| view.read(cx));
@@ -1912,6 +1918,7 @@ impl Workspace {
             } else {
                 doing
             };
+            let in_hand = front == Some(crate::task::FrontRow::Question(n));
             let group = SharedString::from(format!("{}question-{}-{n}", match rows { QuestionRows::All => "", QuestionRows::Needed => "waiting-", QuestionRows::Live => "folded-" }, t.path.display()));
             let (open, close) = (path.clone(), path);
             list = list.child(
@@ -1932,6 +1939,7 @@ impl Workspace {
                     .text_xs()
                     .text_color(muted)
                     .cursor_pointer()
+                    .when(in_hand, |s| s.bg(cx.theme().accent).text_color(cx.theme().foreground))
                     .hover(|s| s.text_color(cx.theme().foreground))
                     .child(svg().path("side-icons/message-circle-question-mark.svg").size(spx(12.)).flex_none().text_color(if q.unread { cx.theme().primary } else { muted }))
                     .children(glyph.filter(|(_, _)| !q.unread).map(|(glyph, color)| div().flex_none().text_color(color).child(glyph)))
@@ -1974,17 +1982,27 @@ impl Workspace {
         list
     }
 
+    /// Which of a task's rows stands for the tab in front, when it is the task in view.
+    fn front_row(&self, pi: usize, ti: usize, cx: &App) -> Option<crate::task::FrontRow> {
+        let t = &self.projects[pi].tasks[ti];
+        if self.active.as_deref() != Some(t.path.as_path()) {
+            return None;
+        }
+        Some(t.view.as_ref().map_or(crate::task::FrontRow::Own, |v| v.read(cx).front_row(cx)))
+    }
+
     /// A task's tabs shown under it (task/kept.rs), after its questions.
     fn render_kept(&self, mut list: Stateful<Div>, pi: usize, ti: usize, cx: &mut Context<Self>) -> Stateful<Div> {
-        for kept in self.projects[pi].tasks[ti].kept(cx) {
-            list = list.child(self.kept_row(pi, ti, kept, false, cx));
+        let front = self.front_row(pi, ti, cx);
+        for (at, kept) in self.projects[pi].tasks[ti].kept(cx).into_iter().enumerate() {
+            list = list.child(self.kept_row(pi, ti, kept, front == Some(crate::task::FrontRow::Kept(at)), false, cx));
         }
         list
     }
 
     /// A kept tab's row, in the list or the rail: its icon, its name and how
     /// its last run went; a click shows it, its × or menu removes it.
-    fn kept_row(&self, pi: usize, ti: usize, kept: crate::state::Kept, rail: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn kept_row(&self, pi: usize, ti: usize, kept: crate::state::Kept, in_hand: bool, rail: bool, cx: &mut Context<Self>) -> AnyElement {
         use crate::task::KeptState;
         let t = &self.projects[pi].tasks[ti];
         let theme = cx.theme();
@@ -2031,6 +2049,7 @@ impl Workspace {
             .items_center()
             .text_color(muted)
             .cursor_pointer()
+            .when(in_hand, |s| s.bg(cx.theme().accent).text_color(cx.theme().foreground))
             .hover(|s| s.text_color(cx.theme().foreground))
             .child(div().flex_none().size(size).flex().items_center().justify_center().child(icon))
             .child(div().min_w_0().truncate().when(gone, |n| n.line_through()).child(name))
@@ -2202,7 +2221,9 @@ impl Workspace {
         } else {
             self.task_title(pi, ti, cx).into()
         };
-        let is_active = self.active.as_deref() == Some(path.as_path());
+        let in_view = self.active.as_deref() == Some(path.as_path());
+        // A question's or a kept tab's in front: its row has the mark, the task's only its line.
+        let is_active = in_view && self.front_row(pi, ti, cx) == Some(crate::task::FrontRow::Own);
         // A question opened in a paused task does not make its own agent run.
         let running = t.view.as_ref().is_some_and(|v| v.read(cx).runs_own_agent());
         // With more than one agent: which one it runs, as a letter.
@@ -2341,9 +2362,10 @@ impl Workspace {
             .cursor_pointer()
             .border_l_4()
             .border_color(transparent_black())
-            .when(is_active, |s| s.bg(cx.theme().accent).border_color(cx.theme().primary))
-            .when(unseen && !is_active, |s| s.border_color(glyph.map(|g| g.1).unwrap_or(cx.theme().border)))
-            .when(woke && !is_active, |s| s.border_color(cx.theme().primary))
+            .when(is_active, |s| s.bg(cx.theme().accent))
+            .when(in_view, |s| s.border_color(cx.theme().primary))
+            .when(unseen && !in_view, |s| s.border_color(glyph.map(|g| g.1).unwrap_or(cx.theme().border)))
+            .when(woke && !in_view, |s| s.border_color(cx.theme().primary))
             .hover(|s| s.bg(cx.theme().accent.opacity(0.6)))
             .child(
                 h_flex()

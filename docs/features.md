@@ -340,6 +340,13 @@ when clicked. Its ×, its menu or the tab's **Remove from sidebar** takes it
 away. They are listed in the rail too, and in Recent tasks (Ctrl+E). They do
 not make a project count as at work, and a folded project folds them.
 
+The row marked as the one in view is that of the tab in the focused pane: a kept tab's
+or a question's when one of those is, else the task's, whose line at its side
+still says it is the task in view. An agent asleep for having nothing to do
+wakes when its own tab comes to the front, not when its task is shown on a
+file or a question; and what it did while another tab was in front waits in
+Needs you, as for a task out of view.
+
 A task with no agent running (paused, or none of its own) opens on the tab
 it was left at, not on its agent's place.
 

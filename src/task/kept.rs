@@ -18,6 +18,15 @@ pub enum KeptState {
     Gone,
 }
 
+/// Which row of a task the sidebar marks as the one in view.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum FrontRow {
+    Own,
+    Question(u32),
+    /// Its place in the task's kept tabs.
+    Kept(usize),
+}
+
 /// One kept tab and another: a file by its path, a page by where it is
 /// served (a login or a redirect moves it on the same site).
 fn same(a: &Kept, b: &Kept) -> bool {
@@ -82,13 +91,30 @@ impl TaskView {
 
     /// Its tab, if open: asked on every frame of the sidebar, so a file's path is compared in place.
     fn kept_tab(&self, kept: &Kept, cx: &App) -> Option<usize> {
+        self.tabs.iter().position(|tab| self.shows_kept(tab, kept, cx))
+    }
+
+    fn shows_kept(&self, tab: &TabItem, kept: &Kept, cx: &App) -> bool {
         let file = |path: &std::path::Path| kept.path.as_deref().is_some_and(|p| path.strip_prefix(&self.root).is_ok_and(|rel| rel == std::path::Path::new(p)));
-        self.tabs.iter().position(|tab| match &tab.kind {
+        match &tab.kind {
             TabKind::File(f) => file(&f.read(cx).path),
             TabKind::Binary(v) => file(&v.read(cx).path),
             TabKind::Browser(v) => kept.url.is_some() && !v.read(cx).is_user() && self.kept_of(tab, cx).is_some_and(|k| same(&k, kept)),
             _ => false,
-        })
+        }
+    }
+
+    /// The row of the sidebar that stands for the tab in the focused pane:
+    /// a question's or a kept tab's has it, any other tab the task's own.
+    pub fn front_row(&self, cx: &App) -> FrontRow {
+        let Some(tab) = self.focused_ix().and_then(|ix| self.tabs.get(ix)) else { return FrontRow::Own };
+        if let Some(Who::Question(n)) = tab.agent {
+            return FrontRow::Question(n);
+        }
+        match self.kept.iter().position(|k| self.shows_kept(tab, k, cx)) {
+            Some(at) => FrontRow::Kept(at),
+            None => FrontRow::Own,
+        }
     }
 
     /// Its tab in front: the one open, else opened again.

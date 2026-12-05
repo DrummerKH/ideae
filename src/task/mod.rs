@@ -118,7 +118,7 @@ mod replace;
 mod annotate;
 mod bookmarks;
 mod kept;
-pub use kept::KeptState;
+pub use kept::{FrontRow, KeptState};
 mod change_popup;
 mod file_tree;
 mod strip;
@@ -498,6 +498,8 @@ struct ChangedFile {
 
 pub enum TaskEvent {
     Changed,
+    /// The task's agent's tab came to the front while what it did was not looked at.
+    AgentInSight,
     /// Something only the workspace does: the project's settings, or a
     /// setup or a check, which run as the project's trust allows.
     Auto(AutoAsk),
@@ -2138,6 +2140,7 @@ impl TaskView {
         }
         self.active[tab.pane.ix()] = Some(tab.id);
         self.current = tab.pane;
+        self.front_changed(window, cx);
         self.autosave_unfocused(cx);
         self.sync_visibility(cx);
         self.show_diff_if_seen(cx);
@@ -2400,6 +2403,7 @@ impl TaskView {
         self.sync_visibility(cx);
         // The tab that comes to the front may be Changes, with an older diff.
         self.show_diff_if_seen(cx);
+        self.front_changed(window, cx);
         self.focus_active(window, cx);
         cx.notify();
         removed

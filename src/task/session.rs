@@ -116,6 +116,7 @@ impl TaskView {
                 this.restore_read(&session, reads, window, cx);
                 this.focus_active(window, cx);
                 this.show_kept_wanted(window, cx);
+                this.front_changed(window, cx);
             });
         })
         .detach();
