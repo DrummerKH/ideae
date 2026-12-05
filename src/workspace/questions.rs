@@ -224,11 +224,9 @@ impl Workspace {
         let id = profile.adapter().chooses_session_id().then(crate::agents::uuid);
         // Loaded before the question is listed, which it would take for one of before.
         if quiet {
-            self.quiet_start.insert(path.to_path_buf());
             self.load(path, window, cx);
-            self.quiet_start.remove(path);
         } else {
-            self.switch_quietly(path, window, cx);
+            self.switch_for_tab(path, window, cx);
         }
         let entry = self.entry_mut(path)?;
         // The store's number when it gave one (another window may have asked meanwhile) and no
@@ -349,16 +347,6 @@ impl Workspace {
         }
     }
 
-    /// The task in view, its own agent not started if it was not running:
-    /// a question was asked of it, or one of its questions is wanted.
-    fn switch_quietly(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
-        if self.entry_mut(path).is_some_and(|e| e.view.is_none()) {
-            self.quiet_start.insert(path.to_path_buf());
-        }
-        self.switch(path, window, cx);
-        self.quiet_start.remove(path);
-    }
-
     /// Questions left alone: their agents stop when idle a while out of
     /// sight; open ones nobody came back to for days are closed.
     /// IDEAE_QUESTION_IDLE_SECS shortens the first for tests.
@@ -424,7 +412,7 @@ impl Workspace {
             q.asleep = false;
             q.opened = state::now();
         }
-        self.switch_quietly(path, window, cx);
+        self.switch_for_tab(path, window, cx);
         if let Some(view) = self.entry_mut(path).and_then(|e| e.view.clone()) {
             view.update(cx, |t, cx| t.show_question(n, window, cx));
         }
@@ -499,7 +487,7 @@ impl Workspace {
         q.closed = 0;
         q.asleep = false;
         let (title, launch) = (q.title.clone(), question_launch(path, q));
-        self.switch_quietly(path, window, cx);
+        self.switch_for_tab(path, window, cx);
         if let (Some(view), Some(launch)) = (self.entry_mut(path).and_then(|e| e.view.clone()), launch) {
             view.update(cx, |t, cx| {
                 t.add_question(n, title.into(), launch);
@@ -1159,6 +1147,35 @@ mod tests {
             w.switch(&repo, window, cx);
         });
         assert_eq!(tabs(cx), [(Who::Main, false), (Who::Question(1), true)]);
+
+        // Paused, opened from a file kept in the sidebar: the file in front,
+        // the agent still paused; from its row, as it was left: the file.
+        let kept = crate::state::Kept { path: Some("f.txt".into()), ..Default::default() };
+        step(cx, &mut |w, window, cx| {
+            w.stop(&repo, window, cx);
+            w.entry_mut(&repo).unwrap().session.kept = vec![kept.clone()];
+            w.show_kept(&repo, &kept, window, cx);
+        });
+        wait(cx, "the kept file in front", &mut |cx| {
+            workspace.update(cx, |w, cx| main_entry(w).view.as_ref().unwrap().read(cx).front_row(cx) == crate::task::FrontRow::Kept(0))
+        });
+        assert_eq!(tabs(cx)[0], (Who::Main, true), "the task's agent not started");
+        step(cx, &mut |w, window, cx| {
+            w.stop(&repo, window, cx);
+            w.show_task(&repo, window, cx);
+        });
+        assert_eq!(tabs(cx)[0], (Who::Main, true), "shown on the file, its agent paused");
+        // Its tab chosen, it goes on; paused there, its row brings it back running.
+        step(cx, &mut |w, window, cx| {
+            let view = main_entry(w).view.clone().unwrap();
+            view.update(cx, |t, cx| t.show_view(0, window, cx));
+        });
+        assert_eq!(tabs(cx)[0], (Who::Main, false));
+        step(cx, &mut |w, window, cx| {
+            w.stop(&repo, window, cx);
+            w.show_task(&repo, window, cx);
+        });
+        assert_eq!(tabs(cx)[0], (Who::Main, false), "paused on its agent, opened running");
 
         // Left for days, it is closed by itself.
         step(cx, &mut |w, window, cx| {

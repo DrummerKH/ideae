@@ -396,8 +396,8 @@ impl TaskView {
     }
 
     /// No agent of its own to show: none to start (a shell in its place),
-    /// or one paused that waits to be started (not one asleep for having
-    /// nothing to do, which wakes when shown).
+    /// or one paused, shown as it was left (not one asleep for having
+    /// nothing to do, which is shown as if it never stopped).
     pub fn agentless(&self) -> bool {
         if self.agent.launch.is_none() {
             return true;
@@ -1275,9 +1275,9 @@ impl TaskView {
         self.sleep_terminal_agent(cx);
     }
 
-    /// Agents asleep for having nothing to do go on when their tab is in
-    /// front: a task brought into view on a file, or that file's tab
-    /// chosen, leaves them asleep.
+    /// Agents not running, asleep for having nothing to do or paused, go on
+    /// when their tab is in front: a task brought into view on a file, or
+    /// that file's tab chosen, leaves them as they are.
     pub fn wake_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // What is in front is known once the tabs of before are back.
         if self.restoring.is_some() {
@@ -1295,7 +1295,7 @@ impl TaskView {
         for chat in shown {
             chat.update(cx, |c, cx| c.wake(cx));
         }
-        if self.agent_slept && self.asleep_ix(Who::Main).is_some_and(|ix| self.is_shown(self.tabs[ix].id)) {
+        if self.asleep_ix(Who::Main).is_some_and(|ix| self.is_shown(self.tabs[ix].id)) {
             self.start_main_agent(window, cx);
         }
     }

@@ -25,7 +25,7 @@ impl TaskView {
                 match &tab.kind {
                     // The task's first terminal: the agent, or the shell without one.
                     // Not started: a restart leaves it so.
-                    // Asleep for having nothing to do, it wakes when shown; paused, it waits for a click.
+                    // Asleep for having nothing to do or paused, it starts when its tab is in front.
                     TabKind::Asleep if tab.agent == Some(Who::Main) => s.kind = if self.agent_slept { "slept-agent" } else { "paused-agent" }.into(),
                     TabKind::Terminal(_) | TabKind::Chat(_) if tab.agent == Some(Who::Main) || tab.title == "shell" => s.kind = "agent".into(),
                     TabKind::ShellLater => s.kind = "agent".into(),

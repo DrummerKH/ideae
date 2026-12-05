@@ -913,6 +913,21 @@ pub struct TaskSession {
     pub kept: Vec<Kept>,
 }
 
+impl TaskSession {
+    /// Its agent is not running (paused, or the task not open when the app
+    /// stopped): opened, the task does not start it until its tab is in front.
+    pub fn pause_agent(&mut self) {
+        for tab in self.tabs.iter_mut().filter(|t| t.kind == "agent") {
+            tab.kind = "paused-agent".into();
+        }
+    }
+
+    /// Its agent ran when this was saved, or there is no saving of it yet (a new task's).
+    pub fn agent_runs(&self) -> bool {
+        self.tabs.is_empty() || self.tabs.iter().any(|t| t.kind == "agent")
+    }
+}
+
 /// A tab shown in the sidebar under its task (task/kept.rs): a file,
 /// relative to the worktree, or a page; opened again if its tab was closed.
 #[derive(Serialize, Deserialize, Default, Clone, PartialEq, Debug)]

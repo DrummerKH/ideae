@@ -113,7 +113,13 @@ impl TaskEntry {
                 main: t.main,
                 starred: t.starred,
                 last_active: t.last_active,
-                session: t.session.clone(),
+                session: {
+                    let mut session = t.session.clone();
+                    if !t.open {
+                        session.pause_agent();
+                    }
+                    session
+                },
                 view: None,
                 busy: None,
                 locked: None,
@@ -382,10 +388,6 @@ pub struct Workspace {
     save_seq: u64,
     /// Tasks open in the last run and not loaded yet, the next one last.
     restoring: Vec<PathBuf>,
-    /// Tasks open when the app last stopped and not loaded yet, the one in view too.
-    last_run: std::collections::HashSet<PathBuf>,
-    /// Started for a question alone: its own agent waits until it is opened.
-    quiet_start: std::collections::HashSet<PathBuf>,
     /// Agents tasks' agents started (crew.rs).
     crew: crew::Crew,
     /// The machine's store this window opened (crate::machine): its saves go to that one alone.
@@ -1016,8 +1018,6 @@ impl Workspace {
             last_saved: Default::default(),
             save_seq: 0,
             restoring: Vec::new(),
-            last_run: Default::default(),
-            quiet_start: Default::default(),
             crew: crew::Crew::from_records(&saved.crew),
             store,
             more_elsewhere: Default::default(),
@@ -1266,7 +1266,6 @@ impl Workspace {
             .map(|t| t.path.clone())
             .collect();
         // The one in view now; the rest after the window is up (`restoring`).
-        self.last_run = open.iter().cloned().collect();
         self.restoring = open.into_iter().rev().collect();
         if let Some(active) = saved.active_task.as_ref().filter(|p| self.find(p).is_some()) {
             self.restoring.retain(|p| p != active);
@@ -1498,11 +1497,14 @@ impl Workspace {
         let main = self.entry_mut(path).is_some_and(|entry| entry.main);
         let kept: Vec<String> = self.find(path).map(|(pi, _)| self.projects[pi].hints_off.iter().filter_map(|key| key.strip_prefix(automation::KEPT_BRANCH)).map(str::to_string).collect()).unwrap_or_default();
         let lsp_off = self.find(path).is_some_and(|(pi, _)| !self.projects[pi].values().language_servers);
-        // Its own agent was not running when the app last stopped.
+        // Its agent goes on as the task opens when it ran when this was saved
+        // (the last run's, coming back) or the task is new; paused or asleep,
+        // it starts when its tab is in front (`TaskView::wake_agent`). The main
+        // thread never opened is paused until then.
         let slept = session.tabs.iter().any(|tab| tab.kind == "slept-agent");
-        let quiet = slept || self.quiet_start.contains(path) || (self.last_run.remove(path) && session.tabs.iter().any(|tab| tab.kind == "paused-agent"));
+        let start = session.agent_runs() && !(main && session.tabs.is_empty());
         let view = cx.new(|cx| {
-            let mut t = TaskView::new(root, branch, launch, !quiet, socket, slot, links, window, cx);
+            let mut t = TaskView::new(root, branch, launch, start, socket, slot, links, window, cx);
             // Put to sleep in the last run: it resumes when the task is shown.
             t.set_agent_slept(slept);
             t.context_fill = fill;
@@ -1589,7 +1591,18 @@ impl Workspace {
         }
     }
 
+    /// The task in view, as it was left: its agent, paused or asleep, starts if its tab is in front.
     pub fn switch(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        self.switch_as(path, true, window, cx);
+    }
+
+    /// The task in view for a tab the caller brings to the front (a file kept
+    /// in the sidebar, a question): its agent starts only if that is its own.
+    pub(crate) fn switch_for_tab(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        self.switch_as(path, false, window, cx);
+    }
+
+    fn switch_as(&mut self, path: &Path, wake: bool, window: &mut Window, cx: &mut Context<Self>) {
         // Another shown meanwhile: the one whose host is connecting stays out of view.
         self.host_shown = None;
         if self.entry_mut(path).is_some_and(|e| e.view.is_none()) && self.waits_for_host(path, true, window, cx) {
@@ -1618,7 +1631,9 @@ impl Workspace {
         }
         view.update(cx, |t, cx| {
             t.wake_language_servers(cx);
-            t.wake_agent(window, cx);
+            if wake {
+                t.wake_agent(window, cx);
+            }
             t.set_visible(true, window, cx);
             // Shown on a question's or a file's tab, what its agent did waits for its own.
             if t.agent_in_sight(crate::task::Who::Main) || t.agentless() {
@@ -1980,6 +1995,7 @@ impl Workspace {
         let entry = &mut self.projects[pi].tasks[ti];
         let Some(view) = entry.view.take() else { return };
         entry.session = view.read(cx).session(cx);
+        entry.session.pause_agent();
         // What runs for its group ends with it: a check in it, a judge reading it.
         let group = entry.group.clone();
         if !group.is_empty() {
@@ -3571,7 +3587,7 @@ impl Workspace {
         if self.find(path).is_none() {
             return;
         }
-        self.switch(path, window, cx);
+        self.switch_for_tab(path, window, cx);
         // Not switched to (its host still connecting, the task busy): not shown in the task in view instead.
         if self.active.as_deref() != Some(path) {
             return;
@@ -4310,5 +4326,23 @@ mod ticket_tests {
         let found = crate::integrations::tickets::ticket_in(linear, &[]).unwrap();
         assert_eq!(crate::naming::branch_name(&format!("{} {}", found.ticket.key, found.words)), "ENG-123_fixTheLoginForm");
         assert_eq!(super::told_of(&found, false), format!("Linear issue ENG-123 ({linear}): read it, its description and comments, and do what it asks."));
+    }
+}
+
+#[cfg(test)]
+mod paused_tests {
+    use super::TaskEntry;
+    use crate::state::{TabSession, TaskSession, TaskState};
+
+    /// A task not open when the app stopped comes back paused: its agent waits
+    /// for its tab in front; one open then goes on as it opens.
+    #[test]
+    fn a_task_not_open_at_the_last_stop_is_paused() {
+        let session = TaskSession { tabs: vec![TabSession { kind: "agent".into(), ..Default::default() }, TabSession { kind: "file".into(), ..Default::default() }], ..Default::default() };
+        let task = |open| TaskEntry::of_saved(&TaskState { open, session: session.clone(), ..Default::default() });
+        assert!(task(true).session.agent_runs());
+        assert!(!task(false).session.agent_runs());
+        assert_eq!(task(false).session.tabs[0].kind, "paused-agent");
+        assert!(TaskSession::default().agent_runs(), "a new task's starts");
     }
 }
