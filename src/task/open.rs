@@ -173,13 +173,12 @@ impl TaskView {
             .detach();
             cx.on_release(|this: &mut FileView, cx| this.preview.release_images(None, cx)).detach();
             // A diagram is drawn in the theme's colors.
-            cx.observe_global::<gpui_kit::component::Theme>(|this: &mut FileView, cx| {
+            let _theme = cx.observe_global::<gpui_kit::component::Theme>(|this: &mut FileView, cx| {
                 // An SVG's currentColor is the theme's text.
                 if matches!(this.preview_kind(), Some(super::preview::Kind::Mermaid | super::preview::Kind::Svg)) {
                     this.refresh_preview(false, cx);
                 }
-            })
-            .detach();
+            });
             cx.subscribe(&editor, |this: &mut FileView, _, event: &InputEvent, cx| {
                 match event {
                 InputEvent::Change => this.on_edit(cx),
@@ -234,6 +233,7 @@ impl TaskView {
             occurrence: None,
             committed: None,
             blame_held: !self.visible,
+            _theme,
             blame_due: false,
             _marks: Task::ready(()),
             change_runs: Rc::default(),

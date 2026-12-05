@@ -45,19 +45,32 @@ pub fn tune_malloc() {
     }
 }
 
+/// When a key was last pressed, in milliseconds since the process began.
+static LAST_INPUT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static BEGAN: std::sync::LazyLock<std::time::Instant> = std::sync::LazyLock::new(std::time::Instant::now);
+
+pub fn input_now() {
+    LAST_INPUT.store(BEGAN.elapsed().as_millis() as u64, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// No key pressed for `long`.
+pub fn quiet_for(long: std::time::Duration) -> bool {
+    BEGAN.elapsed().as_millis() as u64 >= LAST_INPUT.load(std::sync::atomic::Ordering::Relaxed) + long.as_millis() as u64
+}
+
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 static TRIM_WANTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
 /// Something large went (a task paused, a tab closed, servers asleep): the
 /// memory malloc keeps of it is given back the next time the window is
-/// left ([`trim_memory`]). Not now: a trim holds the arena the UI thread
+/// left or two minutes pass ([`trim_memory`]). Not now: a trim holds the arena the UI thread
 /// allocates from while it walks it, which would hold up a frame.
 pub fn trim_memory_later() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     TRIM_WANTED.store(true, std::sync::atomic::Ordering::SeqCst);
 }
 
-/// The window was left: what malloc holds free goes back to the system,
+/// The window was left, or minutes passed: what malloc holds free goes back to the system,
 /// otherwise kept for the next allocation however long that waits. On a
 /// thread of its own, when something large went since the last time.
 pub fn trim_memory() {

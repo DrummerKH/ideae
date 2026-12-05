@@ -93,6 +93,9 @@ pub struct FileView {
     pub(super) committed: Option<Arc<str>>,
     /// Its task out of view: blame and the committed text are read when it comes back.
     pub(super) blame_held: bool,
+    /// Held: a global's observer is dropped only when the global changes
+    /// next, and a closed file's would wait for the theme to change.
+    pub(super) _theme: gpui_kit::Subscription,
     pub(super) blame_due: bool,
     pub(super) _marks: Task<()>,
     /// The changes the gutter marks, and the one opened from its mark.
@@ -1423,8 +1426,10 @@ impl Render for FileView {
                     Editor::new(&self.editor)
                         // Replaces the built-in menu, so its items are listed again.
                         .context_menu({
-                            let (editor, annotating, sql_file, server, http_file) = (self.editor.clone(), self.annotate, self.sql.is_some(), self.lsp_client.is_some(), self.http.is_some());
+                            // Weak: kept with what was drawn, a strong one held the editor for good.
+                            let (editor, annotating, sql_file, server, http_file) = (self.editor.downgrade(), self.annotate, self.sql.is_some(), self.lsp_client.is_some(), self.http.is_some());
                             move |menu, _, cx| {
+                            let Some(editor) = editor.upgrade() else { return menu };
                             let icon = crate::sidebar::menu_icon;
                             // On the line numbers: what is about the lines.
                             if editor.read(cx).gutter_press().is_some() {
@@ -1818,5 +1823,73 @@ mod sticky_tests {
         assert_eq!(super::place_fold(&text, &fold(0, "#region A")), Some(2));
         assert_eq!(super::place_fold(&text, &fold(9, "#region A")), Some(2));
         assert_eq!(super::place_fold(&text, &fold(2, "#region B")), None);
+    }
+}
+
+#[cfg(test)]
+mod release_tests {
+    use gpui_kit::component::input::{Editor, EditorState};
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{AppContext as _, Bounds, Entity, Focusable as _, Point, Styled as _, TestAppContext, WindowBounds, WindowOptions, px, size};
+
+    /// Draws an editor as a file's tab does, its menu built by what it is given.
+    struct Tab(Option<Entity<EditorState>>, bool);
+    impl gpui_kit::Render for Tab {
+        fn render(&mut self, _: &mut gpui_kit::Window, _: &mut gpui_kit::Context<Self>) -> impl gpui_kit::IntoElement {
+            use gpui_kit::ParentElement as _;
+            let strong = self.1;
+            gpui_kit::div().size_full().children(self.0.clone().map(|e| {
+                let (held, weak) = (strong.then(|| e.clone()), e.downgrade());
+                Editor::new(&e).context_menu(move |menu, _, cx| {
+                    let editor = held.clone().or_else(|| weak.upgrade());
+                    let _ = editor.map(|e| e.read(cx).gutter_press());
+                    menu
+                })
+            }))
+        }
+    }
+
+    fn let_go(cx: &mut TestAppContext, strong: bool) -> bool {
+        let (handle, tab) = cx.update(|cx| {
+            let bounds = Bounds { origin: Point::default(), size: size(px(1200.), px(800.)) };
+            let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
+            let mut tab = None;
+            let handle = gpui_kit::open_window(options, cx, |_, cx| {
+                let t = cx.new(|_| Tab(None, strong));
+                tab = Some(t.clone());
+                t
+            })
+            .expect("a test window")
+            .0;
+            (handle, tab.unwrap())
+        });
+        let weak = cx
+            .update_window(handle, |_, window, cx| {
+                let editor = cx.new(|cx| EditorState::new(window, cx).language("rust"));
+                editor.update(cx, |state, cx| state.set_value("fn main() {}\n", window, cx));
+                tab.update(cx, |t, _| t.0 = Some(editor.clone()));
+                window.render_frame(cx);
+                editor.downgrade()
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            cx.focus_handle().focus(window, cx);
+            tab.update(cx, |t, _| t.0 = None);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        weak.upgrade().is_none()
+    }
+
+    /// The editor keeps the menu's builder it is drawn with: one that holds
+    /// the editor itself keeps it for good, a closed file's text, layout and
+    /// undo with it (about a megabyte and a half a file). Weak, it goes.
+    #[gpui_kit::test]
+    fn a_closed_file_s_editor_is_let_go_of(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        assert!(let_go(cx, false), "an editor whose menu holds it weakly is gone");
+        assert!(!let_go(cx, true), "one whose menu holds it is kept: the reason FileView's holds it weakly");
     }
 }

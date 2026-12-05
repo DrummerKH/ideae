@@ -3,6 +3,9 @@ use super::*;
 // ---------------------------------------------------------------- terminal
 
 pub struct TermView {
+    /// Held, not detached: a global's observer is dropped only when the
+    /// global changes next, and the zoom seldom does.
+    _zoom: gpui_kit::Subscription,
     pub(super) id: SharedString,
     pub state: Entity<TerminalState>,
     /// Its session in the daemon, when the program runs there.
@@ -34,7 +37,7 @@ impl TermView {
         // One size for every terminal: the shared one when this one starts and
         // whenever it changes, and this one's own zoom keys (Ctrl+=) set it.
         Self::follow_zoom(&state, cx);
-        cx.observe_global::<crate::zoom::Zoom>(|this, cx| Self::follow_zoom(&this.state, cx)).detach();
+        let _zoom = cx.observe_global::<crate::zoom::Zoom>(|this, cx| Self::follow_zoom(&this.state, cx));
         cx.subscribe(&state, |this, state, event: &TerminalEvent, cx| match event {
             TerminalEvent::FontSizeChanged => {
                 let size = f32::from(state.read(cx).font_size(cx));
@@ -56,7 +59,7 @@ impl TermView {
         .detach();
         let agent = task.is_some();
         let ran = state.read(cx).foreground().is_some_and(|p| !p.is_shell());
-        Self { id, state, session, seq, agent, ran, task, find: None, service }
+        Self { _zoom, id, state, session, seq, agent, ran, task, find: None, service }
     }
 
     pub(super) fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {

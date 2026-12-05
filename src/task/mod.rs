@@ -546,6 +546,7 @@ impl Drop for ReachedHere {
 pub type Then = Box<dyn FnOnce(&mut TaskView, &mut Window, &mut Context<TaskView>)>;
 
 pub struct TaskView {
+    _whitespace: gpui_kit::Subscription,
     /// The project's own checkout, not a worktree of a task.
     pub main_thread: bool,
     /// A remote task's Chrome, reached from its host while the task is open.
@@ -910,10 +911,11 @@ impl TaskView {
         // minute where all its folders are watched, every ten seconds where not.
         let tick_tx = refresh_tx.clone();
         let ws_tx = refresh_tx.clone();
-        cx.observe_global::<DiffWhitespace>(move |_, _| {
+        // Held: detached, it would keep the refresh's channel open, and the
+        // loop waiting on it, after the task closed, until the setting changed.
+        let whitespace = cx.observe_global::<DiffWhitespace>(move |_, _| {
             let _ = ws_tx.try_send(());
-        })
-        .detach();
+        });
         let root_tick = root.clone();
         cx.spawn(async move |this, cx| {
             let mut n = 0u32;
@@ -1071,6 +1073,7 @@ impl TaskView {
         });
 
         let mut this = Self {
+            _whitespace: whitespace,
             #[cfg(unix)]
             _reached: reached,
             cdp_reached: false,

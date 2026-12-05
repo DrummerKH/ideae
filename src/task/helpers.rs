@@ -259,6 +259,8 @@ pub struct DiffTab {
     diff: Entity<DiffState>,
     source: DiffSource,
     _reload: Option<Task<()>>,
+    /// Held: a global's observer is dropped only when the global changes next.
+    _whitespace: gpui_kit::Subscription,
 }
 
 impl DiffTab {
@@ -269,8 +271,8 @@ impl DiffTab {
     pub fn new(what: String, root: PathBuf, files: Vec<DiffFile>, source: DiffSource, cx: &mut Context<Self>) -> Self {
         // As the Changes tab shows diffs: in the mode chosen there.
         let mode = if crate::state::with_settings(|s| s.diff_unified) { DiffMode::Unified } else { DiffMode::Split };
-        cx.observe_global::<DiffWhitespace>(|this, cx| this.reload(cx)).detach();
-        Self { what: what.into(), root, diff: cx.new(|cx| DiffState::new(files, cx).with_mode(mode)), source, _reload: None }
+        let _whitespace = cx.observe_global::<DiffWhitespace>(|this, cx| this.reload(cx));
+        Self { what: what.into(), root, diff: cx.new(|cx| DiffState::new(files, cx).with_mode(mode)), source, _reload: None, _whitespace }
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {

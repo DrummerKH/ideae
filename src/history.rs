@@ -57,6 +57,8 @@ const FAMILY: usize = 10;
 
 /// Commits on the task's branch, newest first, and the selected one's diff.
 pub struct HistoryView {
+    /// Held: a global's observer is dropped only when the global changes next.
+    _whitespace: gpui_kit::Subscription,
     root: PathBuf,
     commits: Rc<Vec<git::Commit>>,
     selected: Option<usize>,
@@ -119,13 +121,13 @@ impl HistoryView {
         let diff = cx.new(|cx| DiffState::new([], cx).with_mode(DiffMode::Unified));
         cx.observe(&diff, |_, _, cx| cx.notify()).detach();
         // The commit shown, read again with whitespace left out or put back.
-        cx.observe_global::<crate::task::DiffWhitespace>(|this: &mut Self, cx| {
+        let _whitespace = cx.observe_global::<crate::task::DiffWhitespace>(|this: &mut Self, cx| {
             if let Some(ix) = this.selected.take() {
                 this.select(ix, cx);
             }
-        })
-        .detach();
+        });
         Self {
+            _whitespace,
             root,
             commits: Rc::default(),
             selected: None,

@@ -30,7 +30,8 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-APP = os.path.join(ROOT, "target", "debug", "ideae")
+# IDEAE_SOAK_APP: another build (one with GPUI_LEAK_DETECTION, say).
+APP = os.environ.get("IDEAE_SOAK_APP") or os.path.join(ROOT, "target", "debug", "ideae")
 SAMPLE_EVERY = 30
 
 
@@ -116,28 +117,48 @@ def churn(trees, n):
         subprocess.run(["git", "-c", "user.email=soak@example.invalid", "-c", "user.name=soak", "commit", "-qam", f"step {n}"], cwd=tree, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-def cycle(display, n, tasks, out):
+PARTS = ("switch", "open", "changes", "shell", "panels")
+
+
+def cycle(display, n, tasks, out, only=None):
     hold = ["down:ctrl"]
     let_go = ["up:ctrl"]
     steps = []
+    if only == "idle":
+        time.sleep(10)
+        return
+    part = {}
     # Another task, from Recent.
-    steps += hold + ["type:e"] + let_go + ["wait:0.6"] + ["key:down"] * (1 + n % max(1, tasks)) + ["key:return", "wait:2", "key:escape"]
+    part["switch"] = hold + ["type:e"] + let_go + ["wait:0.6"] + ["key:down"] * (1 + n % max(1, tasks)) + ["key:return", "wait:2", "key:escape"]
     # A file opened by name, then another.
+    part["open"] = []
     for name in (f"mod{n % 40}", f"mod{(n * 7) % 40}"):
-        steps += hold + ["down:shift", "type:n", "up:shift"] + let_go + ["wait:0.6", f"type:{name}", "wait:0.8", "key:return", "wait:2", "key:escape"]
+        part["open"] += hold + ["down:shift", "type:n", "up:shift"] + let_go + ["wait:0.6", f"type:{name}", "wait:0.8", "key:return", "wait:2", "key:escape"]
+    # The finder alone: a name typed, nothing opened.
+    part["finder"] = hold + ["down:shift", "type:n", "up:shift"] + let_go + ["wait:0.6", f"type:mod{n % 40}", "wait:0.8", "key:escape", "wait:2"]
+    # One file opened again and again: the same tab.
+    part["same"] = hold + ["down:shift", "type:n", "up:shift"] + let_go + ["wait:0.6", "type:mod1", "wait:0.8", "key:return", "wait:2", "key:escape"]
+    # A file opened, then its tab closed.
+    part["openclose"] = hold + ["down:shift", "type:n", "up:shift"] + let_go + ["wait:0.6", f"type:mod{n % 40}", "wait:0.8", "key:return", "wait:2"] + hold + ["key:f4"] + let_go + ["wait:0.5", "key:escape"]
     # Changes and History.
-    steps += hold + ["type:2"] + let_go + ["wait:1.5"] + hold + ["type:3"] + let_go + ["wait:1.5"]
+    part["changes"] = hold + ["type:2"] + let_go + ["wait:1.5"] + hold + ["type:3"] + let_go + ["wait:1.5"]
     # Output through the shell.
     # The task's shell is its first tab: clicked, and into its text.
-    steps += ["move:390,111", "click", "wait:1", "move:760,500", "click", "wait:0.5", "type:__seq_1_20000", "key:return", "wait:2"]
+    part["shell"] = ["move:390,111", "click", "wait:1", "move:760,500", "click", "wait:0.5", "type:__seq_1_20000", "key:return", "wait:2"]
     # Panels, and tabs closed and one reopened.
-    steps += ["down:alt", "type:2", "up:alt", "wait:1", "down:alt", "type:1", "up:alt", "wait:1"]
-    steps += hold + ["key:f4"] + let_go + ["wait:0.5"] + hold + ["key:f4"] + let_go + ["wait:0.5"]
+    part["panels"] = ["down:alt", "type:2", "up:alt", "wait:1", "down:alt", "type:1", "up:alt", "wait:1"]
+    part["panels"] += hold + ["key:f4"] + let_go + ["wait:0.5"] + hold + ["key:f4"] + let_go + ["wait:0.5"]
     if n % 5 == 0:
-        steps += hold + ["down:shift", "key:f4", "up:shift"] + let_go + ["wait:1"]
+        part["panels"] += hold + ["down:shift", "key:f4", "up:shift"] + let_go + ["wait:1"]
+    for name in (*PARTS, "finder", "same", "openclose"):
+        if only == name or (only is None and name in PARTS):
+            steps += part[name]
+    if only == "churn":
+        time.sleep(10)
+        return
     steps += ["key:escape"]
     # Now and then what it looked like, to see that the steps still land.
-    if n % 25 == 1:
+    if n % 25 == 1 and "type:__seq_1_20000" in steps:
         steps.insert(steps.index("type:__seq_1_20000") + 3, f"shot:{os.path.join(out, f'cycle-{n}.png')}")
     drive(display, steps)
 
@@ -167,6 +188,7 @@ def main():
     ap.add_argument("--out", default=None)
     ap.add_argument("--display", default="79")
     ap.add_argument("--tasks", type=int, default=9)
+    ap.add_argument("--only", choices=(*PARTS, "finder", "same", "openclose", "churn", "idle"), help="one kind of step alone (churn: an agent's edits alone; idle: nothing), to find what grows")
     args = ap.parse_args()
     if not os.path.exists(APP):
         sys.exit("build first: cargo build")
@@ -215,8 +237,9 @@ def main():
         n = 0
         while time.time() - began < args.hours * 3600 and app.poll() is None:
             n += 1
-            churn(trees, n)
-            cycle(display, n, len(trees), out)
+            if args.only in (None, "churn"):
+                churn(trees, n)
+            cycle(display, n, len(trees), out, args.only)
             now = time.time() - began
             if now >= next_sample:
                 next_sample = now + SAMPLE_EVERY

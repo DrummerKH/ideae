@@ -832,6 +832,7 @@ impl Workspace {
             !asked
         });
 
+        cx.observe_keystrokes(|_, _, _, _| crate::procs::input_now()).detach();
         // Saves now and then, and picks up worktrees made outside the app.
         let tick = cx.spawn_in(window, async move |this, cx| {
             let mut n = 0u32;
@@ -844,6 +845,20 @@ impl Workspace {
                     // While an agent of the group in view works; a turn's end reads it too.
                     if this.active_group.clone().is_some_and(|group| !this.group_settled(&group, cx)) {
                         this.refresh_variant_info(false, window, cx);
+                    }
+                    // What malloc holds free goes back to the system now and
+                    // then, not only when the window is left: one worked in
+                    // all day is seldom left. A trim holds the arena the UI
+                    // allocates from: only while nothing is typed. Within two
+                    // minutes of something large going; every ten minutes
+                    // anyway, for what many small ones left.
+                    if crate::procs::quiet_for(std::time::Duration::from_secs(5)) {
+                        if n % 200 == 100 {
+                            crate::procs::trim_memory_later();
+                        }
+                        if n % 40 == 20 {
+                            crate::procs::trim_memory();
+                        }
                     }
                     if n == 1 {
                         this.welcome_agents(window, cx);
