@@ -387,6 +387,7 @@ pub(super) fn tab_menu(
         let reopen = !t.closed.is_empty();
         let moves = tab.and_then(|tab| t.ix_of(tab.id)).map(|ix| t.moves_of(ix)).unwrap_or_default();
         let (pinned, id) = (tab.is_some_and(|t| t.pinned), tab.map(|t| t.id));
+        let kept = tab.and_then(|tab| t.kept_of(tab, cx)).map(|k| (t.is_kept(&k), k));
         // Each shown only when it would close something.
         let from = tab.and_then(|tab| t.ix_of(tab.id)).unwrap_or(usize::MAX);
         let others = !t.closed_together(pane, |_, other| Some(other.id) != id, cx).is_empty();
@@ -448,6 +449,12 @@ pub(super) fn tab_menu(
                             super::file_tree::reveal(revealed.clone(), false, cx)
                         }))
                         .separator()
+                })
+                .when_some(kept, |menu, (shown, kept)| {
+                    let view = view.downgrade();
+                    menu.item(PopupMenuItem::new(if shown { "Remove from sidebar" } else { "Show in sidebar" }).icon(icon("bookmark")).on_click(move |_, _, cx| {
+                        let _ = view.update(cx, |t, cx| t.toggle_kept(kept.clone(), cx));
+                    }))
                 })
                 .item(act(if pinned { "Unpin" } else { "Pin" }, |t, id, _, _, cx| {
                     if let Some(id) = id {

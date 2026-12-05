@@ -432,9 +432,11 @@ impl Workspace {
                     if group.is_empty() || !query.is_empty() {
                         list = list.child(self.render_task(pi, ti, Place::List, cx));
                         list = self.render_questions(list, pi, ti, QuestionRows::All, cx);
+                        list = self.render_kept(list, pi, ti, cx);
                         for &child in children.iter().filter(|&&c| p.tasks[c].spawned_by.as_deref() == Some(p.tasks[ti].path.as_path())) {
                             list = list.child(self.render_task(pi, child, Place::List, cx));
                             list = self.render_questions(list, pi, child, QuestionRows::All, cx);
+                            list = self.render_kept(list, pi, child, cx);
                         }
                         let under: Vec<usize> = sides.iter().copied().filter(|&s| side_parent(s) == Some(p.tasks[ti].path.as_path())).collect();
                         list = self.render_sides(list, pi, p.tasks[ti].path.clone(), "", under, cx);
@@ -928,6 +930,9 @@ impl Workspace {
             for ti in tasks {
                 rail = rail.child(self.render_rail_row(pi, ti, "project", dialed, cx));
                 rail = self.render_rail_questions(rail, pi, ti, QuestionRows::All, "project", cx);
+                for kept in self.projects[pi].tasks[ti].kept(cx) {
+                    rail = rail.child(self.kept_row(pi, ti, kept, true, cx));
+                }
             }
         }
         // Its row not drawn (paused, archived, folded away, gone with a search): no whole of it either.
@@ -1292,9 +1297,10 @@ impl Workspace {
                             h_flex()
                                 .w_full()
                                 .gap_1()
+                                // Paused, no mark: its name in grey says it, as in the list.
                                 .child(div().w(px(10.)).flex_none().text_xs().map(|mark| match (glyph, paused) {
                                     (Some((glyph, color)), _) => mark.text_color(color).child(glyph),
-                                    (None, true) => mark.text_color(muted).child("‖"),
+                                    (None, true) => mark,
                                     (None, false) => mark.text_color(muted).child("○"),
                                 }))
                                 .child(
@@ -1338,10 +1344,7 @@ impl Workspace {
                         .on_click(cx.listener(move |this, _, window, cx| {
                             // Gone to a task: the rail did its work, and does not open over it.
                             this.peek_wait = Task::ready(());
-                            this.switch(&path, window, cx);
-                            if let Some(view) = this.active_view() {
-                                view.update(cx, |t, cx| t.show_view(0, window, cx));
-                            }
+                            this.show_task(&path, window, cx);
                         }))
                         // The task's own menu, as on its row in the list.
                         .context_menu(menu)
@@ -1491,10 +1494,7 @@ impl Workspace {
         if let Some(n) = question {
             return self.show_question(&path, n, window, cx);
         }
-        self.switch(&path, window, cx);
-        if let Some(view) = self.active_view() {
-            view.update(cx, |t, cx| t.show_view(0, window, cx));
-        }
+        self.show_task(&path, window, cx);
     }
 
     /// What a project's menu offers: from its row in the list (a right click, and its +) and from the rail.
@@ -1974,6 +1974,103 @@ impl Workspace {
         list
     }
 
+    /// A task's tabs shown under it (task/kept.rs), after its questions.
+    fn render_kept(&self, mut list: Stateful<Div>, pi: usize, ti: usize, cx: &mut Context<Self>) -> Stateful<Div> {
+        for kept in self.projects[pi].tasks[ti].kept(cx) {
+            list = list.child(self.kept_row(pi, ti, kept, false, cx));
+        }
+        list
+    }
+
+    /// A kept tab's row, in the list or the rail: its icon, its name and how
+    /// its last run went; a click shows it, its × or menu removes it.
+    fn kept_row(&self, pi: usize, ti: usize, kept: crate::state::Kept, rail: bool, cx: &mut Context<Self>) -> AnyElement {
+        use crate::task::KeptState;
+        let t = &self.projects[pi].tasks[ti];
+        let theme = cx.theme();
+        let muted = theme.muted_foreground;
+        let view = t.view.as_ref().map(|v| v.read(cx));
+        let state = view.map_or(KeptState::Quiet, |v| v.kept_state(&kept, cx));
+        let name = kept.name();
+        let size: Length = if rail { px(11.).into() } else { spx(12.).into() };
+        let icon = view.and_then(|v| v.kept_icon(&kept, cx)).unwrap_or_else(|| match &kept.path {
+            Some(path) => crate::file_icons::icon_of(crate::file_icons::file(path.rsplit('/').next().unwrap_or(path)), size, cx).into_any_element(),
+            None => svg().path(if kept.url.is_some() { "side-icons/globe.svg" } else { "side-icons/bookmark.svg" }).size(size).flex_none().text_color(muted).into_any_element(),
+        });
+        let mark = match state {
+            KeptState::Quiet => None,
+            KeptState::Running => Some(("loader-circle", theme.primary, "Running")),
+            KeptState::Failed => Some(("triangle-alert", theme.danger, "The last run failed")),
+            KeptState::Done => Some(("check", theme.success, "The last run went through")),
+            KeptState::Gone => Some(("file-x", muted, "Deleted or moved")),
+        };
+        let gone = state == KeptState::Gone;
+        let place = kept.path.clone().or_else(|| kept.url.clone()).unwrap_or_default();
+        let tip: SharedString = match mark {
+            Some((_, _, said)) => format!("{place}\n{said}"),
+            None => place.clone(),
+        }
+        .into();
+        let key = format!("{}-{place}", t.path.display());
+        let group = SharedString::from(format!("kept-{key}"));
+        let (path, shown, removed, menu_kept) = (t.path.clone(), kept.clone(), kept.clone(), kept.clone());
+        let id = SharedString::from(format!("{}kept-{key}", if rail { "rail-" } else { "" }));
+        h_flex()
+            .id(id)
+            .group(group.clone())
+            .test_support()
+            .map(|row| if rail { row.w_full().pl(px(12.)).text_size(px(10.)) } else {
+                row.pl(spx(26.)).text_xs().map(|s| match density() {
+                    Density::Compact => s,
+                    Density::Default => s.py_0p5(),
+                    Density::Comfortable => s.py_1(),
+                })
+            })
+            .pr_1()
+            .gap_1p5()
+            .items_center()
+            .text_color(muted)
+            .cursor_pointer()
+            .hover(|s| s.text_color(cx.theme().foreground))
+            .child(div().flex_none().size(size).flex().items_center().justify_center().child(icon))
+            .child(div().min_w_0().truncate().when(gone, |n| n.line_through()).child(name))
+            .children(mark.map(|(icon, color, _)| svg().path(SharedString::from(format!("side-icons/{icon}.svg"))).size(size).flex_none().text_color(color)))
+            .child(div().flex_1())
+            .when(!rail, |row| {
+                let (path, kept) = (path.clone(), removed.clone());
+                row.child(
+                    div().opacity(0.).group_hover(group, |s| s.opacity(1.)).child(
+                        Button::new(SharedString::from(format!("kept-remove-{key}")))
+                            .xsmall()
+                            .ghost()
+                            .child(svg().path("side-icons/x.svg").size(spx(12.)).text_color(muted))
+                            .tooltip("Remove from the sidebar")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.unkeep(&path, &kept, cx)
+                            })),
+                    ),
+                )
+            })
+            .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+            .on_click(cx.listener({
+                let path = path.clone();
+                move |this, _, window, cx| this.show_kept(&path, &shown, window, cx)
+            }))
+            .context_menu({
+                let this = cx.weak_entity();
+                move |menu, _, _| {
+                    let (this, path, kept) = (this.clone(), path.clone(), menu_kept.clone());
+                    let copy = if kept.path.is_some() { "Copy relative path" } else { "Copy address" };
+                    menu.item(PopupMenuItem::new("Remove from sidebar").icon(menu_icon("x")).on_click(move |_, _, cx| {
+                        let _ = this.update(cx, |w, cx| w.unkeep(&path, &kept, cx));
+                    }))
+                    .item(crate::copying::item(copy, place.clone()))
+                }
+            })
+            .into_any_element()
+    }
+
     /// A task an agent proposes: whose agent, its title, Start and Decline;
     /// its prompt in the tooltip.
     fn render_proposal(&self, (id, parent, title, prompt): (u32, PathBuf, String, String), cx: &mut Context<Self>) -> AnyElement {
@@ -2086,6 +2183,7 @@ impl Workspace {
             for ti in paused {
                 list = list.child(self.render_task(pi, ti, Place::Paused, cx));
                 list = self.render_questions(list, pi, ti, QuestionRows::All, cx);
+                list = self.render_kept(list, pi, ti, cx);
             }
         }
         list
@@ -2433,13 +2531,8 @@ impl Workspace {
                         .child(lead),
                 )
             })
-            // A click on a task, current or not, lands in its agent.
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.switch(&click_path, window, cx);
-                if let Some(view) = this.active_view() {
-                    view.update(cx, |t, cx| t.show_view(0, window, cx));
-                }
-            }));
+            // A click on a task, current or not, lands in its agent; with none running, on the tab it was left at.
+            .on_click(cx.listener(move |this, _, window, cx| this.show_task(&click_path, window, cx)));
         // A variant keeps its place in its group.
         // Under Paused, in the order last worked in: not where a drop would put it.
         if place == Place::List && !grouped {

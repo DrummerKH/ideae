@@ -173,6 +173,14 @@ impl TaskEntry {
         self.view.is_none() && self.busy.is_none()
     }
 
+    /// Its tabs shown in the sidebar: the open task's own, else as saved.
+    pub fn kept(&self, cx: &App) -> Vec<state::Kept> {
+        match &self.view {
+            Some(view) => view.read(cx).kept().to_vec(),
+            None => self.session.kept.clone(),
+        }
+    }
+
     /// Its request as a link: added, or brought up to date.
     pub fn set_pr_link(&mut self, pr: &crate::pr::Pr) {
         let link = state::TaskLink { what: "pr".into(), key: format!("#{}", pr.number), url: pr.url.clone(), ..Default::default() };
@@ -3531,7 +3539,37 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Shows the task at `path` with its agent in front.
+    /// A tab shown in the sidebar under its task: the task in view, the tab in front.
+    pub fn show_kept(&mut self, path: &Path, kept: &state::Kept, window: &mut Window, cx: &mut Context<Self>) {
+        if self.find(path).is_none() {
+            return;
+        }
+        self.switch(path, window, cx);
+        // Not switched to (its host still connecting, the task busy): not shown in the task in view instead.
+        if self.active.as_deref() != Some(path) {
+            return;
+        }
+        if let Some(view) = self.active_view() {
+            view.update(cx, |t, cx| t.show_kept(kept, window, cx));
+        }
+    }
+
+    /// No longer shown in the sidebar, from its row there.
+    pub fn unkeep(&mut self, path: &Path, kept: &state::Kept, cx: &mut Context<Self>) {
+        let Some(entry) = self.entry_mut(path) else { return };
+        match entry.view.clone() {
+            Some(view) => view.update(cx, |t, cx| t.unkeep(kept, cx)),
+            None => {
+                entry.session.kept.retain(|k| k.path != kept.path || k.url != kept.url);
+                self.save_later(cx);
+                cx.notify();
+            }
+        }
+    }
+
+    /// Shows the task at `path` with its agent in front; one with no agent
+    /// running (paused, or none of its own) as it was left, the tab last in
+    /// front: its work is a file or a page.
     pub fn focus_task(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
         let Some((pi, ti)) = self.find(path) else { return };
         // A group that is done is looked at as a whole; a variant that asks
@@ -3542,7 +3580,19 @@ impl Workspace {
             let group = entry.group.clone();
             return self.open_group(&group, window, cx);
         }
+        self.show_task(path, window, cx);
+    }
+
+    /// The task in view, its agent in front; one with no agent running as it was left.
+    pub fn show_task(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((pi, ti)) = self.find(path) else { return };
+        let entry = &self.projects[pi].tasks[ti];
+        // A task of the last run not opened yet is not paused: its agent starts as it opens.
+        let agentless = (entry.paused() && !self.coming_back(path)) || entry.view.as_ref().is_some_and(|v| v.read(cx).agentless());
         self.switch(path, window, cx);
+        if agentless {
+            return;
+        }
         if let Some(view) = self.active_view() {
             view.update(cx, |t, cx| t.show_view(0, window, cx));
         }

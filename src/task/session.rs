@@ -11,7 +11,7 @@ impl TaskView {
     /// The tabs and panels, to open the same way after a restart.
     pub fn session(&self, cx: &App) -> crate::state::TaskSession {
         if let Some(session) = &self.restoring {
-            return session.clone();
+            return crate::state::TaskSession { kept: self.kept.clone(), ..session.clone() };
         }
         use crate::state::{TabSession, TaskSession};
         let rel = |path: &std::path::Path| {
@@ -83,6 +83,7 @@ impl TaskView {
             review: self.changes.read(cx).review.clone(),
             viewed: self.viewed.clone(),
             bookmarks: self.all_bookmarks(cx),
+            kept: self.kept.clone(),
             side_panel: self.side[0].map_or(0, |pane| pane as u8),
             side_closed: self.side[0].is_none(),
             side_below: self.side[1].map(|pane| pane as u8),
@@ -92,6 +93,8 @@ impl TaskView {
     /// Opens the tabs of a saved session next to the agent's, once its
     /// files are read off the UI thread.
     pub fn restore(&mut self, session: &crate::state::TaskSession, window: &mut Window, cx: &mut Context<Self>) {
+        self.kept = session.kept.clone();
+        self.check_kept(cx);
         let files: Vec<PathBuf> = session.tabs.iter().filter(|saved| saved.kind == "file").filter_map(|saved| saved.path.as_ref()).map(|path| self.root.join(path)).collect();
         if files.is_empty() {
             return self.restore_read(session, HashMap::new(), window, cx);
@@ -111,6 +114,7 @@ impl TaskView {
                 let Some(session) = this.restoring.take() else { return };
                 this.restore_read(&session, reads, window, cx);
                 this.focus_active(window, cx);
+                this.show_kept_wanted(window, cx);
             });
         })
         .detach();

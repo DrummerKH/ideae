@@ -125,11 +125,16 @@ thread_local! {
 
 /// The icon by its name from `file` or `folder`, for the current theme.
 pub fn icon(name: &'static str, cx: &App) -> impl IntoElement {
+    icon_of(name, px(16.).into(), cx)
+}
+
+/// The same, as large as `size`.
+pub fn icon_of(name: &'static str, size: Length, cx: &App) -> impl IntoElement {
     let dark = Theme::global(cx).mode.is_dark();
     let image = IMAGES.with_borrow_mut(|images| {
         images.entry((name, dark)).or_insert_with(|| Arc::new(Image::from_bytes(ImageFormat::Svg, svg(name, dark).to_vec()))).clone()
     });
-    img(image).size_4().flex_none()
+    img(image).size(size).flex_none()
 }
 
 #[cfg(test)]

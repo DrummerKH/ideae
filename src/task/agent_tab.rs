@@ -383,6 +383,19 @@ impl TaskView {
         self.agent.launch.is_none() || self.agent_ix(Who::Main).is_some()
     }
 
+    /// No agent of its own to show: none to start (a shell in its place),
+    /// or one paused that waits to be started (not one asleep for having
+    /// nothing to do, which wakes when shown).
+    pub fn agentless(&self) -> bool {
+        if self.agent.launch.is_none() {
+            return true;
+        }
+        match self.tabs.iter().find(|t| t.agent == Some(Who::Main)) {
+            None => true,
+            Some(tab) => matches!(tab.kind, TabKind::Asleep) && !self.agent_slept,
+        }
+    }
+
     /// An agent of its own is started and not paused: a task with none to start does not count.
     pub fn agent_is_up(&self) -> bool {
         self.agent.launch.is_some() && self.agent_ix(Who::Main).is_some()

@@ -902,6 +902,33 @@ pub struct TaskSession {
     pub viewed: std::collections::BTreeMap<String, u64>,
     /// Bookmarked lines (0-based) by file, relative to the worktree.
     pub bookmarks: std::collections::BTreeMap<String, Vec<u32>>,
+    /// Tabs shown in the sidebar under the task, as its questions are.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kept: Vec<Kept>,
+}
+
+/// A tab shown in the sidebar under its task (task/kept.rs): a file,
+/// relative to the worktree, or a page; opened again if its tab was closed.
+#[derive(Serialize, Deserialize, Default, Clone, PartialEq, Debug)]
+#[serde(default)]
+pub struct Kept {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// A page's title when it was kept: a file is named by its name.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub title: String,
+}
+
+impl Kept {
+    pub fn name(&self) -> String {
+        match &self.path {
+            Some(path) => path.rsplit(['/', '\\']).next().unwrap_or(path).to_string(),
+            None if !self.title.is_empty() => self.title.clone(),
+            None => self.url.clone().unwrap_or_default(),
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, Default, Clone, PartialEq)]

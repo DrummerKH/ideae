@@ -439,6 +439,8 @@ impl Workspace {
             paused: bool,
             /// A question asked aside in the task, and whether it was closed.
             question: Option<(u32, bool)>,
+            /// A tab of the task shown in the sidebar.
+            kept: Option<crate::state::Kept>,
         }
         let mut tasks: Vec<Row> = Vec::new();
         for (pi, p) in self.projects.iter().enumerate() {
@@ -462,7 +464,19 @@ impl Workspace {
                         (None, true)
                     }
                 };
-                tasks.push(Row { when: t.last_active, path: t.path.clone(), title: self.task_title(pi, ti, cx), detail: detail.join(" · "), project: p.name.clone(), mark, paused, question: None });
+                tasks.push(Row { when: t.last_active, path: t.path.clone(), title: self.task_title(pi, ti, cx), detail: detail.join(" · "), project: p.name.clone(), mark, paused, question: None, kept: None });
+            }
+            // Its tabs shown in the sidebar, as the task's own rows, just after it.
+            for (ti, t) in p.tasks.iter().enumerate() {
+                if t.busy.is_some() || !self.shows(pi, ti) {
+                    continue;
+                }
+                let task = self.task_title(pi, ti, cx);
+                for kept in t.kept(cx) {
+                    let detail = format!("in the sidebar · {} · {task}", p.name);
+                    let project = format!("{} {task}", p.name);
+                    tasks.push(Row { when: t.last_active.saturating_sub(1), path: t.path.clone(), title: kept.name(), detail, project, mark: None, paused: t.paused(), question: None, kept: Some(kept) });
+                }
             }
             // Its questions, open ones with the tasks, closed ones found as archived tasks are.
             for (ti, t) in p.tasks.iter().enumerate() {
@@ -482,7 +496,7 @@ impl Workspace {
                     detail.push_str(&if closed { format!(" · closed {}", crate::sidebar::ago(q.closed)) } else { format!(" · {}", crate::sidebar::ago(when)) });
                     let mark = status.or(Some(("?", hsla(0., 0., 0.55, 1.))));
                     let project = if t.main { p.name.clone() } else { format!("{} {}", p.name, self.task_title(pi, ti, cx)) };
-                    tasks.push(Row { when, path: t.path.clone(), title: format!("? {}", q.title), detail, project, mark, paused: closed, question: Some((q.id, closed)) });
+                    tasks.push(Row { when, path: t.path.clone(), title: format!("? {}", q.title), detail, project, mark, paused: closed, question: Some((q.id, closed)), kept: None });
                 }
             }
         }
@@ -493,17 +507,13 @@ impl Workspace {
             .map(|row| {
                 let this = this.clone();
                 let path = row.path;
-                let question = row.question;
+                let (question, kept) = (row.question, row.kept);
                 let mut entry = Entry::new(row.title, move |window, cx| {
-                    let _ = this.update(cx, |w, cx| match question {
-                        Some((n, false)) => w.show_question(&path, n, window, cx),
-                        Some((n, true)) => w.reopen_question(&path, n, window, cx),
-                        None => {
-                            w.switch(&path, window, cx);
-                            if let Some(view) = w.active_view() {
-                                view.update(cx, |t, cx| t.show_view(0, window, cx));
-                            }
-                        }
+                    let _ = this.update(cx, |w, cx| match (question, &kept) {
+                        (Some((n, false)), _) => w.show_question(&path, n, window, cx),
+                        (Some((n, true)), _) => w.reopen_question(&path, n, window, cx),
+                        (None, Some(kept)) => w.show_kept(&path, kept, window, cx),
+                        (None, None) => w.show_task(&path, window, cx),
                     });
                 })
                 .detail(row.detail);

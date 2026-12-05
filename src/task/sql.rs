@@ -35,6 +35,15 @@ const LOG_KEPT: usize = 400;
 /// Scratch files its menu lists.
 const SCRATCH_LISTED: usize = 12;
 
+/// How a file's last run went: statements of a `.sql`, requests of a `.http`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Outcome {
+    None,
+    Running,
+    Failed,
+    Done,
+}
+
 pub(super) fn is_sql(path: &std::path::Path) -> bool {
     path.extension().and_then(|e| e.to_str()).is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "sql" | "ddl" | "redis"))
 }
@@ -191,6 +200,8 @@ pub(super) struct SqlFile {
     /// Whether the connection as made is encrypted.
     encrypted: bool,
     status: Status,
+    /// How what was last run went, for its row in the sidebar.
+    pub(super) outcome: Outcome,
     session: Option<Session>,
     /// What waits for the connection to be made.
     pending: Option<Vec<(Range<usize>, String)>>,
@@ -269,6 +280,7 @@ impl SqlFile {
             version: None,
             encrypted: false,
             status: Status::Off,
+            outcome: Outcome::None,
             session: None,
             pending: None,
             next_origin: None,
@@ -348,6 +360,9 @@ impl SqlFile {
         self.uncommitted = false;
         self._events = Task::ready(());
         self.status = Status::Off;
+        if self.outcome == Outcome::Running {
+            self.outcome = Outcome::None;
+        }
     }
 
     fn say(&mut self, kind: LogKind, text: impl Into<SharedString>, place: Option<Range<usize>>) {
@@ -1178,9 +1193,11 @@ impl FileView {
         match &sql.session {
             Some(session) if sql.status == Status::Ready => {
                 sql.status = Status::Running;
+                sql.outcome = Outcome::Running;
                 session.run(statements);
             }
             _ => {
+                sql.outcome = Outcome::Running;
                 sql.pending = Some(statements);
                 self.connect(connection, window, cx);
             }
@@ -1190,6 +1207,9 @@ impl FileView {
 
     pub(super) fn stop_statement(&mut self, cx: &mut Context<Self>) {
         let Some(sql) = &mut self.sql else { return };
+        if sql.outcome == Outcome::Running {
+            sql.outcome = Outcome::None;
+        }
         match sql.status {
             Status::Running => {
                 if let Some(session) = &sql.session {
@@ -1298,10 +1318,22 @@ impl FileView {
     }
 
     fn connect(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(connection) = config::find(&id) else { return };
+        // What waited to run does not: its connection is gone, or production is locked.
+        let not_run = |sql: &mut SqlFile| {
+            if sql.outcome == Outcome::Running {
+                sql.outcome = Outcome::Failed;
+            }
+        };
+        let Some(connection) = config::find(&id) else {
+            if let Some(sql) = &mut self.sql {
+                not_run(sql);
+            }
+            return cx.notify();
+        };
         // Not now: the first statement asks, and connects once unlocked.
         if crate::db::guard::may_run(&connection).is_err() {
             if let Some(sql) = &mut self.sql {
+                not_run(sql);
                 sql.session = None;
                 sql.status = Status::Off;
                 sql.say(LogKind::Info, "Production is locked: it connects when a statement runs and you unlock it", None);
@@ -1369,6 +1401,9 @@ impl FileView {
                 }
             }
             Event::Lost(message) => {
+                if sql.outcome == Outcome::Running {
+                    sql.outcome = Outcome::Failed;
+                }
                 sql.next_origin = None;
                 sql.applying = None;
                 if sql.uncommitted {
@@ -1510,6 +1545,7 @@ impl FileView {
                 }
                 sql.say(LogKind::Failed, message, place.or((!statement.is_empty()).then_some(statement)));
                 sql.shown = Tab::Output;
+                sql.outcome = Outcome::Failed;
             }
             Event::Idle { stopped } => {
                 if let Some(ix) = sql.reread.take() {
@@ -1523,6 +1559,9 @@ impl FileView {
                 sql.status = Status::Ready;
                 sql.running.clear();
                 sql.next_origin = None;
+                if sql.outcome == Outcome::Running {
+                    sql.outcome = if stopped { Outcome::None } else { Outcome::Done };
+                }
                 if stopped {
                     if let Some(result) = sql.results.last_mut().filter(|r| r.open) {
                         result.open = false;

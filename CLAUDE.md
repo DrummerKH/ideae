@@ -55,6 +55,7 @@ src/task/          one task, a module: what is private to it is seen by all of i
   pr.rs            pull request feedback
   annotate.rs      git blame by every line, in the gutter
   bookmarks.rs     bookmarked lines: toggle, next/previous, the task's list
+  kept.rs          tabs shown in the sidebar under their task (a file, a page): opened again from there, how a file's last run went, gone files
   change_tree.rs   the changed files as a tree
   file_tree.rs     the Files panel: names colored by git status, ignored folders read when opened
   unicode_tests.rs  everything that cuts text, run at every position of text in many scripts

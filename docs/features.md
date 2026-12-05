@@ -327,6 +327,22 @@ to the closed ones, unless its answer was not read. Once a question was asked, e
 session: the main thread's session, if its id was never told, is found when
 the first question is asked.
 
+## Tabs in the sidebar
+
+**Show in sidebar** in a tab's menu (a file's, a page's) puts it under its
+task in the sidebar, after its questions, with its icon: for a project whose
+work is a `.sql` file or a page more than its agent. A click there brings
+the task and that tab, opened again if it was closed; a click on the task
+itself still goes to its agent. A mark after its name tells how a file's
+last run went (statements of a `.sql`, requests of a `.http`): running,
+failed, gone through. A file deleted or moved is struck through and says so
+when clicked. Its ×, its menu or the tab's **Remove from sidebar** takes it
+away. They are listed in the rail too, and in Recent tasks (Ctrl+E). They do
+not make a project count as at work, and a folded project folds them.
+
+A task with no agent running (paused, or none of its own) opens on the tab
+it was left at, not on its agent's place.
+
 ## Agents that start agents
 
 With Settings → Agents → "Agents may start agents" on (it is on at first; a

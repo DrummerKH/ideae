@@ -117,6 +117,8 @@ mod pr;
 mod replace;
 mod annotate;
 mod bookmarks;
+mod kept;
+pub use kept::KeptState;
 mod change_popup;
 mod file_tree;
 mod strip;
@@ -513,6 +515,8 @@ pub enum TaskEvent {
     Rename,
     /// A language server the user restarts: every task it serves starts it again.
     RestartServer(Arc<crate::lsp::LspClient>),
+    /// A tab was shown in the sidebar, or no longer: the state is saved.
+    Kept,
 }
 
 impl EventEmitter<TaskEvent> for TaskView {}
@@ -581,6 +585,11 @@ pub struct TaskView {
     viewed: BTreeMap<String, u64>,
     /// The bookmarks of files not open, by their path in the worktree.
     bookmarks: BTreeMap<String, Vec<u32>>,
+    /// Tabs shown in the sidebar under the task (kept.rs), which of their files are gone, and one to show once the tabs of before are open.
+    kept: Vec<crate::state::Kept>,
+    kept_gone: HashSet<String>,
+    kept_wanted: Option<crate::state::Kept>,
+    _kept_check: Task<()>,
     /// Files you were in, the latest first, with where the cursor was.
     recent: Vec<(PathBuf, u32, u32)>,
     /// Its pull request, as last seen on GitHub.
@@ -1084,6 +1093,10 @@ impl TaskView {
             commit_key: None,
             viewed: BTreeMap::new(),
             bookmarks: BTreeMap::new(),
+            kept: Vec::new(),
+            kept_gone: HashSet::new(),
+            kept_wanted: None,
+            _kept_check: Task::ready(()),
             port_slot,
             services,
             services_error: None,

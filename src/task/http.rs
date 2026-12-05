@@ -265,6 +265,23 @@ impl FileView {
         self.http.as_ref().is_some_and(|h| h.running.is_some())
     }
 
+    /// How the last request went: not sent, an error status or a test failed, or an answer.
+    pub(super) fn http_outcome(&self) -> super::sql::Outcome {
+        use super::sql::Outcome;
+        let Some(http) = &self.http else { return Outcome::None };
+        if http.running.is_some() {
+            return Outcome::Running;
+        }
+        match http.answers.front() {
+            None => Outcome::None,
+            Some(sent) if sent.tests_failed() => Outcome::Failed,
+            Some(sent) => match &sent.outcome {
+                Ok(answer) if answer.status < 400 => Outcome::Done,
+                _ => Outcome::Failed,
+            },
+        }
+    }
+
     /// The environments near the file, read again: an env file may have changed.
     pub(super) fn load_http_envs(&mut self, cx: &mut Context<Self>) {
         let Some(http) = &mut self.http else { return };

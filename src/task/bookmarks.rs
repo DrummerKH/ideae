@@ -41,7 +41,7 @@ impl FileView {
 }
 
 impl TaskView {
-    fn rel_path(&self, path: &std::path::Path) -> String {
+    pub(super) fn rel_path(&self, path: &std::path::Path) -> String {
         path.strip_prefix(&self.root).unwrap_or(path).to_string_lossy().into_owned()
     }
 
