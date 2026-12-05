@@ -119,13 +119,30 @@ pub const RAIL: Pixels = px(96.);
 pub(crate) struct RailGeom {
     row: std::cell::Cell<Option<Bounds<Pixels>>>,
     whole: std::cell::Cell<Option<Bounds<Pixels>>>,
+    /// Where the pointer was last seen in the window; none once it left it.
+    at: std::cell::Cell<Option<Point<Pixels>>>,
     inside: std::cell::Cell<bool>,
+    /// A whole is shown, and whether this frame drew it.
+    shown: std::cell::Cell<bool>,
+    drawn: std::cell::Cell<bool>,
 }
 
 impl RailGeom {
     fn row_setter(self: &std::rc::Rc<Self>) -> impl FnOnce(Bounds<Pixels>, &mut Window, &mut App) + 'static {
         let geom = self.clone();
         move |bounds, _, _| geom.row.set(Some(bounds))
+    }
+
+    /// The pointer on the row, its whole or the way between them (the whole
+    /// is moved up or down to stay in the window, away from the row's side).
+    fn holds(&self) -> bool {
+        let Some(at) = self.at.get() else {
+            return false;
+        };
+        match (self.row.get(), self.whole.get()) {
+            (Some(row), Some(whole)) => row.union(&whole).contains(&at),
+            (row, whole) => row.or(whole).is_some_and(|b| b.contains(&at)),
+        }
     }
 }
 
@@ -154,7 +171,15 @@ pub(crate) enum Density {
     Comfortable,
 }
 
+thread_local! {
+    /// Rows drawn for a rail's whole: comfortable, whatever the list has, since showing all of a row is its point.
+    static WHOLE_ROWS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 pub(crate) fn density() -> Density {
+    if WHOLE_ROWS.with(std::cell::Cell::get) {
+        return Density::Comfortable;
+    }
     crate::state::with_settings(|s| match s.sidebar_density.as_str() {
         "compact" => Density::Compact,
         "comfortable" => Density::Comfortable,
@@ -662,6 +687,9 @@ impl Workspace {
         } else if !self.sidebar_rail && width < RAIL_BELOW {
             self.sidebar_rail = true;
         }
+        if was != self.sidebar_rail {
+            self.rail_dismiss(cx);
+        }
         if self.sidebar_rail {
             self.rail_width = width.clamp(RAIL_MIN, RAIL_MAX);
         } else {
@@ -719,6 +747,7 @@ impl Workspace {
     /// The rail: a mark for each task that is shown, the one in hand lit,
     /// and how its agent is and how full its context.
     pub fn render_rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        self.rail_geom.drawn.set(false);
         let muted = cx.theme().muted_foreground;
         let dialed = crate::state::with_settings(|s| s.context_dial);
         // The top's buttons stay; under them the rows scroll, as many projects as a laptop's height does not hold.
@@ -855,7 +884,7 @@ impl Workspace {
                     // Folded: how many run in it, and the mark that it opens.
                     .when(folded, |head| head.child(div().flex_none().pl_0p5().child(if running > 0 { format!("{running}▸") } else { "▸".into() })))
                     .on_hover(cx.listener(move |this, hovered: &bool, _, cx| this.rail_hover(RailKey::Project(pi), *hovered, cx)))
-                    .when(self.rail_flyout == Some(RailKey::Project(pi)), |head| head.child(drawn_at(self.rail_geom.row_setter())))
+                    .when(self.rail_shows(RailKey::Project(pi)), |head| head.child(drawn_at(self.rail_geom.row_setter())))
                     .children(self.rail_flyout(RailKey::Project(pi), cx))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.projects[pi].collapsed = !this.projects[pi].collapsed;
@@ -901,9 +930,21 @@ impl Workspace {
                 rail = self.render_rail_questions(rail, pi, ti, QuestionRows::All, "project", cx);
             }
         }
+        // Its row not drawn (paused, archived, folded away, gone with a search): no whole of it either.
+        if self.rail_flyout.is_some() && !self.rail_geom.drawn.get() {
+            let this = cx.weak_entity();
+            cx.defer(move |cx| {
+                let _ = this.update(cx, |this, cx| {
+                    if this.rail_flyout.is_some() && !this.rail_geom.drawn.get() {
+                        this.rail_dismiss(cx);
+                    }
+                });
+            });
+        }
         // Not the whole sidebar over the task for a pointer that rests: the row under it grows, as a dock's icon does.
         v_flex()
             .id("sidebar-rail")
+            .child(self.rail_listener(cx))
             .test_support()
             .size_full()
             .pt_2()
@@ -929,6 +970,44 @@ impl Workspace {
             )
     }
 
+    /// What a row of the rail is of: its key holds places in lists, which
+    /// move as tasks pause, are archived or sorted; a whole shown for one
+    /// is never drawn for another that took its place.
+    fn rail_key_path(&self, key: RailKey) -> Option<&std::path::Path> {
+        match key {
+            RailKey::Task(pi, ti, _) => self.projects.get(pi)?.tasks.get(ti).map(|t| t.path.as_path()),
+            RailKey::Project(pi) => self.projects.get(pi).map(|p| p.path.as_path()),
+        }
+    }
+
+    fn rail_shows(&self, key: RailKey) -> bool {
+        self.rail_flyout == Some(key) && self.rail_key_path(key) == self.rail_flyout_of.as_deref()
+    }
+
+    /// A row's whole shown, or none; where the last one was is forgotten.
+    fn rail_show(&mut self, key: Option<RailKey>, cx: &mut Context<Self>) {
+        self.rail_flyout_of = key.and_then(|k| self.rail_key_path(k).map(std::path::Path::to_path_buf));
+        if self.rail_flyout != key {
+            self.rail_geom.row.set(None);
+            self.rail_geom.whole.set(None);
+        }
+        self.rail_flyout = key;
+        self.rail_geom.shown.set(key.is_some());
+        // Shown for a row under the pointer: on it until a move says otherwise.
+        self.rail_geom.inside.set(key.is_some());
+        cx.notify();
+    }
+
+    /// No whole, and none coming: the pointer went out of the window, a
+    /// click landed elsewhere, the rail scrolled or stopped being one.
+    pub(crate) fn rail_dismiss(&mut self, cx: &mut Context<Self>) {
+        self.rail_flyout_wait = Task::ready(());
+        self.rail_flyout_coming = None;
+        if self.rail_flyout.is_some() {
+            self.rail_show(None, cx);
+        }
+    }
+
     /// The pointer on a row of the rail: the row is shown whole at once
     /// when another was (going down the rail), else after a moment, so a
     /// pointer passing by brings nothing. Off the row that was to come, it
@@ -952,24 +1031,22 @@ impl Workspace {
             }
             return;
         }
-        if self.rail_flyout == Some(key) {
+        if self.rail_shows(key) {
+            self.rail_flyout_wait = Task::ready(());
             return;
         }
-        self.rail_geom.inside.set(true);
         if self.rail_flyout.is_some() {
             self.rail_flyout_wait = Task::ready(());
             self.rail_flyout_coming = None;
-            self.rail_flyout = Some(key);
-            cx.notify();
+            self.rail_show(Some(key), cx);
             return;
         }
         self.rail_flyout_coming = Some(key);
         self.rail_flyout_wait = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(std::time::Duration::from_millis(120)).await;
             let _ = this.update(cx, |this, cx| {
-                this.rail_flyout = Some(key);
                 this.rail_flyout_coming = None;
-                cx.notify();
+                this.rail_show(Some(key), cx);
             });
         });
     }
@@ -978,19 +1055,14 @@ impl Workspace {
     /// from under a pointer that has not moved, so its whole goes too; the
     /// row the pointer is on when the scrolling stops is shown then.
     fn rail_scrolled(&mut self, cx: &mut Context<Self>) {
+        self.rail_dismiss(cx);
         self.rail_scrolling = true;
-        self.rail_flyout_coming = None;
-        if self.rail_flyout.take().is_some() {
-            cx.notify();
-        }
         self.rail_flyout_wait = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(std::time::Duration::from_millis(350)).await;
             let _ = this.update(cx, |this, cx| {
                 this.rail_scrolling = false;
                 if let Some(key) = this.rail_hovered {
-                    this.rail_geom.inside.set(true);
-                    this.rail_flyout = Some(key);
-                    cx.notify();
+                    this.rail_show(Some(key), cx);
                 }
             });
         });
@@ -998,7 +1070,8 @@ impl Workspace {
 
     /// The pointer moved on or off the shown row and its whole: off both
     /// for a moment (the way from one to the other is short) and no menu
-    /// of it up, the whole is gone.
+    /// up, the whole is gone. Where the pointer is then decides, not where
+    /// it was when it left: a menu chosen from, it may be back.
     fn rail_pointer(&mut self, inside: bool, cx: &mut Context<Self>) {
         if self.rail_flyout.is_none() || self.rail_flyout_coming.is_some() {
             return;
@@ -1011,26 +1084,75 @@ impl Workspace {
             cx.background_executor().timer(std::time::Duration::from_millis(180)).await;
             menu_waited_out(cx).await;
             let _ = this.update(cx, |this, cx| {
-                if !this.rail_geom.inside.get() {
-                    this.rail_flyout = None;
-                    cx.notify();
+                if !this.rail_geom.holds() {
+                    this.rail_show(None, cx);
                 }
             });
         });
     }
 
+    /// The rail's ear for the pointer, wherever it is in the window, while a
+    /// row is shown whole: listened to as events go down, before a menu or
+    /// a dialog over the rail can keep one to itself.
+    fn rail_listener(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let (geom, this) = (self.rail_geom.clone(), cx.weak_entity());
+        canvas(|_, _, _| {}, move |_, _, window, _| {
+            let moved = {
+                let (geom, this) = (geom.clone(), this.clone());
+                move |at: Option<Point<Pixels>>, cx: &mut App| {
+                    geom.at.set(at);
+                    if !geom.shown.get() {
+                        return;
+                    }
+                    let inside = geom.holds();
+                    if geom.inside.replace(inside) != inside {
+                        let _ = this.update(cx, |w, cx| w.rail_pointer(inside, cx));
+                    }
+                }
+            };
+            window.on_mouse_event({
+                let moved = moved.clone();
+                move |e: &MouseMoveEvent, phase, _, cx| {
+                    if phase.capture() {
+                        moved(Some(e.position), cx);
+                    }
+                }
+            });
+            window.on_mouse_event(move |_: &MouseExitEvent, phase, _, cx| {
+                if phase.capture() {
+                    moved(None, cx);
+                }
+            });
+            // A click away from it: done with it, unless it is in a menu (one of its own, or chosen from).
+            window.on_mouse_event(move |e: &MouseDownEvent, phase, _, cx| {
+                if !phase.capture() || !geom.shown.get() || gpui_kit::component::menu::context_menu_open() {
+                    return;
+                }
+                geom.at.set(Some(e.position));
+                if !geom.holds() {
+                    let _ = this.update(cx, |w, cx| w.rail_dismiss(cx));
+                }
+            });
+        })
+        .absolute()
+        .size_0()
+    }
+
     /// The row of the list for a row of the rail, over the task at its
     /// place: all of its title, what goes on, its links, its menu.
     fn rail_flyout(&self, key: RailKey, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.rail_flyout != Some(key) {
+        if !self.rail_shows(key) {
             return None;
         }
+        self.rail_geom.drawn.set(true);
+        WHOLE_ROWS.with(|w| w.set(true));
         let whole = match key {
             RailKey::Task(pi, ti, section) => self.render_task(pi, ti, if section == "waiting" { Place::Front } else { Place::List }, cx),
             RailKey::Project(pi) => self.render_project(pi, true, cx),
         };
+        WHOLE_ROWS.with(|w| w.set(false));
         let width = px(320.);
-        let (geom, this) = (self.rail_geom.clone(), cx.weak_entity());
+        let geom = self.rail_geom.clone();
         // Beside the rail at the row's height, not over it: the rest of the rail stays under the pointer.
         Some(
             div().absolute().top_0().left_full().child(deferred(
@@ -1046,24 +1168,7 @@ impl Workspace {
                         .shadow_lg()
                         .overflow_hidden()
                         .occlude()
-                        .child(drawn_at({
-                            let geom = geom.clone();
-                            move |bounds, _, _| geom.whole.set(Some(bounds))
-                        }))
-                        // Every move of the pointer while it is shown, wherever it goes in the window.
-                        .child(canvas(|_, _, _| {}, move |_, _, window, _| {
-                            let (geom, this) = (geom.clone(), this.clone());
-                            window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
-                                if !phase.bubble() {
-                                    return;
-                                }
-                                let on = |b: Option<Bounds<Pixels>>| b.is_some_and(|b| b.contains(&e.position));
-                                let inside = on(geom.row.get()) || on(geom.whole.get());
-                                if geom.inside.replace(inside) != inside {
-                                    let _ = this.update(cx, |w, cx| w.rail_pointer(inside, cx));
-                                }
-                            });
-                        }).absolute().size_0())
+                        .child(drawn_at(move |bounds, _, _| geom.whole.set(Some(bounds))))
                         .child(whole),
                 ),
             )
@@ -1228,7 +1333,7 @@ impl Workspace {
                         })
                         .relative()
                         .on_hover(cx.listener(move |this, hovered: &bool, _, cx| this.rail_hover(key, *hovered, cx)))
-                        .when(self.rail_flyout == Some(key), |row| row.child(drawn_at(self.rail_geom.row_setter())))
+                        .when(self.rail_shows(key), |row| row.child(drawn_at(self.rail_geom.row_setter())))
                         .children(flyout)
                         .on_click(cx.listener(move |this, _, window, cx| {
                             // Gone to a task: the rail did its work, and does not open over it.

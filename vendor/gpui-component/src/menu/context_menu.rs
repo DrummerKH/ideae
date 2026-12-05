@@ -142,6 +142,16 @@ struct ContextMenuSharedState {
     _subscription: Option<Subscription>,
 }
 
+// ideae patch: a menu whose trigger is no longer drawn goes with it, never
+// told dismissed; it is no longer up, and `any_open` must not count it.
+impl Drop for ContextMenuSharedState {
+    fn drop(&mut self) {
+        if self.open {
+            OPEN.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+}
+
 pub struct ContextMenuState {
     element: Option<AnyElement>,
     /// Whether this trigger draws the open menu this frame.

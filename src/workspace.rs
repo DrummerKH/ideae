@@ -347,6 +347,8 @@ pub struct Workspace {
     pub(crate) rail_flyout_coming: Option<crate::sidebar::RailKey>,
     /// Where the shown row of the rail and its whole were drawn, and whether the pointer was last on either.
     pub(crate) rail_geom: std::rc::Rc<crate::sidebar::RailGeom>,
+    /// What the shown row is of: its task's or project's path.
+    pub(crate) rail_flyout_of: Option<std::path::PathBuf>,
     /// The row of the rail under the pointer, and whether the rail is being scrolled.
     pub(crate) rail_hovered: Option<crate::sidebar::RailKey>,
     pub(crate) rail_scrolling: bool,
@@ -921,6 +923,7 @@ impl Workspace {
             rail_flyout_wait: Task::ready(()),
             rail_flyout_coming: None,
             rail_geom: Default::default(),
+            rail_flyout_of: None,
             rail_hovered: None,
             rail_scrolling: false,
             rail_scroll: ScrollHandle::new(),
