@@ -49,7 +49,7 @@ impl AssetSource for Assets {
             "lock-open", "variable", "arrow-down-a-z", "house", "square-plus", "archive-restore", "archive",
             "git-branch-minus", "settings", "message-circle-question-mark", "copy", "folder-open", "square-terminal",
             "pencil", "trash", "file-plus", "pin", "pin-off", "columns-2", "rows-2", "pause", "star", "star-off",
-            "external-link", "rotate-ccw", "git-compare", "eye", "clock", "bot", "git-fork", "minus", "scissors", "clipboard-paste", "lightbulb", "send", "bookmark", "wand-sparkles", "database", "table", "layers", "ellipsis", "search",
+            "external-link", "rotate-ccw", "git-compare", "eye", "clock", "bot", "git-fork", "minus", "scissors", "clipboard-paste", "lightbulb", "send", "bookmark", "wand-sparkles", "database", "table", "layers", "ellipsis", "search", "server",
         );
         Ok(Some(ours.into()))
     }

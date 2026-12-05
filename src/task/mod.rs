@@ -122,6 +122,7 @@ mod file_tree;
 mod strip;
 mod side_tabs;
 mod tell;
+mod server_log;
 use file_tree::*;
 use git_ui::*;
 pub use helpers::*;
@@ -163,6 +164,8 @@ enum TabKind {
     Binary(Entity<BinaryView>),
     /// The worktree against a commit, a branch or a stash: not kept over a restart.
     Diff(Entity<DiffTab>),
+    /// A language server's log: not kept over a restart.
+    ServerLog(Entity<server_log::ServerLogView>),
 }
 
 /// What the menu bar's tab items have to act on.
@@ -508,6 +511,8 @@ pub enum TaskEvent {
     Asked(Asked),
     /// Rename task…, from its agent's tab.
     Rename,
+    /// A language server the user restarts: every task it serves starts it again.
+    RestartServer(Arc<crate::lsp::LspClient>),
 }
 
 impl EventEmitter<TaskEvent> for TaskView {}
@@ -2170,6 +2175,7 @@ impl TaskView {
                         })
                 })
             }
+            Some(TabKind::ServerLog(_)) => self.remove_tab(ix, window, cx),
             Some(TabKind::File(_) | TabKind::Browser(_) | TabKind::Binary(_) | TabKind::Diff(_) | TabKind::Changes | TabKind::History) => {
                 self.remember_closed(ix, cx);
                 self.remove_tab(ix, window, cx)
@@ -3577,7 +3583,7 @@ fn closed_in_bulk(tab: &TabItem, cx: &App) -> bool {
     !tab.pinned
         && match &tab.kind {
             TabKind::File(f) => !f.read(cx).dirty && f.read(cx).saving.is_none() && !f.read(cx).sql_busy() && !f.read(cx).sql_holds(cx),
-            TabKind::Binary(_) | TabKind::Browser(_) | TabKind::Diff(_) | TabKind::Changes | TabKind::History => true,
+            TabKind::Binary(_) | TabKind::Browser(_) | TabKind::Diff(_) | TabKind::ServerLog(_) | TabKind::Changes | TabKind::History => true,
             TabKind::Terminal(_) | TabKind::Chat(_) | TabKind::Asleep => false,
         }
 }

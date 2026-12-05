@@ -1224,7 +1224,8 @@ impl Render for FileView {
                         )
                     })
                     .children(crate::predict::badge(cx))
-                    .child(
+                    .child({
+                        let chip =
                         div()
                             .id("lsp-status")
                             .flex_none()
@@ -1249,8 +1250,26 @@ impl Render for FileView {
                                 format!("installing {}…", self.lsp_missing.unwrap_or_default())
                             } else {
                                 self.status_text()
-                            }),
-                    )
+                            });
+                        match self.lsp_client.clone() {
+                            // What it said and starting it again, from its mark.
+                            Some(client) => {
+                                let task = self.task.clone();
+                                Button::new("lsp-menu").xsmall().ghost().child(chip).dropdown_menu(move |menu, _, _| {
+                                    let (log_task, log_client) = (task.clone(), client.clone());
+                                    let (restart_task, restart_client) = (task.clone(), client.clone());
+                                    menu.item(gpui_kit::component::menu::PopupMenuItem::new("Show Server Log").on_click(move |_, window, cx| {
+                                        let _ = log_task.update(cx, |t, cx| t.show_log_of(&log_client, window, cx));
+                                    }))
+                                    .item(gpui_kit::component::menu::PopupMenuItem::new("Restart Server").on_click(move |_, _, cx| {
+                                        let _ = restart_task.update(cx, |t, cx| t.restart_client(&restart_client, cx));
+                                    }))
+                                })
+                                .into_any_element()
+                            }
+                            None => chip.into_any_element(),
+                        }
+                    })
                     .when(self.lsp_unlicensed && self.lsp_ok == Some(true), |header| {
                         header.child(
                             Button::new("lsp-licence")

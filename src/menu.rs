@@ -908,6 +908,9 @@ fn menus(shown: Shown) -> Vec<Menu> {
             task(TaskCommand::NewTerminal),
             task(TaskCommand::RestartAgent),
             sep(),
+            task(TaskCommand::ServerLog),
+            task(TaskCommand::RestartServer),
+            sep(),
             task(TaskCommand::StartServices),
             task(TaskCommand::StopServices),
             sep(),
@@ -1013,7 +1016,7 @@ mod tests {
     /// Every item has an action, and no menu says the same thing twice.
     #[test]
     fn the_menus_are_made() {
-        let menus = super::menus(Shown { projects: true, project: true, task: Some(InHand { main: false, remote: false, side: false, ready: true, grouped: true, starred: false, open: true, agent: true, agent_ended: true, closable: true, file: true, back: true, forward: true, reopen: true, services: true, services_running: true, services_waiting: true, git: [true; 9], front: Some(FrontTab::Agent), panels: [false; 7] }), spaces: vec![("w".into(), "Work".into())], ..Default::default() });
+        let menus = super::menus(Shown { projects: true, project: true, task: Some(InHand { main: false, remote: false, side: false, ready: true, grouped: true, starred: false, open: true, agent: true, agent_ended: true, closable: true, file: true, back: true, forward: true, reopen: true, servers: false, services: true, services_running: true, services_waiting: true, git: [true; 9], front: Some(FrontTab::Agent), panels: [false; 7] }), spaces: vec![("w".into(), "Work".into())], ..Default::default() });
         let titles: Vec<_> = menus.iter().map(|m| m.name.as_ref()).collect();
         // Linux and Windows have no menu named after the app: its items are in File and Help.
         assert_eq!(titles[usize::from(cfg!(target_os = "macos"))..], ["File", "Edit", "View", "Navigate", "Task", "Git", "Window", "Help"]);
@@ -1061,7 +1064,7 @@ mod tests {
         assert!(!live(&none, "Task", "Rename Task…") && !live(&none, "Git", "Commit…") && !live(&none, "Task", "Star Task"));
         assert!(!live(&none, "File", "Archive Merged Tasks…") && !live(&none, "File", "New Task…") && !live(&none, "View", "Agent Tab"));
 
-        let task = InHand { main: false, remote: false, side: false, ready: true, grouped: false, starred: true, open: true, agent: true, agent_ended: false, closable: true, file: false, back: false, forward: false, reopen: false, services: true, services_running: false, services_waiting: true, git: [true; 9], front: Some(FrontTab::Agent), panels: [false; 7] };
+        let task = InHand { main: false, remote: false, side: false, ready: true, grouped: false, starred: true, open: true, agent: true, agent_ended: false, closable: true, file: false, back: false, forward: false, reopen: false, servers: false, services: true, services_running: false, services_waiting: true, git: [true; 9], front: Some(FrontTab::Agent), panels: [false; 7] };
         let one = super::menus(Shown { task: Some(task), projects: true, project: true, ..Default::default() });
         assert!(live(&one, "File", "New Task…") && live(&one, "View", "Agent Tab") && live(&one, "Task", "Unstar Task") && live(&one, "Task", "Archive Task") && live(&one, "Git", "Pull"));
         assert!(!live(&one, "Task", "Stop All in Run Panel"));
@@ -1155,7 +1158,7 @@ mod bar {
     }
 
     fn task() -> InHand {
-        InHand { main: true, remote: false, side: false, ready: true, grouped: false, starred: false, open: true, agent: true, agent_ended: false, closable: true, file: false, back: false, forward: false, reopen: false, services: false, services_running: false, services_waiting: false, git: [true; 9], front: None, panels: [false; 7] }
+        InHand { main: true, remote: false, side: false, ready: true, grouped: false, starred: false, open: true, agent: true, agent_ended: false, closable: true, file: false, back: false, forward: false, reopen: false, servers: false, services: false, services_running: false, services_waiting: false, git: [true; 9], front: None, panels: [false; 7] }
     }
 
     fn click_label(window: &mut Window, label: &str, cx: &mut gpui_kit::App) {

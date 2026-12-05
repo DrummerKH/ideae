@@ -205,3 +205,17 @@ fn a_terminal_title_loses_its_turning_mark_only() {
         let _ = short_title(rest);
     }
 }
+
+#[test]
+fn a_language_server_s_log_cuts_long_lines_at_a_character() {
+    // Cut at every length of the text: each line kept whole up to a character.
+    for at in places(TEXT) {
+        let log = crate::lsp_log::ServerLog::default();
+        let mut line = TEXT.replace('\n', " ").repeat(400);
+        line.push_str(TEXT.get(..at).unwrap_or_default());
+        log.add(&line);
+        for kept in log.since(0).lines {
+            assert!(kept.chars().count() < line.chars().count() + 16);
+        }
+    }
+}

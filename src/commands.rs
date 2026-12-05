@@ -29,6 +29,8 @@ pub enum TaskCommand {
     RemoveSide,
     CompareWithBranch,
     CompareThisFile,
+    ServerLog,
+    RestartServer,
 }
 
 impl TaskCommand {
@@ -55,6 +57,8 @@ impl TaskCommand {
             RemoveSide => "Remove Agent's Worktree",
             CompareWithBranch => "Compare with Branch, Tag, or Commit…",
             CompareThisFile => "Compare This File with…",
+            ServerLog => "Language Server Log",
+            RestartServer => "Restart Language Server",
         }
     }
 
@@ -68,6 +72,8 @@ impl TaskCommand {
             Archive => "task: it goes into the archive, to be restored",
             Defer => "task: archived and kept, back on a day you choose",
             RemoveSide => "task: a worktree the agent made for itself",
+            ServerLog => "task: what the file's server printed; another of the task's servers chosen in the tab",
+            RestartServer => "task: the file's server, for every task of the project it serves",
             _ => "task",
         }
     }
@@ -181,6 +187,8 @@ pub struct InHand {
     pub(crate) forward: bool,
     pub(crate) reopen: bool,
     pub(crate) services: bool,
+    /// Language servers run in it.
+    pub(crate) servers: bool,
     pub(crate) services_running: bool,
     pub(crate) services_waiting: bool,
     pub(crate) git: [bool; GitCommand::ALL.len()],
@@ -209,6 +217,7 @@ impl InHand {
             forward: false,
             reopen: false,
             services: false,
+            servers: false,
             services_running: false,
             services_waiting: false,
             git: [false; GitCommand::ALL.len()],
@@ -232,6 +241,7 @@ impl InHand {
             agent: view.has_agent(),
             agent_ended: view.agent_restartable(cx),
             services: view.has_services(),
+            servers: view.has_language_servers(),
             services_running: running,
             services_waiting: waiting,
             git: GitCommand::ALL.map(|what| view.git_can(what)),
@@ -255,6 +265,7 @@ impl InHand {
             StopServices => self.services_running,
             CompareThisFile => self.file,
             CompareWithBranch => self.open,
+            ServerLog | RestartServer => self.open && self.servers,
             NewTerminal | NewBrowserTab | NewUserBrowserTab | Pause => self.open,
         }
     }
@@ -321,6 +332,8 @@ impl Workspace {
             StopServices => in_view(crate::task::TaskView::stop_services, window, cx),
             CompareWithBranch => in_view(|t, window, cx| t.compare_with_dialog(None, window, cx), window, cx),
             CompareThisFile => in_view(crate::task::TaskView::compare_open_file, window, cx),
+            ServerLog => in_view(|t, window, cx| t.show_server_log(None, window, cx), window, cx),
+            RestartServer => in_view(|t, _, cx| t.restart_language_server(None, cx), window, cx),
             Star => self.toggle_star(&path, cx),
             CopyTitle => {
                 if let Some((pi, ti)) = self.find(&path) {

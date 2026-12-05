@@ -316,6 +316,13 @@ impl Workspace {
         if let TaskEvent::Asked(asked) = event {
             return self.on_asked(view, asked, window, cx);
         }
+        if let TaskEvent::RestartServer(client) = event {
+            client.end_for_restart();
+            for view in self.views() {
+                view.update(cx, |t, cx| t.restart_server(client, window, cx));
+            }
+            return;
+        }
         if let TaskEvent::KeepBranch(branch) = event {
             let root = view.read(cx).root.clone();
             if let Some((pi, _)) = self.find(&root) {

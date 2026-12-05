@@ -59,7 +59,7 @@ impl TaskView {
                         s.path = Some(rel(&view.read(cx).path));
                     }
                     // Asked for once: the restart opens without it.
-                    TabKind::Diff(_) => s.kind = "diff".into(),
+                    TabKind::Diff(_) | TabKind::ServerLog(_) => s.kind = "diff".into(),
                     TabKind::Browser(view) => {
                         // A tab of the user's browser: opened again in the browser of the project's space then.
                         s.kind = if view.read(cx).is_user() { "user-browser" } else { "browser" }.into();
@@ -472,6 +472,21 @@ impl TaskView {
     /// the new one.
     pub fn restart_lost_language_servers(&mut self, cx: &mut Context<Self>) {
         let lost: Vec<_> = self.lsp.entries().into_iter().filter(|(key, client)| client.is_gone() && crate::lsp_share::may_restart(key.0, client)).collect();
+        self.start_again(lost, cx);
+    }
+
+    /// The user restarted this server: its files here join the new one, and a log tab follows it.
+    pub fn restart_server(&mut self, client: &Arc<crate::lsp::LspClient>, window: &mut Window, cx: &mut Context<Self>) {
+        let ended: Vec<_> = self.lsp.entries().into_iter().filter(|(_, c)| Arc::ptr_eq(c, client)).collect();
+        if ended.is_empty() {
+            return;
+        }
+        // Its log tab follows the new one by itself (server_log.rs).
+        let _ = window;
+        self.start_again(ended, cx);
+    }
+
+    fn start_again(&mut self, lost: Vec<((&'static str, PathBuf), Arc<crate::lsp::LspClient>)>, cx: &mut Context<Self>) {
         for (key, client) in lost {
             self.lsp.remove(&key);
             self.lsp_unused.remove(&key);

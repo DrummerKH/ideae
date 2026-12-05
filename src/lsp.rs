@@ -154,6 +154,16 @@ pub struct LspClient {
     gone: Arc<AtomicBool>,
     /// The editor's columns and the server's, when they are not the same.
     columns: Arc<crate::lsp_columns::Columns>,
+    /// What it said beside its answers, for its log tab.
+    pub log: Arc<crate::lsp_log::ServerLog>,
+    /// How long its answer to `initialize` is waited for.
+    init_wait: Duration,
+}
+
+/// A JVM server's first start reads a platform and imports the build: its
+/// answer to `initialize` comes late, more so on a Mac checking new jars.
+fn init_wait(program: &str) -> Duration {
+    Duration::from_secs(if matches!(program, "kotlin-lsp" | "jdtls") { 120 } else { 30 })
 }
 
 /// Folders whose reading has not ended, and since when.
@@ -664,6 +674,12 @@ impl LspClient {
         sharing: Option<crate::lsp_share::Share>,
         init_options: Value,
     ) -> Result<Arc<Self>> {
+        let log: Arc<crate::lsp_log::ServerLog> = Arc::default();
+        let words: Vec<String> = std::iter::once(executable.display().to_string()).chain(args.iter().map(|a| a.to_string())).collect();
+        log.add(&format!("ideae: starting {} in {}", words.join(" "), cwd.display()));
+        if crate::hosts::is_remote(root) {
+            log.add("ideae: it runs on the task's host; what it prints there is not shown here");
+        }
         // A remote task's: on its host, through its daemon.
         #[cfg(unix)]
         let there = if crate::hosts::is_remote(root) { Some(crate::lsp_remote::start(program, executable, args, root, cwd).with_context(|| format!("starting {program} there"))?) } else { None };
@@ -679,7 +695,7 @@ impl LspClient {
                     crate::lsp_install::update_jdtls_launcher(executable);
                 }
                 let mut command = crate::procs::command(executable);
-                command.args(args).args(project_args(program, root)).envs(server_env(program)).current_dir(cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+                command.args(args).args(project_args(program, root)).envs(server_env(program)).current_dir(cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
                 // A group of its own: what it starts (cargo check, a proc-macro
                 // server, tsserver) is ended with it, not left to notice.
                 #[cfg(unix)]
@@ -688,6 +704,9 @@ impl LspClient {
                 let mut child = crate::procs::spawn_tied(&mut command).with_context(|| format!("starting {program}"))?;
                 let stdin = child.stdin.take().expect("piped stdin");
                 let stdout = child.stdout.take().expect("piped stdout");
+                if let Some(stderr) = child.stderr.take() {
+                    crate::lsp_log::follow(stderr, log.clone(), program);
+                }
                 (Box::new(stdin), Box::new(stdout), Some(child), None)
             }
         };
@@ -712,13 +731,15 @@ impl LspClient {
         let reader_warming = warming.clone();
         let gone = Arc::new(AtomicBool::new(false));
         let reader_gone = gone.clone();
+        let reader_log = log.clone();
         let columns: Arc<crate::lsp_columns::Columns> = Arc::default();
         let reader_columns = columns.clone();
         thread::Builder::new()
             .name(format!("lsp-read-{program}"))
             .spawn(move || {
-                read_loop(stdout, reader_out, reader_pending, reader_progress, reader_import, reader_problems, reader_opened, reader_commanded, reader_settings, reader_warming, reader_columns);
+                read_loop(stdout, reader_out, reader_pending, reader_progress, reader_import, reader_problems, reader_opened, reader_commanded, reader_settings, reader_warming, reader_columns, &reader_log);
                 reader_gone.store(true, Ordering::Relaxed);
+                reader_log.add("ideae: the server ended");
             })?;
 
         let client = Arc::new(Self {
@@ -742,6 +763,8 @@ impl LspClient {
             borrowed: Mutex::new(HashSet::new()),
             gone,
             columns,
+            log,
+            init_wait: init_wait(program),
         });
 
         let init = client.clone();
@@ -750,9 +773,14 @@ impl LspClient {
         thread::Builder::new()
             .name(format!("lsp-init-{program}"))
             .spawn(move || {
+                let asked = std::time::Instant::now();
                 let result = init.initialize(&root, init_options, &told).map_err(|e| e.to_string());
-                if result.is_ok() {
-                    let _ = init.out.send(Out::Ready);
+                match &result {
+                    Ok(()) => {
+                        init.log.add(&format!("ideae: initialized in {:.1} s", asked.elapsed().as_secs_f32()));
+                        let _ = init.out.send(Out::Ready);
+                    }
+                    Err(e) => init.log.add(&format!("ideae: initialize failed after {:.1} s: {e}", asked.elapsed().as_secs_f32())),
                 }
                 let (lock, cvar) = &init.ready;
                 *lock.lock().unwrap() = Some(result);
@@ -764,8 +792,8 @@ impl LspClient {
     fn initialize(&self, root: &Path, init_options: Value, settings: &Value) -> Result<()> {
         let uri = path_to_uri(root);
         let name = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let answer = self.request(
-            true,
+        let answer = self.request_within(
+            self.init_wait,
             "initialize",
             json!({
                 "processId": std::process::id(),
@@ -838,7 +866,7 @@ impl LspClient {
         let (lock, cvar) = &self.ready;
         let guard = lock.lock().unwrap();
         let (guard, _) = cvar
-            .wait_timeout_while(guard, Duration::from_secs(60), |r| r.is_none())
+            .wait_timeout_while(guard, self.init_wait + Duration::from_secs(30), |r| r.is_none())
             .unwrap();
         match guard.as_ref() {
             Some(Ok(())) => Ok(()),
@@ -1351,13 +1379,22 @@ impl LspClient {
 
     /// `early`: part of the handshake, sent before the server is ready.
     fn request(&self, early: bool, method: &str, params: Value) -> Result<Value> {
+        self.ask(early, Duration::from_secs(30), method, params)
+    }
+
+    /// Part of the handshake, waited for as long as `wait`.
+    fn request_within(&self, wait: Duration, method: &str, params: Value) -> Result<Value> {
+        self.ask(true, wait, method, params)
+    }
+
+    fn ask(&self, early: bool, wait: Duration, method: &str, params: Value) -> Result<Value> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = mpsc::channel();
         self.pending.lock().unwrap().insert(id, tx);
         let message = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
         let sent = self.send(if early { Out::Now(message) } else { Out::Later(message) });
         // Ends at once when the server is gone: the reader drops what waits.
-        let result = sent.and_then(|()| rx.recv_timeout(Duration::from_secs(30)).map_err(|_| anyhow!("{method}: no response")));
+        let result = sent.and_then(|()| rx.recv_timeout(wait).map_err(|_| anyhow!("{method}: no response in {} s (its log says what it did)", wait.as_secs())));
         self.pending.lock().unwrap().remove(&id);
         result?
     }
@@ -1373,8 +1410,19 @@ impl LspClient {
 }
 
 impl LspClient {
+    /// Ended to be started again: taken as gone at once, so that no task
+    /// joins it while it ends.
+    pub fn end_for_restart(&self) {
+        self.log.add("ideae: restarting it; a new one starts for the open files, else when a file of it is opened or an agent asks");
+        self.gone.store(true, Ordering::Relaxed);
+        self.shut_down();
+    }
+
     /// Ends the server now, even while files still hold the client.
     pub fn shut_down(&self) {
+        if !self.is_gone() {
+            self.log.add("ideae: stopping it");
+        }
         if let Some(stop) = self.stop_there.lock().unwrap().take() {
             stop();
         }
@@ -1653,8 +1701,9 @@ fn read_loop(
     settings: Value,
     warming: Warming,
     columns: Arc<crate::lsp_columns::Columns>,
+    log: &crate::lsp_log::ServerLog,
 ) {
-    read_messages(stdout, out, &pending, progress, import, problems, opened, &commanded, &settings, &warming, &columns);
+    read_messages(stdout, out, &pending, progress, import, problems, opened, &commanded, &settings, &warming, &columns, log);
     // The server is gone: what waits for its answer need not wait out its time.
     pending.lock().unwrap().clear();
 }
@@ -1672,6 +1721,7 @@ fn read_messages(
     settings: &Value,
     warming: &Warming,
     columns: &crate::lsp_columns::Columns,
+    log: &crate::lsp_log::ServerLog,
 ) {
     let mut reader = BufReader::new(stdout);
     loop {
@@ -1771,6 +1821,16 @@ fn read_messages(
                     _ => {}
                 }
             }
+            (None, Some(method)) if method == "window/logMessage" || method == "window/showMessage" => {
+                let params = &message["params"];
+                let kind = match params["type"].as_i64() {
+                    Some(1) => "error",
+                    Some(2) => "warning",
+                    Some(3) => "info",
+                    _ => "log",
+                };
+                log.add(&format!("[{kind}] {}", params["message"].as_str().unwrap_or_default()));
+            }
             // kotlin-lsp tells how its import of the Gradle or Maven build went.
             (None, Some(method)) if method == "intellij/importLog" => {
                 let params = &message["params"];
@@ -1779,6 +1839,7 @@ fn read_messages(
                     import.log.clear();
                 }
                 let text = params["message"].as_str().unwrap_or_default();
+                log.add(&format!("[import] {}", text.trim_end()));
                 if params["type"].as_i64().is_some_and(|t| t <= 2) && !text.starts_with('\t') && import.log.len() < 200 {
                     import.log.push(text.trim_end().to_string());
                 }

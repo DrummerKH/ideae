@@ -48,6 +48,7 @@ mod lsp;
 #[cfg(unix)]
 mod lsp_remote;
 mod lsp_columns;
+mod lsp_log;
 #[cfg(target_os = "macos")]
 mod mac_notify;
 mod lsp_install;

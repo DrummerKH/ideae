@@ -207,6 +207,7 @@ impl TaskView {
             Some(TabKind::Browser(view)) => view.clone().into_any_element(),
             Some(TabKind::Binary(view)) => view.clone().into_any_element(),
             Some(TabKind::Diff(view)) => view.clone().into_any_element(),
+            Some(TabKind::ServerLog(view)) => view.clone().into_any_element(),
             None => div().into_any_element(),
         }
     }
