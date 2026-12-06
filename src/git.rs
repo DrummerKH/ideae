@@ -2500,25 +2500,103 @@ pub fn pull_conflicts(root: &Path) -> Option<Vec<String>> {
 fn merge_conflicts(root: &Path, base: Option<&str>, theirs: &str) -> Option<Vec<String>> {
     let written = worktree_commit(root)?;
     let mine = written.as_str();
-    let merge_tree = |extra: &[&str], mine: &str, theirs: &str| {
-        let mut merge = crate::procs::command("git");
-        merge.current_dir(root).args(["-c", "core.quotePath=false", "merge-tree", "--write-tree", "--name-only", "--no-messages"]);
-        merge.args(extra).args([mine, theirs]).output().ok()
-    };
     let merged = match base {
-        None => merge_tree(&[], mine, theirs)?,
-        Some(base) => match merge_tree(&["--merge-base", base], mine, theirs) {
+        None => merge_tree(root, &[], mine, theirs)?,
+        Some(base) => match merge_tree(root, &["--merge-base", base], mine, theirs) {
             // Git before 2.40 (macOS's own) has no --merge-base: the two sides
             // made children of the base alone, which is then theirs in common.
             Some(merged) if merged.status.code() != Some(129) => merged,
-            _ => merge_tree(&[], &on_base(root, mine, base)?, &on_base(root, theirs, base)?)?,
+            _ => merge_tree(root, &[], &on_base(root, mine, base)?, &on_base(root, theirs, base)?)?,
         },
     };
+    tree_conflicts(&merged)
+}
+
+fn merge_tree(root: &Path, extra: &[&str], mine: &str, theirs: &str) -> Option<std::process::Output> {
+    let mut merge = crate::procs::command("git");
+    merge.current_dir(root).args(["-c", "core.quotePath=false", "merge-tree", "--write-tree", "--name-only", "--no-messages"]);
+    merge.args(extra).args([mine, theirs]).output().ok()
+}
+
+/// What `merge_tree` could not merge: none when it merged, None when git
+/// could not tell.
+fn tree_conflicts(merged: &std::process::Output) -> Option<Vec<String>> {
     match merged.status.code() {
         Some(0) => Some(Vec::new()),
         // The tree it made, then the files it could not merge.
-        Some(1) => Some(String::from_utf8_lossy(&merged.stdout).lines().skip(1).filter(|line| !line.is_empty()).map(str::to_string).collect()),
+        Some(1) => {
+            let files: std::collections::BTreeSet<String> = String::from_utf8_lossy(&merged.stdout).lines().skip(1).filter(|line| !line.is_empty()).map(str::to_string).collect();
+            Some(files.into_iter().collect())
+        }
         _ => None,
+    }
+}
+
+/// Which files two worktrees of one repository would conflict in, were
+/// they merged as they are now: what is not committed counts as on disk,
+/// files git does not follow yet too. A worktree is written down again
+/// only when its index, its HEAD or one of the files it shares moved, two
+/// such writings merged again only when one of them is new.
+#[derive(Default)]
+pub struct ClashCache {
+    /// Each worktree's writing: what it was made of, and its commit.
+    made: std::collections::HashMap<PathBuf, (Vec<Stamp>, Option<String>)>,
+    merged: std::collections::HashMap<(String, String), Arc<Vec<String>>>,
+}
+
+impl ClashCache {
+    /// `pairs`: two worktrees and the files both changed. Back, for each
+    /// pair: the files that would conflict, None when git cannot tell
+    /// (before 2.38).
+    pub fn read(&mut self, pairs: &[(PathBuf, PathBuf, Arc<Vec<String>>)]) -> Vec<Option<Arc<Vec<String>>>> {
+        let mut shares: std::collections::HashMap<&Path, std::collections::BTreeSet<&str>> = Default::default();
+        for (a, b, files) in pairs {
+            for at in [a, b] {
+                shares.entry(at.as_path()).or_default().extend(files.iter().map(String::as_str));
+            }
+        }
+        self.made.retain(|path, _| shares.contains_key(path.as_path()));
+        for (path, files) in &shares {
+            let dir = git_dir_of(path);
+            let at = |name: &str| dir.as_ref().and_then(|dir| stamp(&dir.join(name)));
+            let mut key = vec![at("index"), at("HEAD"), at("logs/HEAD")];
+            key.extend(files.iter().map(|file| stamp(&path.join(file))));
+            if self.made.get(*path).is_some_and(|(seen, commit)| *seen == key && commit.is_some()) {
+                continue;
+            }
+            // A clean worktree's writing is its HEAD, named so only there.
+            let commit = worktree_snapshot(path, true).and_then(|made| match made.as_str() {
+                "HEAD" => git(path, &["rev-parse", "HEAD"]).map(|oid| oid.trim().to_string()).filter(|oid| !oid.is_empty()),
+                _ => Some(made),
+            });
+            self.made.insert(path.to_path_buf(), (key, commit));
+        }
+        let commit = |path: &PathBuf| self.made.get(path).and_then(|(_, commit)| commit.clone());
+        let wanted: Vec<Option<(String, String)>> = pairs.iter().map(|(a, b, _)| Some((commit(a)?, commit(b)?))).collect();
+        self.merged.retain(|key, _| wanted.iter().flatten().any(|w| w == key));
+        let mut found = Vec::new();
+        for ((a, b, _), key) in pairs.iter().zip(wanted) {
+            let Some(key) = key else {
+                found.push(None);
+                continue;
+            };
+            if let Some(seen) = self.merged.get(&key) {
+                found.push(Some(seen.clone()));
+                continue;
+            }
+            let merged = merge_tree(a, &[], &key.0, &key.1);
+            if merged.as_ref().and_then(|merged| merged.status.code()) == Some(128) {
+                // A writing pruned by gc: made again next time.
+                self.made.remove(a);
+                self.made.remove(b);
+            }
+            let conflicts = merged.as_ref().and_then(tree_conflicts).map(Arc::new);
+            if let Some(conflicts) = &conflicts {
+                self.merged.insert(key, conflicts.clone());
+            }
+            found.push(conflicts);
+        }
+        found
     }
 }
 
@@ -3226,6 +3304,30 @@ mod pull_tests {
         std::fs::write(task.join("b"), "b").unwrap();
         assert!(std::process::Command::new("sh").arg("-ec").arg("git add b; git -c user.email=t@t -c user.name=t commit -qm own").current_dir(&task).status().unwrap().success());
         assert_eq!(crate::archive::unpushed(&task).len(), 1, "its own commit");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn two_tasks_are_merged_as_they_are_for_their_conflicts() {
+        let base = setup("clash");
+        sh(&base, "cd a; printf '1\\n2\\n3\\n4\\n5\\n6\\n7\\n8\\n' > g.txt; git add g.txt; git commit -qm g
+            git worktree add -q ../t1 -b t1; git worktree add -q ../t2 -b t2
+            cd ../t2; sed -i.bak 1s/one/theirs/ f.txt; sed -i.bak 8s/8/eight/ g.txt; rm *.bak; git commit -qam t2
+            cd ../t1; sed -i.bak 1s/one/mine/ f.txt; sed -i.bak 1s/1/first/ g.txt; rm *.bak; echo same > n.txt
+            cd ../t2; echo other > n.txt");
+        let (t1, t2) = (base.join("t1"), base.join("t2"));
+        let files = std::sync::Arc::new(vec!["f.txt".to_string(), "g.txt".to_string(), "n.txt".to_string()]);
+        let pairs = [(t1.clone(), t2.clone(), files)];
+        let mut cache = super::ClashCache::default();
+        // Not committed in t1, committed in t2; a new file in both, not followed by git.
+        let found = cache.read(&pairs);
+        assert_eq!(found[0].as_deref().map(Vec::as_slice), Some(&["f.txt".to_string(), "n.txt".to_string()][..]), "g.txt merges: its lines apart");
+        let made = cache.made.get(&t1).cloned();
+        let again = cache.read(&pairs);
+        assert!(std::sync::Arc::ptr_eq(again[0].as_ref().unwrap(), found[0].as_ref().unwrap()), "nothing moved: merged once");
+        assert_eq!(cache.made.get(&t1).cloned(), made, "nor written again");
+        sh(&base, "cd t1; git checkout -q f.txt; echo other > n.txt");
+        assert_eq!(cache.read(&pairs)[0].as_deref().map(Vec::len), Some(0), "the file put back: nothing in conflict");
         let _ = std::fs::remove_dir_all(&base);
     }
 

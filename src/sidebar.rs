@@ -2340,7 +2340,7 @@ impl Workspace {
             agent.shown_said().map(|said| (said.lead.clone(), asks))
         });
         let pr = t.pr.clone().filter(|_| pr_status);
-        let overlaps = self.overlaps(project, &path);
+        let overlaps = self.overlaps(&path);
         let whole_branch = t.branch.clone();
 
         let grouped = !t.group.is_empty();
@@ -2434,7 +2434,7 @@ impl Workspace {
             .when(density != Density::Compact, |s| {
                 let line = || h_flex().pl(spx(18.)).gap_1p5().min_w_0().h(spx(15.)).text_size(spx(11.)).line_height(spx(15.));
                 // Comfortable, the links (request, ticket, checks) are a line of their own, cut by nothing.
-                let links = pr.is_some() || ticket.is_some() || !overlaps.is_empty() || !auto_marks.is_empty();
+                let links = pr.is_some() || ticket.is_some() || overlaps.is_some() || !auto_marks.is_empty();
                 let chips = |row: Div| {
                     row
                         .when_some(pr, |row, pr| {
@@ -2497,28 +2497,29 @@ impl Workspace {
                                     }),
                             )
                         })
-                        .when(!overlaps.is_empty(), |row| {
-                            let files: std::collections::BTreeSet<&String> = overlaps.iter().flat_map(|(_, f)| f).collect();
-                            let n = files.len();
-                            let tip = overlaps
-                                .iter()
-                                .map(|(task, files)| {
-                                    let mut list = files.iter().take(8).cloned().collect::<Vec<_>>().join("\n  ");
-                                    if files.len() > 8 {
-                                        list.push_str(&format!("\n  … {} more", files.len() - 8));
-                                    }
-                                    format!("Also changed in {task}:\n  {list}")
-                                })
-                                .collect::<Vec<_>>()
-                                .join("\n");
+                        .when_some(overlaps, |row, overlaps| {
+                            // Merges cleanly: told, and quietly. Would conflict: red, those counted.
+                            let (alarm, warn) = (gpui_kit::red(), hsla(0.11, 0.8, 0.5, 1.));
+                            let (n, clashing) = (overlaps.files, overlaps.conflicts);
+                            let workspace = cx.weak_entity();
                             row.child(
-                                div()
+                                h_flex()
                                     .id(SharedString::from(format!("overlap-{}", path.display())))
                                     .flex_none()
-                                    .text_color(hsla(0.11, 0.8, 0.5, 1.))
-                                    .child(format!("⇄ {n}"))
+                                    .gap_1()
+                                    .when_some(clashing.filter(|k| *k > 0), |chip, k| chip.child(div().text_color(alarm).child(format!("⚠ {k}"))))
+                                    .when(clashing.is_none_or(|k| k < n), |chip| {
+                                        chip.child(div().text_color(if clashing.is_some() { muted } else { warn }).child(format!("⇄ {n}")))
+                                    })
                                     .tooltip(move |window, cx| {
-                                        gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+                                        let label = |task: &std::path::Path| {
+                                            workspace
+                                                .upgrade()
+                                                .and_then(|w| w.read(cx).find(task).map(|(pi, ti)| w.read(cx).projects[pi].tasks[ti].label()))
+                                                .unwrap_or_else(|| task.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
+                                        };
+                                        let tip = overlaps.tip(label);
+                                        gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx)
                                     }),
                             )
                         })

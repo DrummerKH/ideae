@@ -10,6 +10,7 @@ One Rust binary on GPUI (`gpui-kit`), Linux first, Windows too.
 src/main.rs        CLI, key bindings, title bar, window
 src/workspace.rs   projects and tasks: load, switch, create/close/delete, state, hooks
 src/workspace/variants.rs  several tries at one task as a group: create, compare, keep one
+src/workspace/overlaps.rs  tasks of a project that changed the same files: which, which would conflict (merged in trees, in the background), the tooltip's folders summed up
 src/workspace/spaces.rs    spaces: projects sorted into sets, one in the window at a time; `Workspace::shows` is the one test of what is seen; found by id, a rename changes nothing
 src/workspace/layered.rs   each project's layers resolved into an `Arc<Resolved>` when one changes, the team's read from the main checkout (not a task's worktree)
 src/workspace/links_ui.rs  a task's links: its ticket opened, a link added, an integration offered for a tracker not set up, a request's changes told

@@ -208,6 +208,7 @@ mod elsewhere;
 mod hosts_ui;
 pub(crate) use hosts_ui::HostState;
 mod merged_ui;
+pub mod overlaps;
 pub mod automation;
 pub mod layered;
 mod links_ui;
@@ -438,7 +439,12 @@ pub struct Workspace {
     /// What was read of the tasks not loaded, for `refresh_touched`.
     touched_read: std::sync::Arc<std::sync::Mutex<git::TouchedCache>>,
     /// Of those, the ones two tasks of a project both changed, by task.
-    shared: std::collections::HashMap<PathBuf, Vec<(PathBuf, Vec<String>)>>,
+    overlaps: std::collections::HashMap<PathBuf, std::sync::Arc<overlaps::Overlaps>>,
+    /// The tasks that changed files in common, and those files.
+    pairs: Vec<(PathBuf, PathBuf, std::sync::Arc<Vec<String>>)>,
+    /// Of those pairs, the files a merge of the two would leave in conflict.
+    clashes: std::collections::HashMap<(PathBuf, PathBuf), std::sync::Arc<Vec<String>>>,
+    clash_read: std::sync::Arc<std::sync::Mutex<git::ClashCache>>,
     /// When each project's base branch was last fetched in the background.
     fetched: std::collections::HashMap<PathBuf, std::time::Instant>,
     /// Integrations whose reading went wrong this run: told once, and left
@@ -1040,7 +1046,10 @@ impl Workspace {
             keep_terminals: false,
             touched: Default::default(),
             touched_read: Default::default(),
-            shared: Default::default(),
+            overlaps: Default::default(),
+            pairs: Default::default(),
+            clashes: Default::default(),
+            clash_read: Default::default(),
             fetched: Default::default(),
             ticket_trouble: Default::default(),
             build: crate::build_watch::BuildWatch::new(),
@@ -1836,43 +1845,10 @@ impl Workspace {
                     this.find_shared();
                     cx.notify();
                 }
+                this.check_clashes(cx);
             });
         })
         .detach();
-    }
-
-    /// Other tasks of the project that changed files this one changed too,
-    /// with those files.
-    pub fn overlaps(&self, project: &Project, path: &Path) -> Vec<(String, Vec<String>)> {
-        let Some(shared) = self.shared.get(path) else { return Vec::new() };
-        // Variants of one task change the same files by design.
-        let group = project.tasks.iter().find(|t| t.path == path).map(|t| t.group.as_str()).filter(|g| !g.is_empty());
-        project
-            .tasks
-            .iter()
-            .filter(|t| t.path != path && Some(t.group.as_str()) != group)
-            .filter_map(|t| Some((t.label(), shared.iter().find(|(other, _)| *other == t.path)?.1.clone())))
-            .collect()
-    }
-
-    /// The files each task changed that another of its project changed
-    /// too: found when what they changed is read, not as the list is drawn.
-    fn find_shared(&mut self) {
-        let mut shared: std::collections::HashMap<PathBuf, Vec<(PathBuf, Vec<String>)>> = Default::default();
-        for project in &self.projects {
-            for (ix, a) in project.tasks.iter().enumerate() {
-                let Some(mine) = self.touched.get(&a.path).filter(|mine| !mine.is_empty()) else { continue };
-                for b in &project.tasks[ix + 1..] {
-                    let Some(theirs) = self.touched.get(&b.path) else { continue };
-                    let both: Vec<String> = mine.intersection(theirs).cloned().collect();
-                    if !both.is_empty() {
-                        shared.entry(a.path.clone()).or_default().push((b.path.clone(), both.clone()));
-                        shared.entry(b.path.clone()).or_default().push((a.path.clone(), both));
-                    }
-                }
-            }
-        }
-        self.shared = shared;
     }
 
     /// The load readout is in the title bar: chosen, and not while saving

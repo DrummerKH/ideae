@@ -277,6 +277,14 @@ CronCreate or ScheduleWakeup, text typed into it since it last reported, a
 message waiting for it), and when its session is not known or it does not
 report its status.
 
+Tasks of a project that changed the same files are marked by them in the
+sidebar: `⇄ n`, the files in common, and `⚠ k` in red for those a merge of
+the two would leave in conflict. The two are merged as they are now (what is
+not committed too) in git's trees only, in the background, nothing in their
+worktrees moving; `⇄` turns grey once it is known they merge cleanly. Its
+tooltip lists the conflicting files first, then the rest, a folder of many
+(translations, generated files) as one line with its count and two of its names.
+
 By a task in the sidebar, a small dial shows how full its agent's context is
 (yellow from three quarters, red from nine tenths; the numbers when the
 pointer rests on the task). The title bar can show what all the agents took
