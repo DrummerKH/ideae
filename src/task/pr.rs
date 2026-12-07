@@ -64,6 +64,9 @@ pub(super) struct PrThreads {
     read_at: Option<std::time::Instant>,
     reading: bool,
     read: Option<Rc<ReadThreads>>,
+    /// The threads read with the files renamed since by their new names, for the read and the renames they are of:
+    /// placed again at every write of an agent, not copied again.
+    renamed_copy: Option<(usize, Rc<std::collections::BTreeMap<String, String>>, Rc<[crate::pr::Thread]>)>,
     /// What they were last placed by: the threads read, HEAD, and the
     /// uncommitted patch.
     placed_for: Option<(usize, String, u64)>,
@@ -181,17 +184,36 @@ impl TaskView {
         }
         let number = self.pr_threads.shown.number;
         // Renamed since the request's last commit: a thread on the old name is on the new one.
-        let renamed: Rc<HashMap<String, String>> = Rc::new(
+        let renamed: Rc<std::collections::BTreeMap<String, String>> = Rc::new(
             self.uncommitted_diff
                 .iter()
                 .filter_map(|f| f.original_path().filter(|old| *old != f.path()).map(|old| (old.to_string(), f.path().to_string())))
                 .filter(|(old, _)| feedback.threads.iter().any(|t| t.path == *old))
                 .collect(),
         );
-        // The threads read, shared; copied only when one is on a file renamed since.
-        let threads = match renamed.is_empty() {
-            true => feedback.threads.clone(),
-            false => feedback.threads.iter().map(|t| crate::pr::Thread { path: renamed.get(&t.path).cloned().unwrap_or_else(|| t.path.clone()), ..t.clone() }).collect(),
+        // The threads read, shared; copied only when one is on a file renamed since, and once for those renames.
+        let threads = if renamed.is_empty() {
+            feedback.threads.clone()
+        } else {
+            let of = Rc::as_ptr(&feedback) as usize;
+            match &self.pr_threads.renamed_copy {
+                Some((at, renames, copy)) if *at == of && *renames == renamed => copy.clone(),
+                _ => {
+                    let copy: Rc<[crate::pr::Thread]> = feedback
+                        .threads
+                        .iter()
+                        .map(|t| {
+                            let mut t = t.clone();
+                            if let Some(new) = renamed.get(&t.path) {
+                                t.path = new.clone();
+                            }
+                            t
+                        })
+                        .collect();
+                    self.pr_threads.renamed_copy = Some((of, renamed.clone(), copy.clone()));
+                    copy
+                }
+            }
         };
         let shown = move |lines: Vec<Option<(u32, bool)>>, elsewhere: Option<String>| Rc::new(ShownThreads { number, threads: threads.clone(), lines, elsewhere });
         if feedback.head.is_empty() || feedback.head != head {

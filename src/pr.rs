@@ -76,8 +76,9 @@ impl PrState {
     }
 }
 
-/// One review thread: where it is and what was said in it.
-#[derive(Clone, Debug, Default, PartialEq)]
+/// One review thread: where it is and what was said in it. `Eq`: lists of them shared are compared by their place
+/// first, not thread by thread.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Thread {
     /// The host's id of it, what a reply or Resolve names.
     pub id: String,

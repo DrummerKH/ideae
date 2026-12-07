@@ -110,10 +110,12 @@ impl TaskView {
                 .await;
             let file = match whole {
                 Some(Ok(file)) => file,
-                Some(Err(bytes)) => {
+                Some(Err(_)) => {
+                    // Asked again, the same notice, not one more.
+                    struct TooLarge;
                     let _ = this.update_in(cx, |_, window, cx| {
-                        let size = format!("{:.1} MB", bytes as f64 / (1024. * 1024.));
-                        window.push_notification(Notification::info(format!("{path} is too large to open whole here ({size}): the lines around its changes are what the diff shows.")), cx);
+                        let told = format!("{path} is larger than 1 MB, too large to open whole here: the lines around its changes are what the diff shows.");
+                        window.push_notification(Notification::info(told).id1::<TooLarge>(path.clone()), cx);
                     });
                     return;
                 }

@@ -615,7 +615,7 @@ requests to start from. While presenting, a request as it went is not shown.
   their line's end in the editor (a click opens the thread there), each with
   Reply, Resolve (through `gh` or `glab`) and Open. One that is not in the
   code (outdated, on a removed line) is in the list of `PR #N · K threads ▾`,
-  which opens its page. A thread on a file renamed since is on its new name.
+  which opens its page. A thread on a file renamed since (as git sees a rename: `git mv`, both names staged) is on its new name.
   A GitLab thread is outdated as GitLab tells it: its position is of another
   version of the request's diff than the newest.
 - In a diff, a gap between changes has arrows for more lines above or below

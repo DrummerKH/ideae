@@ -330,15 +330,16 @@ fn diff_args() -> Vec<&'static str> {
 /// One file's patch with all of the file around its changes, for the diff of
 /// the worktree against `rev`: the lines a diff folds are there to open.
 /// `paths`: a renamed file's both.
-/// None of it when one side is larger than `WHOLE_FILE_BYTES`; a new file git does not know yet, all of it as added.
+/// Too large when one side is larger than `WHOLE_FILE_BYTES`; a new file git does not know yet, all of it as added.
 pub fn whole_file_patch(root: &Path, rev: &str, paths: &[&str]) -> Option<Whole> {
-    let now = *paths.last()?;
+    let (before, now) = (*paths.first()?, *paths.last()?);
     let here = crate::hostfs::stat(&root.join(now)).map_or(0, |stat| stat.len);
-    let there = paths.iter().filter_map(|path| git(root, &["cat-file", "-s", &format!("{rev}:{path}")])?.trim().parse::<u64>().ok()).max().unwrap_or(0);
-    if here.max(there) > WHOLE_FILE_BYTES {
-        return Some(Whole::TooLarge(here.max(there)));
+    let there = git(root, &["cat-file", "-s", &format!("{rev}:{before}")]).and_then(|size| size.trim().parse::<u64>().ok());
+    if here.max(there.unwrap_or(0)) > WHOLE_FILE_BYTES {
+        return Some(Whole::TooLarge(here.max(there.unwrap_or(0))));
     }
-    let untracked = git(root, &["--literal-pathspecs", "ls-files", "--", now])?.trim().is_empty();
+    // Not at `rev`: perhaps not known to git at all.
+    let untracked = there.is_none() && git(root, &["--literal-pathspecs", "ls-files", "--", now])?.trim().is_empty();
     if untracked {
         let mut patch = String::new();
         new_file_patch(root, now, true, &mut patch);
@@ -1356,7 +1357,7 @@ pub fn refresh(root: &Path, picked: Option<String>, light: bool, known: &mut Kno
                 let contained = history.ahead_of_base == 0 || holds_all(root, base);
                 history.off_default = Some(OffDefault { default, base: base.clone(), contained });
             }
-            history.fork = compared.as_ref().and_then(|base| git(root, &["merge-base", "HEAD", base])).map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+            history.fork = compared.as_ref().and_then(|base| fork_of(root, base));
             known.history = key.map(|key| (key, history.clone()));
             history
         }
@@ -2771,7 +2772,8 @@ diff --git a/ünï code.rs b/ünï code.rs\n--- a/ünï code.rs\n+++ b/ünï cod
         git(&["add", "."]);
         git(&["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "base"]);
         std::fs::write(dir.join("a.rs"), lines.replacen("\n20\n", "\ntwenty\n", 1)).unwrap();
-        std::fs::write(dir.join("big.json"), "]\n".repeat(600 * 1024)).unwrap();
+        // Large as it was committed, small now: the committed side's size is what is too large.
+        std::fs::write(dir.join("big.json"), "]\n").unwrap();
         std::fs::write(dir.join("new.rs"), "one\ntwo\n").unwrap();
         let Some(super::Whole::Patch(patch)) = super::whole_file_patch(&dir, "HEAD", &["a.rs"]) else { panic!("a.rs whole") };
         assert!(patch.contains("\n 1\n") && patch.contains("\n 40\n") && patch.contains("+twenty"), "{patch}");
@@ -2791,7 +2793,7 @@ diff --git a/ünï code.rs b/ünï code.rs\n--- a/ünï code.rs\n+++ b/ünï cod
         let git = |args: &[&str]| assert!(std::process::Command::new("git").args(args).current_dir(&dir).output().unwrap().status.success(), "{args:?}");
         git(&["init", "-q", "-b", "main"]);
         let lines: String = (1..=20).map(|n| format!("{n}\n")).collect();
-        for name in ["a b.rs", "[x].rs", "x.rs"] {
+        for name in ["a b.rs", "[x].rs", "x.rs", "two.rs"] {
             std::fs::write(dir.join(name), &lines).unwrap();
         }
         git(&["add", "."]);
@@ -2803,16 +2805,20 @@ diff --git a/ünï code.rs b/ünï code.rs\n--- a/ünï code.rs\n+++ b/ünï cod
         let found = super::line_changes(&dir, &["a b.rs".into(), "[x].rs".into()]);
         assert_eq!(found.get("a b.rs"), Some(&vec![[5, 1, 5, 2]]), "{found:?}");
         assert!(!found.contains_key("x.rs"), "[x].rs is a name, not a glob: {found:?}");
-        // The user's own ways of showing a diff change nothing of it.
-        std::fs::write(dir.join(".gitattributes"), "*.rs diff=first-gone\n").unwrap();
+        // The user's own ways of showing a diff change nothing of it: prefixes, a textconv driver, near changes
+        // joined into one hunk, a file an attribute calls binary.
+        std::fs::write(dir.join("two.rs"), lines.replacen("\n5\n", "\nfive\n", 1).replacen("\n9\n", "\nnine\n", 1)).unwrap();
+        std::fs::write(dir.join(".gitattributes"), "*.rs diff=first-gone\ntwo.rs -diff\n").unwrap();
         git(&["config", "diff.first-gone.textconv", "sed 1d"]);
-        for (key, value) in [("diff.noprefix", "true"), ("diff.mnemonicPrefix", "true")] {
+        for (key, value) in [("diff.noprefix", "true"), ("diff.mnemonicPrefix", "true"), ("diff.interHunkContext", "5")] {
             git(&["config", key, value]);
-            let found = super::line_changes(&dir, &["a b.rs".into()]);
+            let found = super::line_changes(&dir, &["a b.rs".into(), "two.rs".into()]);
             assert_eq!(found.get("a b.rs"), Some(&vec![[5, 1, 5, 2]]), "{key}: {found:?}");
+            assert_eq!(found.get("two.rs"), Some(&vec![[5, 1, 5, 1], [9, 1, 9, 1]]), "{key}: {found:?}");
             git(&["config", "--unset", key]);
         }
-        // Renamed since the commit: by its new name, both names asked.
+        // Renamed since the commit: by its new name, both names asked; found though git is set not to look.
+        git(&["config", "diff.renames", "false"]);
         git(&["mv", "x.rs", "y.rs"]);
         let found = super::line_changes(&dir, &["x.rs".into(), "y.rs".into()]);
         assert_eq!(found.get("y.rs"), Some(&vec![[5, 1, 5, 2]]), "{found:?}");
@@ -2985,7 +2991,7 @@ mod pull_tests {
         sh(&b, "git worktree remove ../two; git branch -qD DEV-2");
         assert!(!super::is_commit(&b, "DEV-2"));
         // Typed so, an option: nothing asked of git.
-        assert!(!super::is_commit(&b, "--all") && super::fork_of(&b, "--all").is_none() && super::fork_of(&b, "main").is_some());
+        assert!(!super::is_commit(&b, "--independent") && super::fork_of(&b, "--independent").is_none() && super::fork_of(&b, "main").is_some());
         assert_eq!(super::bases(&base.join("one")).0, Vec::<String>::new());
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -3723,9 +3729,11 @@ pub fn work_of(root: &Path, rev: &str, file: Option<&str>) -> Option<(String, St
 pub fn line_changes(root: &Path, paths: &[String]) -> std::collections::HashMap<String, Vec<[u32; 4]>> {
     // The patch is parsed: its prefixes, its lines and its renames as asked, whatever the user's git shows; no
     // whitespace left out, the lines counted are the file's. After DIFF_ARGS' three lines around: the last counts.
+    // Each change a hunk of its own (`diff.interHunkContext` would join near ones, the lines between taken for
+    // changed), and a file an attribute calls binary read as text.
     let mut args = vec!["--literal-pathspecs", "diff"];
     args.extend_from_slice(DIFF_ARGS);
-    args.extend(["-U0", "HEAD", "--"]);
+    args.extend(["-U0", "--inter-hunk-context=0", "--text", "HEAD", "--"]);
     args.extend(paths.iter().map(String::as_str));
     parse_line_changes(&git(root, &args).unwrap_or_default())
 }

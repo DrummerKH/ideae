@@ -357,8 +357,12 @@ fn parse_discussions(v: &Value, mr: &Value, url: &str) -> Feedback {
                 // As GitLab tells it (a diff note's `active?`): its position is of another version of the
                 // request's diff than the one there is. GitLab carries a position on to each new version,
                 // with the diff, while its line is there; right after a push, until GitLab has made the
-                // new version, the request's diff is still the one before, and so are its threads.
-                outdated: version(position).zip(now).is_some_and(|(at, now)| at != now),
+                // new version, the request's diff is still the one before, and so are its threads. A
+                // request with no diff yet told (being made): by the head alone.
+                outdated: match (version(position), now) {
+                    (Some(at), Some(now)) => at != now,
+                    _ => position["head_sha"].as_str().is_some_and(|sha| !head.is_empty() && sha != head),
+                },
                 can_reply: true,
                 can_resolve: true,
                 url: first["id"].as_u64().map(|id| format!("{url}#note_{id}")).unwrap_or_default(),
@@ -476,6 +480,11 @@ mod tests {
         assert_eq!((f.threads[1].left, f.threads[1].line_in_head()), (true, None));
         assert_eq!((f.threads[2].outdated, f.threads[2].line_in_head()), (true, None));
         assert!(f.threads[3].outdated, "of a version on another base");
+        // No diff told yet: by the request's last commit alone.
+        let bare: Value = serde_json::from_str(r#"{"iid":9,"sha":"c0ffee","diff_refs":null}"#).unwrap();
+        let g = parse_discussions(&v, &bare, "u");
+        assert_eq!(g.head, "c0ffee");
+        assert_eq!(g.threads.iter().map(|t| t.outdated).collect::<Vec<_>>(), [false, false, true, false]);
         // Pushed, and GitLab has not yet made the new version: the threads are of the one there is, its head.
         assert!(!f.threads[0].outdated);
         assert_eq!(f.head, "c0ffee", "the diff's head, not the branch's newer one");

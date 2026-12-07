@@ -86,6 +86,12 @@ fn structure_of(root: PathBuf) -> gpui_kit::component::diff::DiffStructureSource
     })
 }
 
+/// Where a review note is in the diff: its line, on the side it was made on.
+fn note_at(note: &crate::state::ReviewNote) -> DiffLinePosition {
+    let side = if note.modified_side { DiffSide::Modified } else { DiffSide::Original };
+    DiffLinePosition::new(note.path.clone(), side, note.line)
+}
+
 impl ChangesView {
     /// The branches to compare with, read again: the list shows them as they come.
     fn load_bases(&self, cx: &mut Context<Self>) {
@@ -497,7 +503,6 @@ impl ChangesView {
             return None;
         }
         let muted = cx.theme().muted_foreground;
-        let view = cx.weak_entity();
         Some(
             v_flex()
                 .px_3()
@@ -549,9 +554,7 @@ impl ChangesView {
                         ),
                 )
                 .children(self.review.iter().enumerate().map(|(i, c)| {
-                    let side = if c.modified_side { DiffSide::Modified } else { DiffSide::Original };
-                    let at = DiffLinePosition::new(c.path.clone(), side, c.line);
-                    let view = view.clone();
+                    let at = note_at(c);
                     h_flex()
                         .id(("review-note-line", i))
                         .gap_2()
@@ -560,10 +563,7 @@ impl ChangesView {
                         .cursor_pointer()
                         .hover(|row| row.bg(cx.theme().list_hover))
                         .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Its line in the diff").build(window, cx))
-                        .on_click(move |_, _, cx| {
-                            let at = at.clone();
-                            let _ = view.update(cx, |c, cx| c.diff.update(cx, |d, cx| d.scroll_to_line_in_view(at, cx)));
-                        })
+                        .on_click(cx.listener(move |this, _, _, cx| this.diff.update(cx, |d, cx| d.scroll_to_line_in_view(at.clone(), cx))))
                         .child(div().flex_none().font_family(cx.theme().mono_font_family.clone()).text_xs().text_color(muted).child(c.location.clone()))
                         .child(div().flex_1().min_w_0().truncate().child(c.text.clone()))
                         .children(note_state(c, cx).map(|(state, color)| div().flex_none().text_xs().text_color(color).child(state)))
@@ -720,8 +720,7 @@ impl ChangesView {
                     )
                     .child(
                         v_flex().id("review-notes-list").max_h(px(420.)).overflow_y_scroll().gap(px(2.)).children(notes.iter().enumerate().map(|(i, c)| {
-                            let side = if c.modified_side { DiffSide::Modified } else { DiffSide::Original };
-                            let at = DiffLinePosition::new(c.path.clone(), side, c.line);
+                            let at = note_at(c);
                             let (view, popover) = (view.clone(), popover.clone());
                             v_flex()
                                 .id(("review-note-row", i))
@@ -1116,8 +1115,7 @@ impl Render for ChangesView {
                                     .iter()
                                     .enumerate()
                                     .map(|(i, n)| {
-                                        let side = if n.modified_side { DiffSide::Modified } else { DiffSide::Original };
-                                        DiffAnnotation::line(("review-note", i), DiffLinePosition::new(n.path.clone(), side, n.line))
+                                        DiffAnnotation::line(("review-note", i), note_at(n))
                                     })
                                     // The request's threads, on the worktree's side: every scope's newer one.
                                     .chain(threads.threads.iter().zip(&threads.lines).enumerate().filter_map(|(i, (t, line))| {
