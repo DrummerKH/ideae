@@ -108,6 +108,11 @@ impl Bridge {
         let pid = std::process::id();
         // Agents in the daemon outlive this window, and Claude reads the
         // file again later: on unix it stays, at a path every run shares.
+        // macOS empties its temporary folder of what was not read for three
+        // days, and a file read again is not counted as read: there the
+        // files are kept next to the state.
+        let kept = if cfg!(target_os = "macos") { crate::state::state_dir() } else { dir.clone() };
+        std::fs::create_dir_all(&kept)?;
         let settings = if cfg!(test) {
             std::env::temp_dir().join(format!("ideae-test-hooks-{pid}.json"))
         } else if let Some(state) = std::env::var_os("IDEAE_STATE") {
@@ -116,9 +121,9 @@ impl Bridge {
             use std::hash::{Hash as _, Hasher as _};
             let mut h = std::collections::hash_map::DefaultHasher::new();
             state.hash(&mut h);
-            dir.join(format!("hooks-{:016x}.json", h.finish()))
+            kept.join(format!("hooks-{:016x}.json", h.finish()))
         } else if cfg!(unix) {
-            dir.join("hooks.json")
+            kept.join("hooks.json")
         } else {
             dir.join(format!("hooks-{pid}.json"))
         };

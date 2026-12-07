@@ -273,7 +273,8 @@ or `opencode run`. Any other program cannot be asked that way.
 | Archived sessions | transcript and subagents | rollout file | its database, left as it is | its folder, left as it is | its folder, left as it is | — |
 
 Nothing of an agent's own configuration is written. Claude Code gets its
-hooks from a `--settings` file the app writes in its runtime folder; Codex
+hooks from a `--settings` file the app writes in its runtime folder (on macOS
+next to its state: the system empties the temporary folder); Codex
 its `notify` through `-c` for the session; OpenCode a plugin file in the
 same folder, added with `OPENCODE_CONFIG_CONTENT` (a profile that sets that
 variable itself keeps it, and then reports nothing). The one thing put in

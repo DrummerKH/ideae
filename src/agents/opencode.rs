@@ -95,7 +95,15 @@ impl Adapter for OpenCode {
             return Vec::new();
         }
         let Some(file) = hooks.and_then(|h| h.opencode_plugin.as_ref()) else { return Vec::new() };
-        let url = format!("file://{}", if cfg!(windows) { format!("/{}", file.display().to_string().replace('\\', "/")) } else { file.display().to_string() });
+        let path = if cfg!(windows) { format!("/{}", file.display().to_string().replace('\\', "/")) } else { file.display().to_string() };
+        // A URL: a space of the path ("Application Support") is not one as it is.
+        let mut url = String::from("file://");
+        for byte in path.bytes() {
+            match byte {
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' | b':' => url.push(byte as char),
+                _ => url.push_str(&format!("%{byte:02X}")),
+            }
+        }
         vec![(CONTENT_ENV.into(), serde_json::json!({ "plugin": [url] }).to_string())]
     }
 
@@ -162,6 +170,10 @@ mod tests {
         let env = OpenCode.env(&profile("opencode"), Some(&hooks));
         if cfg!(unix) {
             assert_eq!(env, [(CONTENT_ENV.to_string(), r#"{"plugin":["file:///run/ideae/opencode-plugin.js"]}"#.to_string())]);
+        }
+        let spaced = Hooks { opencode_plugin: Some(PathBuf::from("/data/App Support/é.js")), ..Default::default() };
+        if cfg!(unix) {
+            assert_eq!(OpenCode.env(&profile("opencode"), Some(&spaced))[0].1, r#"{"plugin":["file:///data/App%20Support/%C3%A9.js"]}"#);
         }
         let source = plugin_source(Path::new("/opt/ide \"ae\""));
         assert!(source.contains(r#"const exe = "/opt/ide \"ae\"";"#), "{source}");
