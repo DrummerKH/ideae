@@ -1371,7 +1371,7 @@ impl Render for FileView {
             .on_action(cx.listener(|this, _: &NextBookmark, window, cx| this.go_to_bookmark(false, window, cx)))
             .on_action(cx.listener(|this, _: &PrevBookmark, window, cx| this.go_to_bookmark(true, window, cx)))
             // Air: in its pane's card, as its tab's head (`TaskView::render_head`).
-            .when(!crate::state::air(), |this| this.child(self.render_header(false, cx)))
+            .when(!crate::style::look().tab_heads, |this| this.child(self.render_header(false, cx)))
             .when(self.conflict, |this| {
                 this.child(
                     h_flex()

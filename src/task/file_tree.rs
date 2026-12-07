@@ -329,12 +329,12 @@ impl TaskView {
         let editing = self.agent_editing.clone();
         let (menu_view, menu_root) = (view.clone(), root.clone());
         let top_view = view.clone();
-        // Air: rows a little higher, easier to aim at.
-        let air = crate::state::air();
+        // Rows a little higher, easier to aim at.
+        let roomy = crate::style::look().roomy_rows;
         div().id("files-tree").flex_1().min_h_0().child(
             tree(&self.tree, move |ix, entry, selected, _, cx| {
                 let item = entry.item();
-                let row = ListItem::new(ix).w_full().map(|row| if air { row.py_1() } else { row.py_0p5() }).px_2().pl(px(16.) * entry.depth() + px(4.)).selected(selected);
+                let row = ListItem::new(ix).w_full().map(|row| if roomy { row.py_1() } else { row.py_0p5() }).px_2().pl(px(16.) * entry.depth() + px(4.)).selected(selected);
                 // "…" while a folder is read, or what more it has than is shown.
                 if item.id.ends_with('\0') {
                     return row.child(h_flex().text_sm().pl(px(40.)).text_color(cx.theme().muted_foreground).child(item.label.clone()));

@@ -34,13 +34,13 @@ pub(super) fn head_tier(cx: &App) -> Div {
 impl TaskView {
     pub(super) fn render_tabs(&self, pane: Pane, cx: &mut Context<Self>) -> AnyElement {
         let shown = self.shown_in(pane);
-        let air = crate::state::air();
+        let look = crate::style::look();
         let mut in_pane = self.in_pane(pane);
         // Air: the task's own first, the agent, Changes and History, apart from what is open (files, terminals,
         // pages), which come after a line as they were put, and scroll. Each pane has the task's all, wherever they
         // are: one chosen comes to it.
         let mut views: Vec<usize> = Vec::new();
-        if air {
+        if look.tab_heads {
             views = (0..self.tabs.len()).filter(|&ix| view_rank(&self.tabs[ix]).is_some()).collect();
             views.sort_by_key(|&ix| view_rank(&self.tabs[ix]));
             in_pane.retain(|ix| !views.contains(ix));
@@ -72,7 +72,7 @@ impl TaskView {
         let new_terminal = Button::new("new-terminal")
             .small()
             .ghost()
-            .map(|button| match air {
+            .map(|button| match look.icons {
                 true => button.child(icon("side-icons/square-terminal.svg")),
                 false => button.label("+"),
             })
@@ -87,7 +87,7 @@ impl TaskView {
             Button::new("new-browser")
                 .small()
                 .ghost()
-                .child(svg().path("side-icons/globe.svg").size(px(14.)).text_color(if air { crate::theme::air_ink(cx) } else { cx.theme().muted_foreground }))
+                .child(svg().path("side-icons/globe.svg").size(px(14.)).text_color(if look.icons { crate::theme::air_ink(cx) } else { cx.theme().muted_foreground }))
                 .tooltip("New browser tab here")
                 .dropdown_menu(move |menu, _, _| {
                     let open = |user: bool| {
@@ -107,7 +107,7 @@ impl TaskView {
         // Air: the task's own, each a tab as the open ones, then a line of the frame's color: what is open after it.
         let frame = crate::theme::air_frame(cx);
         let context_on_tab = crate::state::with_settings(|s| s.context_on_tab);
-        let task_block = (air && !views.is_empty()).then(|| {
+        let task_block = (look.tab_heads && !views.is_empty()).then(|| {
             h_flex()
                 .id("task-views")
                 .flex_none()
@@ -180,15 +180,15 @@ impl TaskView {
         let (mut new_terminal, mut new_browser) = (Some(new_terminal), Some(new_browser));
         let bar = TabBar::new(["tabs-left", "tabs-left-below", "tabs-right", "tabs-right-below"][pane.ix()])
             // Its buttons 2 from the card's edges all round, as from its top and bottom; as high with no tab of its own as with some.
-            .when(air, |bar| bar.underline().line(clear).px(px(2.)).h(px(34.)))
+            .when(look.tab_heads, |bar| bar.underline().line(clear).px(px(2.)).h(px(34.)))
             // In Air the pane out of focus is told by its row's words, the card stays as it is.
-            .when(air && !in_focus, |bar| bar.opacity(0.7))
+            .when(look.tab_heads && !in_focus, |bar| bar.opacity(0.7))
             // Air: a new terminal or page comes after the last tab, where they open.
-            .when(air, |bar| bar.last_empty_space(h_flex().gap(px(2.)).children(new_terminal.take()).children(new_browser.take())))
+            .when(look.tab_heads, |bar| bar.last_empty_space(h_flex().gap(px(2.)).children(new_terminal.take()).children(new_browser.take())))
             // Air: the task's own before the open ones, standing while they scroll.
             .when_some(task_block, |bar, block| bar.prefix(block))
             // Air draws the one in front in its segment, not with the bar's sliding line.
-            .when(!air, |bar| bar.selected_index(selected))
+            .when(!look.tab_heads, |bar| bar.selected_index(selected))
             .on_click(cx.listener(move |this, pos: &usize, window, cx| {
                 let Some(&ix) = map.get(*pos) else { return };
                 // The tab bar takes the clicks for itself, so a double click is
@@ -210,12 +210,12 @@ impl TaskView {
             }))
             .suffix(
                 h_flex()
-                    .when(air, |row| row.gap(px(2.)))
+                    .when(look.tab_heads, |row| row.gap(px(2.)))
                     .child(
                         Button::new("zoom")
                             .small()
                             .ghost()
-                            .map(|button| match air {
+                            .map(|button| match look.icons {
                                 true => button.child(icon(if self.zoomed.is_some() { "side-icons/minimize-2.svg" } else { "side-icons/maximize-2.svg" })),
                                 false => button.label(if self.zoomed.is_some() { "⤡" } else { "⤢" }),
                             })
@@ -233,7 +233,7 @@ impl TaskView {
                             Button::new("split")
                                 .small()
                                 .ghost()
-                                .map(|button| match air {
+                                .map(|button| match look.icons {
                                     true => button.child(icon("side-icons/columns-2.svg")),
                                     false => button.label("◫"),
                                 })
@@ -247,7 +247,7 @@ impl TaskView {
                         )
                     })
                     .when(right || pane.below, |bar| {
-                        let tip = match (air, pane.below) {
+                        let tip = match (look.icons, pane.below) {
                             (true, true) => "Close this pane: its tabs go to the pane above",
                             (true, false) => "Close this pane: its tabs go to the left",
                             (false, true) => "Join: move these tabs to the pane above",
@@ -257,7 +257,7 @@ impl TaskView {
                             Button::new("join")
                                 .small()
                                 .ghost()
-                                .map(|button| match air {
+                                .map(|button| match look.icons {
                                     true => button.child(icon(if pane.below { "side-icons/panel-bottom-close.svg" } else { "side-icons/panel-right-close.svg" })),
                                     false => button.label("▣"),
                                 })
@@ -272,7 +272,7 @@ impl TaskView {
                 let dragged = DraggedTab { tab_id: tab.id, title: label.clone() };
                 let front = shown == Some(tab.id);
                 let wrap = |content: AnyElement| -> AnyElement {
-                    match air {
+                    match look.tab_heads {
                         true => h_flex()
                             .relative()
                             .h(px(30.))
@@ -355,7 +355,7 @@ impl TaskView {
                                 .into_any_element(),
                         ))
                         .when(tab.preview, |tab| tab.italic())
-                } else if air {
+                } else if look.tab_heads {
                     Tab::new().child(wrap(div().child(label).into_any_element())).when(tab.preview, |tab| tab.italic())
                 } else {
                     Tab::new().label(label).when(tab.preview, |tab| tab.italic())
@@ -384,7 +384,7 @@ impl TaskView {
                     // of its own, so the tabs are as wide as their names and the row is quieter.
                     // A tab is closed without it too: the middle button, its menu, the key.
                     let group = SharedString::from(format!("tab-{}", tab.id));
-                    let ground = match air {
+                    let ground = match look.tab_heads {
                         // Shown under the pointer, on the segment as the pointer makes it.
                         true if front => seg_front,
                         true => seg_hover,
@@ -398,7 +398,7 @@ impl TaskView {
                             .bottom_0()
                             .right_0()
                             // Air: over the segment's end, inside its round corners.
-                            .when(air, |cross| cross.top(px(2.)).bottom(px(2.)).right(px(0.)).rounded_r(px(4.)))
+                            .when(look.tab_heads, |cross| cross.top(px(2.)).bottom(px(2.)).right(px(0.)).rounded_r(px(4.)))
                             .pl_1()
                             .pr_0p5()
                             .bg(ground)
@@ -415,7 +415,7 @@ impl TaskView {
             }));
         let menu = tab_menu(cx.weak_entity(), menu_tab, pane);
         let id = ["tab-bar-left", "tab-bar-left-below", "tab-bar-right", "tab-bar-right-below"][pane.ix()];
-        if !air {
+        if !look.tab_heads {
             return div().id(id).w_full().child(bar).context_menu(menu).into_any_element();
         }
         // Air: a card of the pane's own under the branch's, as far from it as from what it shows: the tabs, and

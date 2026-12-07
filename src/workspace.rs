@@ -382,8 +382,8 @@ pub struct Workspace {
     pub search: Entity<InputState>,
     /// The sidebar's list, for its scrollbar.
     pub sidebar_scroll: ScrollHandle,
-    /// The look the window's buttons were last placed for (macOS): Air's title bar is higher.
-    pub(crate) buttons_for_air: Option<bool>,
+    /// How far down the window's buttons were last placed (macOS): Air's title bar is higher.
+    pub(crate) window_buttons_y: Option<f32>,
     /// The state as last written, to write only changes.
     /// The state as last written, and the number of the save that wrote it:
     /// a write that comes after a later one is dropped.
@@ -966,7 +966,7 @@ impl Workspace {
             desk: Default::default(),
             told_unlisted: saved.told_unlisted,
             sidebar_scroll: ScrollHandle::new(),
-            buttons_for_air: None,
+            window_buttons_y: None,
             search: {
                 let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search tasks…"));
                 cx.subscribe(&search, |_, _, _: &InputEvent, cx| cx.notify()).detach();

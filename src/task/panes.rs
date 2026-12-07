@@ -298,7 +298,7 @@ impl TaskView {
 
     /// The panes in their columns, each column split when it has a lower pane.
     pub(super) fn render_panes(&self, cx: &mut Context<Self>) -> AnyElement {
-        let air = crate::state::air();
+        let plates = crate::style::look().plates;
         let slot = |this: &Self, pane: Pane, cx: &mut Context<Self>| -> AnyElement {
             if this.zoomed == Some(pane) {
                 div().size_full().into_any_element()
@@ -310,7 +310,7 @@ impl TaskView {
             let (upper, lower) = (Pane { right, below: false }, Pane { right, below: true });
             if this.has(lower) {
                 gpui_kit::component::resizable::v_resizable(if right { "panes-right" } else { "panes-left" })
-                    .when(air, |group| group.with_handle_appearance(grip()))
+                    .when(plates, |group| group.with_handle_appearance(grip()))
                     .child(resizable_panel().child(slot(this, upper, cx)))
                     .child(resizable_panel().child(slot(this, lower, cx)))
                     .into_any_element()
@@ -321,7 +321,7 @@ impl TaskView {
         if self.has(Pane { right: true, below: false }) {
             h_resizable("panes")
                 // Air: no line between the columns, their cards apart on the ground; a grip in the middle of the room.
-                .when(air, |group| group.with_handle_appearance(grip()))
+                .when(plates, |group| group.with_handle_appearance(grip()))
                 .child(resizable_panel().child(column(self, false, cx)))
                 .child(resizable_panel().child(column(self, true, cx)))
                 .into_any_element()
@@ -336,7 +336,7 @@ impl TaskView {
     fn render_shown(&self, pane: Pane, ix: Option<usize>, rowless: bool, cx: &mut Context<Self>) -> AnyElement {
         let looping = ix.and_then(|ix| self.render_loop_bar(ix, cx));
         let content = self.tab_content(ix, cx);
-        if !crate::state::air() {
+        if !crate::style::look().tab_heads {
             let question = ix.and_then(|ix| self.render_question_bar(ix, false, cx));
             return v_flex().flex_1().min_h_0().children(question).children(looping).child(div().flex_1().min_h_0().child(content)).into_any_element();
         }
@@ -430,7 +430,7 @@ impl TaskView {
                 file.read(cx).label_room.set(px(0.));
             }
         }
-        let top = match (rowless, crate::state::air()) {
+        let top = match (rowless, crate::style::look().tab_heads) {
             (true, _) => px(0.),
             // The room over the pane's card and its row of tabs: its head is the pane's, as what it shows.
             (false, true) => self.over_pane(pane) + px(36.),
@@ -448,7 +448,7 @@ impl TaskView {
                 div()
                     .relative()
                     // Classic: the pane worked in, a line of the theme's color over its tabs; Air tells it by its row.
-                    .when(!crate::state::air(), |bar| bar.border_t_2().border_color(if focused { cx.theme().primary } else { cx.theme().transparent }))
+                    .when(!crate::style::look().tab_heads, |bar| bar.border_t_2().border_color(if focused { cx.theme().primary } else { cx.theme().transparent }))
                     .child(self.render_tabs(pane, cx))
                     .when(drag == Drag::Files && over_terminal, |bar| {
                         bar.child(

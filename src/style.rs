@@ -1,0 +1,62 @@
+//! The window's style (Settings → General → Look → Style) as what it draws. Views ask what the style does
+//! (`look().cards`), not which style it is: another style is its values here.
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Look {
+    /// The window's parts are plates on a darker ground, a grip in the room between two (the sidebar, the task's
+    /// branch line and its panes, the side panel), rather than regions parted by lines.
+    pub plates: bool,
+    /// The sidebar's projects are framed blocks of cards, each row with a mark of its kind, its text and icons grown
+    /// with the sidebar's zoom; the rail's rows are as large as the cards.
+    pub cards: bool,
+    /// A pane's tabs are segments, the task's views first, over the head of the tab in front (the agent's, a
+    /// question's, a file's, an image's), rather than tabs over views that carry headers of their own.
+    pub tab_heads: bool,
+    /// Buttons that have an icon show it rather than their word.
+    pub icons: bool,
+    /// The Files panel's rows with room above and below.
+    pub roomy_rows: bool,
+    /// A project's rows under heads of their kind at first (`Settings::sidebar_groups` unset).
+    pub groups: bool,
+    /// The title bar's height, where the style sets one.
+    pub title_bar: Option<f32>,
+    /// macOS: how far down the window's own buttons are in the title bar.
+    pub window_buttons_y: f32,
+    /// The widest the sidebar is dragged to.
+    pub sidebar_most: f32,
+    /// The side panel's width at first, and its least and most.
+    pub side_panel: (f32, f32, f32),
+}
+
+/// Dense, regions parted by lines.
+pub const CLASSIC: Look = Look {
+    plates: false,
+    cards: false,
+    tab_heads: false,
+    icons: false,
+    roomy_rows: false,
+    groups: false,
+    title_bar: None,
+    window_buttons_y: 5.,
+    sidebar_most: 520.,
+    side_panel: (300., 200., 640.),
+};
+
+/// More room: plates, cards and heads.
+pub const AIR: Look = Look {
+    plates: true,
+    cards: true,
+    tab_heads: true,
+    icons: true,
+    roomy_rows: true,
+    groups: true,
+    title_bar: Some(34.),
+    window_buttons_y: 9.,
+    sidebar_most: 560.,
+    side_panel: (460., 360., 560.),
+};
+
+/// The style chosen.
+pub fn look() -> Look {
+    if crate::state::air() { AIR } else { CLASSIC }
+}

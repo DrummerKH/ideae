@@ -241,7 +241,7 @@ impl Render for TermView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let highlight = cx.theme().primary.opacity(0.15);
         // Air: said in the head of its tab, with Restart there (`TaskView::render_agent_head`, a question's line).
-        let ended = if self.agent_ended(cx) && !crate::state::air() { Some(self.render_agent_ended(cx)) } else { None };
+        let ended = if self.agent_ended(cx) && !crate::style::look().tab_heads { Some(self.render_agent_ended(cx)) } else { None };
         let find = match self.find.clone() {
             Some(input) => Some(self.render_find(input, cx)),
             None => None,

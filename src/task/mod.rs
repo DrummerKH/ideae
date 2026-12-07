@@ -246,7 +246,7 @@ impl Render for BinaryView {
         let (path, reveal) = (self.path.clone(), self.path.clone());
         if let Some(picture) = &self.picture {
             // Air: its buttons are in its tab's head (`TaskView::render_head`).
-            if crate::state::air() {
+            if crate::style::look().tab_heads {
                 return v_flex().size_full().child(div().flex_1().min_h_0().child(picture.clone()));
             }
             return v_flex()
@@ -2790,7 +2790,7 @@ impl Render for TaskView {
             .on_action(cx.listener(|this, _: &CompareFileWith, window, cx| this.compare_open_file(window, cx)))
             .map(|view| {
                 // Air: what is told of the branch above its card.
-                let main = match crate::state::air() {
+                let main = match crate::style::look().plates {
                     true => v_flex().size_full().min_w_0().children(self.render_off_default(cx)).children(self.render_off_own(cx)).child(self.render_branch(cx)),
                     false => v_flex().size_full().min_w_0().child(self.render_branch(cx)).children(self.render_off_default(cx)).children(self.render_off_own(cx)),
                 }
@@ -2802,7 +2802,7 @@ impl Render for TaskView {
                 } else {
                     h_resizable("task")
                         // Air: no line, as between the sidebar and the task; a grip in the middle of the room between.
-                        .when(crate::state::air(), |group| group.with_handle_appearance(panes::grip()))
+                        .when(crate::style::look().plates, |group| group.with_handle_appearance(panes::grip()))
                         .on_resize(|state, _, cx| {
                             if let Some(width) = state.read(cx).sizes().get(1).copied() {
                                 cx.set_global(SidePanelWidth(width));
@@ -2811,14 +2811,13 @@ impl Render for TaskView {
                         .child(resizable_panel().child(main))
                         .child(
                             resizable_panel()
-                                // Air: 460 px at first, from 360 to 560 px.
-                                .map(|panel| match crate::state::air() {
-                                    true => panel.size(cx.try_global::<SidePanelWidth>().map_or(px(460.), |w| w.0.clamp(px(360.), px(560.)))).size_range(px(360.)..px(560.)),
-                                    false => panel.size(cx.try_global::<SidePanelWidth>().map_or(px(300.), |w| w.0)).size_range(px(200.)..px(640.)),
+                                .map(|panel| {
+                                    let (first, least, most) = crate::style::look().side_panel;
+                                    panel.size(cx.try_global::<SidePanelWidth>().map_or(px(first), |w| w.0.clamp(px(least), px(most)))).size_range(px(least)..px(most))
                                 })
                                 .fixed()
                                 // Air: off the grip as far as the task's cards are on its other side.
-                                .child(match crate::state::air() {
+                                .child(match crate::style::look().plates {
                                     true => div()
                                         .size_full()
                                         .pl(panes::beside())

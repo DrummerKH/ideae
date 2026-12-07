@@ -555,7 +555,7 @@ impl TaskView {
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| this.side_key(e, window, cx)))
             .size_full()
             // Air: no line between the task and its side: they are apart by their grounds and the room between.
-            .when(!crate::state::air(), |side| side.border_l_2().border_color(border))
+            .when(!crate::style::look().plates, |side| side.border_l_2().border_color(border))
             .child(halves)
             .into_any_element()
     }

@@ -292,12 +292,12 @@ pub(crate) enum SortBy {
 
 /// Whether a project's rows are sorted under heads (`Settings::sidebar_groups`).
 pub(crate) fn grouped() -> bool {
-    crate::state::with_settings(|s| s.sidebar_groups.unwrap_or(s.style == "air"))
+    crate::state::with_settings(|s| s.sidebar_groups).unwrap_or(crate::style::look().groups)
 }
 
 /// The head of a project's group of rows: its name, how many after it.
 fn group_head(label: impl IntoElement, count: usize, cx: &App) -> Div {
-    if crate::state::air() {
+    if crate::style::look().cards {
         return air_head(label, Some(count), cx);
     }
     h_flex().gap_1().px_3().pt_1p5().pb_0p5().text_xs().text_color(cx.theme().muted_foreground).child(label).child(format!("· {count}"))
@@ -368,7 +368,7 @@ enum QuestionRows {
 impl Workspace {
     pub fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let query = self.search.read(cx).value().trim().to_lowercase();
-        let air = crate::state::air();
+        let cards = crate::style::look().cards;
         // As high as its rows, inside what scrolls: a column held to the
         // panel's height would squeeze a row that clips (a truncated line) to nothing.
         let mut list = v_flex().id("sidebar-rows").min_h_full().pb_2();
@@ -398,7 +398,7 @@ impl Workspace {
             if !rows.is_empty() || !proposals.is_empty() {
                 let collapsed = self.active_collapsed;
                 above = true;
-                let head = match air {
+                let head = match cards {
                     true => air_head(format!("{} NEEDS YOU", if collapsed { "▸" } else { "▾" }), Some(rows.len() + proposals.len()), cx).when(collapsed, |s| s.mb(px(0.))),
                     false => section_header(SharedString::from(format!("{} NEEDS YOU · {}", if collapsed { "▸" } else { "▾" }, rows.len() + proposals.len())), true, cx),
                 };
@@ -418,7 +418,7 @@ impl Workspace {
                     // Tinted, to tell from the lists below at a glance.
                     let tint = cx.theme().green.opacity(0.1);
                     // Air: the card itself tinted, not the band it is on.
-                    let band = if air { transparent_black() } else { tint };
+                    let band = if cards { transparent_black() } else { tint };
                     for (pi, ti, group) in rows {
                         if group {
                             let group = self.projects[pi].tasks[ti].group.clone();
@@ -447,7 +447,7 @@ impl Workspace {
                 let first = !above;
                 above = true;
                 let label = h_flex().gap_1().child(if collapsed { "▸" } else { "▾" }).child(div().text_color(STAR).child("★")).child("STARRED");
-                let head = if air { air_head(label, Some(starred.len()), cx).when(collapsed, |s| s.mb(px(0.))) } else { section_header(label, first, cx) };
+                let head = if cards { air_head(label, Some(starred.len()), cx).when(collapsed, |s| s.mb(px(0.))) } else { section_header(label, first, cx) };
                 list = list.child(
                     head
                         .id("starred-header")
@@ -538,8 +538,8 @@ impl Workspace {
             }
             // Air: the project a block of its own, its head and all its rows in it, parted from the next by room.
             // Its head alone in its block: folded, no question live under it.
-            let head_alone = air && p.collapsed && query.is_empty() && !tasks.iter().any(|&ti| self.has_live_question(pi, ti, cx));
-            let outer = air.then(|| std::mem::replace(&mut list, v_flex().id(SharedString::from(format!("project-block-{pi}")))));
+            let head_alone = cards && p.collapsed && query.is_empty() && !tasks.iter().any(|&ti| self.has_live_question(pi, ti, cx));
+            let outer = cards.then(|| std::mem::replace(&mut list, v_flex().id(SharedString::from(format!("project-block-{pi}")))));
             // Between two blocks, and over the first (under the search's 4 more, or the cards of Needs you and Starred),
             // the room between plates, as between the task's.
             let gap = if shown > 0 || above { crate::state::plate_gap() } else { crate::state::plate_gap() - 4. };
@@ -697,13 +697,13 @@ impl Workspace {
             .relative()
             .size_full()
             // Air: a darker ground, the projects' blocks lighter on it; its edge the handle's one faint line, not a second.
-            .map(|s| if air { s.bg(cx.theme().muted) } else { s.border_r_1().border_color(cx.theme().border) })
+            .map(|s| if crate::style::look().plates { s.bg(cx.theme().muted) } else { s.border_r_1().border_color(cx.theme().border) })
             .child(crate::zoom::wheel(crate::zoom::Kind::Sidebar))
             .child(
                 h_flex()
                     .group("sidebar-top")
                     .gap_1()
-                    .map(|top| match air {
+                    .map(|top| match cards {
                         // A field of its own, with its mark: room around it, no line under it; its left edge in
                         // line with the projects' blocks.
                         // Level with the task's branch bar beside it: as far under the title bar (the window's edge),
@@ -1162,7 +1162,7 @@ impl Workspace {
         }
         // Not the whole sidebar over the task for a pointer that rests: the row under it grows, as a dock's icon does.
         // Air: the sidebar's zoom, as the sidebar has it.
-        let factor = if crate::state::air() { crate::zoom::sidebar_factor(cx) } else { 1. };
+        let factor = if crate::style::look().cards { crate::zoom::sidebar_factor(cx) } else { 1. };
         crate::zoom::rem_scaled(factor, v_flex()
             .id("sidebar-rail")
             .child(self.rail_listener(cx))
@@ -1194,7 +1194,7 @@ impl Workspace {
     /// A size in the rail: Classic's own pixels; Air's as its cards have them (a title 13, a line under it 11),
     /// with the sidebar's zoom, as the sidebar has it.
     pub(crate) fn rail_px(&self, classic: f32, air: f32, cx: &App) -> Pixels {
-        match crate::state::air() {
+        match crate::style::look().cards {
             true => px(air * crate::zoom::sidebar_factor(cx)),
             false => px(classic),
         }
@@ -1382,7 +1382,7 @@ impl Workspace {
         };
         WHOLE_ROWS.with(|w| w.set(false));
         let width = px(320.);
-        let air = crate::state::air();
+        let cards = crate::style::look().cards;
         let geom = self.rail_geom.clone();
         // Beside the rail at the row's height, not over it: the rest of the rail stays under the pointer.
         Some(
@@ -1394,7 +1394,7 @@ impl Workspace {
                         .w(width)
                         // Air: the card itself comes out, its plaque alone: no frame, no shadow (on a dark ground a
                         // shadow reads as a frame, heavier below); Classic: its row in a frame.
-                        .map(|d| match air {
+                        .map(|d| match cards {
                             // The ground of a row under the pointer: the card's own when it is lit.
                             true => d.rounded(px(AIR_RADIUS)).bg(cx.theme().popover).child(div().absolute().inset_0().bg(cx.theme().accent.opacity(0.5))),
                             false => d.bg(cx.theme().background).border_1().border_color(cx.theme().border).rounded_md().shadow_lg(),
@@ -1403,7 +1403,7 @@ impl Workspace {
                         .occlude()
                         .child(drawn_at(move |bounds, _, _| geom.whole.set(Some(bounds))))
                         // Air: a task's card keeps the room it has in a block (at its sides, above it) here too: taken back.
-                        .child(match (air, key) {
+                        .child(match (cards, key) {
                             (true, RailKey::Task(..)) => div().mx(px(-f32::from(air_inset(cx)))).mt(spx(-AIR_CARD_GAP)).child(whole).into_any_element(),
                             _ => whole,
                         }),
@@ -1929,7 +1929,7 @@ impl Workspace {
         let menu = self.project_menu(pi);
         let (menu_a, this_a) = (menu.clone(), this.clone());
         let (presenting, in_hand) = (self.is_presenting(), self.active_project() == Some(pi));
-        let air = crate::state::air();
+        let cards = crate::style::look().cards;
         let head_corner = px(AIR_RADIUS - 1.);
         h_flex()
             .id(SharedString::from(format!("project-{}", p.path.display())))
@@ -1938,7 +1938,7 @@ impl Workspace {
             .cursor_pointer()
             .text_sm()
             .text_color(muted)
-            .map(|s| match air {
+            .map(|s| match cards {
                 // The head of the project's block: a ground of its own, its name bold, a line under it
                 // when rows follow; open or folded told by the chevron before it.
                 true => s
@@ -2004,7 +2004,7 @@ impl Workspace {
             })
             // Folded, what is inside it at the right edge; that it opens, the pointer tells.
             .when(p.collapsed, |s| {
-                s.when(questions > 0, |s| s.child(div().text_xs().child(format!("? {questions}")))).when(running > 0, |s| s.child(div().text_xs().when(!air, |d| d.pr_2()).child(format!("{running} running"))))
+                s.when(questions > 0, |s| s.child(div().text_xs().child(format!("? {questions}")))).when(running > 0, |s| s.child(div().text_xs().when(!cards, |d| d.pr_2()).child(format!("{running} running"))))
             })
             .child(
                 h_flex()
@@ -2017,7 +2017,7 @@ impl Workspace {
                             .invisible()
                             .when(!presenting, |b| b.group_hover(group.clone(), |b| b.visible()))
                             // Air: on its head's ground, inside its round corners.
-                            .map(|b| if air { b.top_1().bottom_1().rounded(px(AIR_RADIUS - 1.)).bg(crate::theme::air_head(cx)) } else { b.top_0().bottom_0().bg(cx.theme().background) })
+                            .map(|b| if cards { b.top_1().bottom_1().rounded(px(AIR_RADIUS - 1.)).bg(crate::theme::air_head(cx)) } else { b.top_0().bottom_0().bg(cx.theme().background) })
                     })
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     // The project's archived tasks: to find one and bring it back.
@@ -2037,7 +2037,7 @@ impl Workspace {
                     // A new task: always there for the project in hand, where the next one is most often made (Air: for every
                     // project, its head's); for the others under the pointer.
                     .child(
-                        div().when((!in_hand && !air) || presenting, |s| s.opacity(0.)).when(!presenting, |s| s.group_hover(group, |s| s.opacity(1.))).child(
+                        div().when((!in_hand && !cards) || presenting, |s| s.opacity(0.)).when(!presenting, |s| s.group_hover(group, |s| s.opacity(1.))).child(
                             Button::new(SharedString::from(format!("project-add-{pi}")))
                                 .xsmall()
                                 .ghost()
@@ -2094,12 +2094,12 @@ impl Workspace {
                 let _ = b.update(cx, |w, cx| w.stop_group(&stop, window, cx));
             }))
         };
-        let air = crate::state::air();
+        let cards = crate::style::look().cards;
         let stripe = (is_active || (holds_active && folded)).then_some(cx.theme().primary);
         v_flex()
             .id(SharedString::from(format!("{}group-{group}", if in_active { "active-" } else { "" })))
             .cursor_pointer()
-            .map(|s| match air {
+            .map(|s| match cards {
                 true => s
                     .relative()
                     .mx(air_inset(cx))
@@ -2221,7 +2221,7 @@ impl Workspace {
                         this.close_question(&close, n, window, cx)
                     })),
             );
-            let row = if crate::state::air() {
+            let row = if crate::style::look().cards {
                 // A card as a task's: its kind, its title, whose and what it does under it;
                 // an answer not read yet, a bar and a dot of the question's color.
                 let kind = Kind::Question;
@@ -2439,7 +2439,7 @@ impl Workspace {
             .test_support()
             .px_3()
             .py_1()
-            .when(crate::state::air(), |s| s.mt(spx(AIR_CARD_GAP - 2.)))
+            .when(crate::style::look().cards, |s| s.mt(spx(AIR_CARD_GAP - 2.)))
             .gap_0p5()
             .border_l_4()
             .border_color(hsla(0.08, 0.9, 0.55, 1.))
@@ -2535,7 +2535,7 @@ impl Workspace {
                 .pr_3()
                 .py_0p5()
                 // Air: the last line of the project's block, roomier.
-                .when(crate::state::air(), |s| s.mx(air_inset(cx)).mt(spx(8.)).pt(spx(4.)).pb(spx(2.)))
+                .when(crate::style::look().cards, |s| s.mx(air_inset(cx)).mt(spx(8.)).pt(spx(4.)).pb(spx(2.)))
                 .text_xs()
                 .truncate()
                 .text_color(cx.theme().muted_foreground)
@@ -2667,10 +2667,10 @@ impl Workspace {
         let in_view = self.active.as_deref() == Some(path.as_path());
         // A question's or a kept tab's in front: its row has the mark, the task's only its line.
         let is_active = in_view && self.front_row(pi, ti, cx) == Some(crate::task::FrontRow::Own);
-        let air = crate::state::air();
+        let cards = crate::style::look().cards;
         // Air's rows, as Rows has them: compact, a card of one line; default, a card with what needs the user on it
         // (the rest in its tooltip); comfortable, all of it, a title on two lines.
-        let compact = air && density() != Density::Comfortable;
+        let compact = cards && density() != Density::Comfortable;
         // A question opened in a paused task does not make its own agent run.
         let running = t.view.as_ref().is_some_and(|v| v.read(cx).runs_own_agent());
         // With more than one agent: which one it runs, as a letter.
@@ -2733,7 +2733,7 @@ impl Workspace {
             always.push(project.name.clone());
         } else if in_active {
             details.push(project.name.clone());
-        } else if t.main && air && !t.branch.is_empty() {
+        } else if t.main && cards && !t.branch.is_empty() {
             fixed.push(t.branch.clone());
             branched = true;
         } else if t.main {
@@ -2741,7 +2741,7 @@ impl Workspace {
         } else if !listed && !branch_follows(label.as_ref(), &t.branch) && !(compact && names_key(&t.branch)) {
             // A branch named after the task says nothing its title does not.
             fixed.push(t.branch.clone());
-            branched = air;
+            branched = cards;
         }
         // Its worktree not on its branch: detached, on another, mid-rebase.
         if let Some(off) = t.head.as_ref().and_then(|h| h.off(&t.branch)) {
@@ -2784,7 +2784,7 @@ impl Workspace {
             details.push("locked".into());
         }
         // A colleague's request: to review, not yours (in Air its mark says so).
-        if t.review && !crate::state::air() {
+        if t.review && !crate::style::look().cards {
             details.push("review".into());
         }
         // What an agent's own worktree holds beyond where it came from.
@@ -2834,10 +2834,10 @@ impl Workspace {
         let grouped = !t.group.is_empty();
         let menu = self.task_menu(pi, ti, cx);
         // Air: its kind's mark before its title; the main checkout its house; a variant or an agent's worktree none.
-        let kind = (air && !t.main && !listed && t.side.is_none()).then_some(if t.review { Kind::Review } else { Kind::Task });
+        let kind = (cards && !t.main && !listed && t.side.is_none()).then_some(if t.review { Kind::Review } else { Kind::Task });
         let indented = listed || ((t.side.is_some() || t.spawned_by.is_some()) && place == Place::List);
         // Air: a question's or a kept tab's row in front, this one is lit only as its parent, without the bar.
-        let parent_front = air && in_view && !is_active;
+        let parent_front = cards && in_view && !is_active;
         let stripe = if in_view {
             (!parent_front).then_some(cx.theme().primary)
         } else if woke {
@@ -2847,7 +2847,7 @@ impl Workspace {
         } else {
             None
         };
-        let under = if air { spx(AIR_UNDER) } else { spx(18.) };
+        let under = if cards { spx(AIR_UNDER) } else { spx(18.) };
 
         let click_path = path.clone();
         let drop_path = path.clone();
@@ -2891,7 +2891,7 @@ impl Workspace {
         let mut row = v_flex()
             .id(id)
             .cursor_pointer()
-            .map(|s| match air {
+            .map(|s| match cards {
                 // A card: room around it, round corners, a bar at its left.
                 true => s
                     .relative()
@@ -2931,16 +2931,16 @@ impl Workspace {
                             .text_xs()
                             .when_some(glyph, |s, (g, color)| s.text_color(color).child(g)),
                     )
-                    .when(air && t.main, |s| s.child(svg().path("side-icons/house.svg").size(spx(15.)).flex_none().text_color(muted)))
+                    .when(cards && t.main, |s| s.child(svg().path("side-icons/house.svg").size(spx(15.)).flex_none().text_color(muted)))
                     .children(kind.map(|kind| kind_mark(kind, cx)))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .text_size(spx(13.))
-                            .line_height(if air { spx(20.) } else { spx(18.) })
+                            .line_height(if cards { spx(20.) } else { spx(18.) })
                             .map(|s| if density == Density::Comfortable { s.line_clamp(2).text_ellipsis() } else { s.truncate() })
-                            .when(air && is_active, |s| s.font_weight(FontWeight::MEDIUM))
+                            .when(cards && is_active, |s| s.font_weight(FontWeight::MEDIUM))
                             .when(!running, |s| s.text_color(muted))
                             .child(label.clone()),
                     )
@@ -2987,9 +2987,9 @@ impl Workspace {
             )
             // Always there, and of one height: the list does not jump as agents start and stop.
             // Air: the card's second line; Classic: its density's. Compact, a task is its one line in either.
-            .map(|s| if air && density == Density::Compact {
+            .map(|s| if cards && density == Density::Compact {
                 s
-            } else if air {
+            } else if cards {
                 s.child(
                     h_flex()
                         .pl(under)

@@ -4,7 +4,7 @@ impl TaskView {
     pub(super) fn render_branch(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let b = &self.branch_info;
         // Air: a card of its own on the sidebar's ground, its actions in groups.
-        let air = crate::state::air();
+        let look = crate::style::look();
         let group_ground = crate::theme::air_group(cx);
         let group = move || h_flex().flex_none().h(px(30.)).px(px(2.)).gap(px(2.)).items_center().rounded(px(4.)).bg(group_ground);
         let muted = cx.theme().muted_foreground;
@@ -20,10 +20,10 @@ impl TaskView {
             .border_b_1()
             .border_color(cx.theme().border)
             // Air: a card of its own over the panes' cards, as far from them as they are from what they show.
-            .when(air, |bar| bar.h(px(36.)).py_0().px(px(8.)).bg(card).border_1().border_color(frame).rounded(px(5.)))
+            .when(look.plates, |bar| bar.h(px(36.)).py_0().px(px(8.)).bg(card).border_1().border_color(frame).rounded(px(5.)))
             // Back and forward through the places of the task: not the branch's; in Air by their keys and the mouse's
             // buttons alone.
-            .when(!air, |bar| bar.child(
+            .when(!look.plates, |bar| bar.child(
                 h_flex()
                     .child(
                         Button::new("nav-back")
@@ -58,7 +58,7 @@ impl TaskView {
                     Button::new("side-open")
                         .xsmall()
                         .ghost()
-                        .map(|button| match air {
+                        .map(|button| match look.icons {
                             true => button.child(svg().path("side-icons/panel-right.svg").size(px(14.)).text_color(crate::theme::air_ink(cx))),
                             false => button.label("◨"),
                         })
@@ -98,7 +98,7 @@ impl TaskView {
                         .hover(|s| s.text_color(cx.theme().primary))
                         .map(|name| {
                             let head = if b.head.is_empty() { "…" } else { b.head.as_str() };
-                            match air {
+                            match look.icons {
                                 // Where you are, a step above the rest of the line.
                                 true => name.text_size(px(13.)).child(svg().path("side-icons/git-branch.svg").size(px(14.)).flex_none().text_color(muted)).child(head.to_string()),
                                 false => name.child(format!("⎇ {head}")),
@@ -127,7 +127,7 @@ impl TaskView {
                         .xsmall()
                         .ghost()
                         .disabled(busy)
-                        .label(match air {
+                        .label(match look.plates {
                             true => format!("Rebase{}", if clash { " ⚠" } else { "" }),
                             false => format!("{base} ↓{behind} · Rebase{}", if clash { " ⚠" } else { "" }),
                         })
@@ -144,7 +144,7 @@ impl TaskView {
                                 this.rebase_onto_base(base.clone(), window, cx)
                             })
                         });
-                match air {
+                match look.plates {
                     // How far behind, and the action on it, as one group.
                     true => this.child(group().child(div().pl(px(6.)).text_color(muted).child(format!("{base} ↓{behind}"))).child(rebase)),
                     false => this.child(rebase),
@@ -172,7 +172,7 @@ impl TaskView {
                     Button::new("take-back")
                         .xsmall()
                         .ghost()
-                        .child(svg().path("side-icons/undo-2.svg").size(px(14.)).text_color(if air { crate::theme::air_ink(cx) } else { cx.theme().muted_foreground }))
+                        .child(svg().path("side-icons/undo-2.svg").size(px(14.)).text_color(if look.icons { crate::theme::air_ink(cx) } else { cx.theme().muted_foreground }))
                         .tooltip(if b.head_pushed { "Revert the last commit: it is pushed, a new commit undoes it" } else { "Undo the last commit: its changes are staged again" })
                         .on_click(cx.listener(|this, _, window, cx| {
                             cx.stop_propagation();
@@ -181,12 +181,12 @@ impl TaskView {
                 )
             })
             .children(self.render_auto_badges(cx))
-            .children(self.render_pr_feedback(cx).map(|feedback| match air {
+            .children(self.render_pr_feedback(cx).map(|feedback| match look.plates {
                 true => group().child(feedback).into_any_element(),
                 false => feedback,
             }))
             // Air: the task's views are its first tabs; History is offered here once it is closed.
-            .when(!b.plain && !(air && self.tabs.iter().any(|t| matches!(t.kind, TabKind::History))), |bar| {
+            .when(!b.plain && !(look.tab_heads && self.tabs.iter().any(|t| matches!(t.kind, TabKind::History))), |bar| {
                 bar.child(
                     Button::new("log")
                         .xsmall()
@@ -245,7 +245,7 @@ impl TaskView {
                             this.git_command(GitCommand::Pull, window, cx);
                             crate::learn::used("pull", window, cx);
                         }));
-                match air {
+                match look.plates {
                     true => bar.child(group().child(fetch).child(pull)),
                     false => bar.child(fetch).child(pull),
                 }
@@ -255,7 +255,7 @@ impl TaskView {
                 let hash = this.branch_info.last_hash.clone();
                 this.show_commit(&hash, window, cx)
             }));
-        match air {
+        match look.plates {
             true => {
                 let (left, right) = self.region_insets();
                 div().bg(super::panels::bar_ground(cx)).pl(left).pr(right).pt(super::panes::edge()).child(row).into_any_element()
