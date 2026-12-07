@@ -790,7 +790,7 @@ whose it is.
   as its card.
   The task: the branch's line is a card of its own; under it each pane's card
   has its tabs as segments (the task's own first, Agent, Changes and History
-  while they are open, the branch's line offering History once it is closed;
+  while they are open, the branch's line offering each once it is closed;
   then a thin line and what is open, which scroll) and the head
   of the tab in front: the agent's (its mark, the task's name as the list has
   it, what it does, how full its context is; once it has ended, that and

@@ -185,7 +185,20 @@ impl TaskView {
                 true => group().child(feedback).into_any_element(),
                 false => feedback,
             }))
-            // Air: the task's views are its first tabs; History is offered here once it is closed.
+            // Air: the task's views are its first tabs; Changes and History are offered here once they are closed.
+            .when(look.tab_heads && !b.plain && !self.tabs.iter().any(|t| matches!(t.kind, TabKind::Changes)), |bar| {
+                bar.child(
+                    Button::new("changes-again")
+                        .xsmall()
+                        .ghost()
+                        .label("Changes")
+                        .tooltip(crate::keymap::tip("What is not committed, and the branch against its base", "changes"))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.show_tab(|k| matches!(k, TabKind::Changes), window, cx)
+                        })),
+                )
+            })
             .when(!b.plain && !(look.tab_heads && self.tabs.iter().any(|t| matches!(t.kind, TabKind::History))), |bar| {
                 bar.child(
                     Button::new("log")
