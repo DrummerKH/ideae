@@ -69,6 +69,7 @@ src/global_menu.rs Linux: the same menus on the session bus as GTK exports an ap
 src/commands.rs    the commands on a task, its project, its variants, its git: names and what allows them, for the menu bar, the sidebar and the palette
 src/file_icons.rs  file and folder icons (assets/file-icons, JetBrains' new UI), by name
 src/state.rs       state.json; APP_ID (ideae vs ideae-dev)
+src/style.rs       the window's style as what it draws (`look().plates`, `.cards`, `.tab_heads`…): Classic's values and Air's; views ask it, not which style it is
 src/layers.rs      settings in layers: Global (Settings) → a space's → the team's (.ideae.toml [project], [integrations.<id>]) → a project's own; `resolve`, lists by id, a project's fields of before layers read and written back
 src/layers_ui.rs   Settings over a layer (its switch): a space's or a project's page, where each value comes from, ↺; integrations listed and added (docs/integrations.md)
 src/integrations/  trackers and code hosts, set up as layered entries: `Tracker` (links and keys, no I/O), `CodeHost` (requests, review, CI, merged branches; blocking)

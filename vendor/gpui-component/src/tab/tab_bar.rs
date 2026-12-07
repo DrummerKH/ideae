@@ -1,7 +1,7 @@
 use std::{cell::RefCell, rc::Rc};
 
 use gpui::{
-    Anchor, AnyElement, App, Background, Bounds, ClickEvent, Edges, ElementId, Entity, EntityId,
+    Anchor, AnyElement, App, Background, Bounds, ClickEvent, Edges, ElementId, Entity, EntityId, Hsla,
     InteractiveElement, IntoElement, ParentElement, Pixels, RenderOnce, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, StyleRefinement, Styled, Window, div, point,
     prelude::FluentBuilder as _, px,
@@ -61,9 +61,17 @@ pub struct TabBar {
     menu: bool,
     max_width: Option<Pixels>,
     on_click: Option<Rc<dyn Fn(&usize, &mut Window, &mut App) + 'static>>,
+    // ideae patch: the line along the bar's foot, in another color than the theme's border.
+    line: Option<Hsla>,
 }
 
 impl TabBar {
+    /// ideae patch: the line along the bar's foot in this color.
+    pub fn line(mut self, color: Hsla) -> Self {
+        self.line = Some(color);
+        self
+    }
+
     /// Create a new TabBar.
     pub fn new(id: impl Into<ElementId>) -> Self {
         let id = id.into();
@@ -82,6 +90,7 @@ impl TabBar {
             on_click: None,
             menu: false,
             max_width: None,
+            line: None,
         }
     }
 
@@ -415,7 +424,8 @@ impl RenderOnce for TabBar {
                     Size::XSmall => px(10.),
                     Size::Small => px(12.),
                     Size::Large => px(20.),
-                    _ => px(16.),
+                    // ideae patch: chips side by side, 2 apart, as from the edges of the bar they are in.
+                    _ => px(2.),
                 };
 
                 (cx.theme().transparent.into(), Edges::all(px(0.)), gap)
@@ -651,7 +661,7 @@ impl RenderOnce for TabBar {
                             .bottom_0()
                             .size_full()
                             .border_b_1()
-                            .border_color(cx.theme().border),
+                            .border_color(self.line.unwrap_or(cx.theme().border)),
                     )
                 },
             )

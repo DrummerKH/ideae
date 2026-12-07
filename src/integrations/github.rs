@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use super::{CodeHost, IntError, ListedPr};
-use crate::pr::{Checks, Feedback, Pr, PrState, Thread};
+use crate::pr::{Checks, Feedback, Pr, PrState, Review, Thread};
 
 pub struct GitHub;
 
@@ -197,9 +197,9 @@ fn repo_of_url(url: &str) -> Option<String> {
 }
 
 /// What `lookup` tells of a PR, asked for many branches at once.
-const PR_FIELDS: &str = "nodes{number url state isDraft \
+const PR_FIELDS: &str = "nodes{number url state isDraft reviewDecision mergeable \
 commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){nodes{__typename ... on CheckRun{status conclusion} ... on StatusContext{state}}}}}}} \
-reviewThreads(first:100){nodes{isResolved}} reviews(last:50){nodes{state body}}}";
+reviewThreads(first:100){nodes{isResolved}} reviews(last:50){nodes{state body author{login}}}}";
 
 /// The most branches one query asks about.
 const BRANCHES_A_QUERY: usize = 20;
@@ -235,9 +235,37 @@ fn parse_listed(v: &Value) -> Option<Pr> {
     if matches!(pr.state, PrState::Open | PrState::Draft) {
         let open = |thread: &&Value| thread["isResolved"].as_bool() != Some(true);
         let asks = |review: &&Value| !review["body"].as_str().unwrap_or_default().trim().is_empty() && matches!(review["state"].as_str(), Some("CHANGES_REQUESTED" | "COMMENTED"));
-        pr.open_feedback = v["reviewThreads"]["nodes"].as_array().into_iter().flatten().filter(open).count() + v["reviews"]["nodes"].as_array().into_iter().flatten().filter(asks).count();
+        pr.open_threads = v["reviewThreads"]["nodes"].as_array().into_iter().flatten().filter(open).count();
+        pr.open_feedback = pr.open_threads + v["reviews"]["nodes"].as_array().into_iter().flatten().filter(asks).count();
+        pr.review = review_of(v);
+        pr.conflicts = v["mergeable"].as_str() == Some("CONFLICTING");
     }
     Some(pr)
+}
+
+/// What the reviewers decided: as the repository's rules count it, or, where they ask for no review, each
+/// reviewer's last approval or request for changes (a comment says neither, a dismissal takes back).
+fn review_of(v: &Value) -> Review {
+    match v["reviewDecision"].as_str() {
+        Some("APPROVED") => return Review::Approved,
+        Some("CHANGES_REQUESTED") => return Review::ChangesRequested,
+        Some("REVIEW_REQUIRED") => return Review::Waiting,
+        _ => {}
+    }
+    let mut said: std::collections::HashMap<&str, &str> = std::collections::HashMap::new();
+    for review in v["reviews"]["nodes"].as_array().into_iter().flatten() {
+        let (Some(who), Some(state)) = (review["author"]["login"].as_str(), review["state"].as_str()) else { continue };
+        if matches!(state, "APPROVED" | "CHANGES_REQUESTED" | "DISMISSED") {
+            said.insert(who, state);
+        }
+    }
+    if said.values().any(|&state| state == "CHANGES_REQUESTED") {
+        Review::ChangesRequested
+    } else if said.values().any(|&state| state == "APPROVED") {
+        Review::Approved
+    } else {
+        Review::Waiting
+    }
 }
 
 /// "owner", "repo" from a PR's URL.
@@ -292,6 +320,9 @@ fn parse(v: &Value) -> Option<Pr> {
         state,
         checks: checks(&v["statusCheckRollup"]),
         open_feedback: 0,
+        open_threads: 0,
+        review: Review::Waiting,
+        conflicts: false,
     })
 }
 
@@ -399,6 +430,26 @@ mod tests {
         assert_eq!(pr(merged).label(), "#67 merged");
     }
 
+    /// What the reviewers decided: the repository's word where it gives one, else each reviewer's last say; a
+    /// conflict with the base.
+    #[test]
+    fn a_pr_s_review_and_conflicts() {
+        use crate::pr::Review;
+        let pr = |json: &str| super::parse_listed(&serde_json::from_str(json).unwrap()).unwrap();
+        let open = |rest: &str| format!(r#"{{"number":9,"url":"u","state":"OPEN","isDraft":false{rest}}}"#);
+        assert_eq!(pr(&open(r#","reviewDecision":"APPROVED","mergeable":"MERGEABLE""#)).review, Review::Approved);
+        assert_eq!(pr(&open(r#","reviewDecision":"CHANGES_REQUESTED""#)).review, Review::ChangesRequested);
+        assert_eq!(pr(&open(r#","reviewDecision":"REVIEW_REQUIRED","reviews":{"nodes":[{"state":"APPROVED","author":{"login":"a"}}]}"#)).review, Review::Waiting, "the rules ask for more");
+        assert_eq!(pr(&open("")).review, Review::Waiting, "nobody said anything");
+        let said = |reviews: &str| pr(&open(&format!(r#","reviewDecision":null,"reviews":{{"nodes":[{reviews}]}}"#))).review;
+        assert_eq!(said(r#"{"state":"APPROVED","author":{"login":"a"}},{"state":"COMMENTED","author":{"login":"a"}}"#), Review::Approved, "a comment says neither");
+        assert_eq!(said(r#"{"state":"CHANGES_REQUESTED","author":{"login":"a"}},{"state":"APPROVED","author":{"login":"a"}}"#), Review::Approved, "the last say");
+        assert_eq!(said(r#"{"state":"APPROVED","author":{"login":"a"}},{"state":"CHANGES_REQUESTED","author":{"login":"b"}}"#), Review::ChangesRequested, "one asks for changes");
+        assert_eq!(said(r#"{"state":"CHANGES_REQUESTED","author":{"login":"a"}},{"state":"DISMISSED","author":{"login":"a"}}"#), Review::Waiting, "taken back");
+        assert!(pr(&open(r#","mergeable":"CONFLICTING""#)).conflicts);
+        assert!(!pr(&open(r#","mergeable":"UNKNOWN""#)).conflicts, "not known yet: none told");
+    }
+
     #[test]
     fn a_pr_asked_for_among_many() {
         let v: serde_json::Value = serde_json::from_str(r#"{"number":7,"url":"https://github.com/o/r/pull/7","state":"OPEN","isDraft":false,
@@ -408,6 +459,8 @@ mod tests {
             "reviews":{"nodes":[{"state":"APPROVED","body":"lgtm"},{"state":"COMMENTED","body":" "},{"state":"CHANGES_REQUESTED","body":"tests"}]}}"#).unwrap();
         let pr = super::parse_listed(&v).unwrap();
         assert_eq!((pr.number, pr.state, pr.checks, pr.open_feedback), (7, PrState::Open, Checks::Pending, 2));
+        // Air's mark counts the open thread alone: a review's own text is no line to answer.
+        assert_eq!(pr.open_threads, 1);
         // No checks at all, and no PR of the branch.
         let bare: serde_json::Value = serde_json::from_str(r#"{"number":8,"url":"u","state":"MERGED","isDraft":false,"commits":{"nodes":[{"commit":{"statusCheckRollup":null}}]}}"#).unwrap();
         assert_eq!(super::parse_listed(&bare).map(|pr| (pr.state, pr.checks)), Some((PrState::Merged, Checks::None)));
@@ -437,7 +490,7 @@ mod tests {
     #[test]
     #[ignore]
     fn live_feedback() {
-        let pr = super::Pr { number: 13400, url: "https://github.com/cli/cli/pull/13400".into(), state: PrState::Open, checks: Checks::None, open_feedback: 0 };
+        let pr = super::Pr { number: 13400, url: "https://github.com/cli/cli/pull/13400".into(), state: PrState::Open, checks: Checks::None, open_feedback: 0, open_threads: 0, review: Default::default(), conflicts: false };
         let f = super::CodeHost::feedback(&super::GitHub, std::path::Path::new("."), &pr).expect("gh answered");
         assert!(f.len() > 0);
         println!("{}", f.message(&pr));
@@ -458,7 +511,7 @@ mod tests {
         assert_eq!(f.threads[0].line, Some(9));
         assert!(f.threads[0].outdated);
         assert_eq!(f.reviews, vec![("rev".to_string(), "Needs tests".to_string())]);
-        let pr = super::Pr { number: 5, url: "https://github.com/o/r/pull/5".into(), state: PrState::Open, checks: Checks::None, open_feedback: 2 };
+        let pr = super::Pr { number: 5, url: "https://github.com/o/r/pull/5".into(), state: PrState::Open, checks: Checks::None, open_feedback: 2, open_threads: 2, review: Default::default(), conflicts: false };
         let message = f.message(&pr);
         assert!(message.contains("b.rs:9 (outdated"), "{message}");
         assert!(message.contains("rev: rename this"));

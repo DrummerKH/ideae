@@ -48,9 +48,58 @@ pub(super) fn settle(panes: &mut [Pane]) {
 /// The height of a pane's row of tabs.
 const TAB_ROW: Pixels = px(33.);
 
+/// Air: the room between two plates, above and below one another as beside (where a grip parts them), and between
+/// the window's edges and the plates there: Settings' room beside a grip, twice, and the grip.
+pub(super) fn gap() -> Pixels {
+    px(crate::state::plate_gap())
+}
+/// Air: half the room between two plates a grip parts (two regions, two columns, a pane and the one under it): the
+/// room Settings gives beside a grip and half the grip's 4.
+pub(super) fn beside() -> Pixels {
+    px(crate::state::grip_half())
+}
+
+/// Air: how far the task's cards are off the window's edges (the title bar, the foot, the strip of the side's marks).
+pub(super) fn edge() -> Pixels {
+    px(crate::state::AIR_EDGE)
+}
+/// Air: the grip between two regions, or two panes.
+pub(super) use gpui_kit::component::resizable::resize_handle_appearance_grip as grip;
+
 impl TaskView {
     pub(super) fn has(&self, pane: Pane) -> bool {
         self.tabs.iter().any(|t| t.pane == pane)
+    }
+
+    /// Air: how far the task's cards are off its left and right: [`beside`] where a region is beside it (the sidebar
+    /// always, the side panel when it is there and not over the task), [`edge`] where none is.
+    pub(super) fn region_insets(&self) -> (Pixels, Pixels) {
+        let side = !self.narrow && self.side != [None, None];
+        (beside(), if side { beside() } else { edge() })
+    }
+
+    /// Air: how far a pane's card and what it shows are off its sides: the task's own off its edges, [`beside`] off
+    /// the other column's (the handle between takes no room).
+    pub(super) fn pane_insets(&self, pane: Pane) -> (Pixels, Pixels) {
+        let two = self.has(Pane { right: true, below: false }) && self.zoomed != Some(pane);
+        let (left, right) = self.region_insets();
+        match (two, pane.right) {
+            (false, _) => (left, right),
+            (true, false) => (left, beside()),
+            (true, true) => (beside(), right),
+        }
+    }
+
+    /// Air: the room over a pane's first card: under the branch's bar, the room between plates; under the pane above
+    /// it, half that (the other half is under that pane), the grip between them in its middle.
+    pub(super) fn over_pane(&self, pane: Pane) -> Pixels {
+        if pane.below && self.zoomed != Some(pane) { beside() } else { gap() }
+    }
+
+    /// Air: the room under a pane's plate: the window's foot under the lowest; over a pane below it, half the room
+    /// between plates.
+    pub(super) fn under_pane(&self, pane: Pane) -> Pixels {
+        if !pane.below && self.has(Pane { below: true, ..pane }) && self.zoomed != Some(pane) { beside() } else { edge() }
     }
 
     /// The tabs of a pane, by index, in their order.
@@ -249,6 +298,7 @@ impl TaskView {
 
     /// The panes in their columns, each column split when it has a lower pane.
     pub(super) fn render_panes(&self, cx: &mut Context<Self>) -> AnyElement {
+        let plates = crate::style::look().plates;
         let slot = |this: &Self, pane: Pane, cx: &mut Context<Self>| -> AnyElement {
             if this.zoomed == Some(pane) {
                 div().size_full().into_any_element()
@@ -260,6 +310,7 @@ impl TaskView {
             let (upper, lower) = (Pane { right, below: false }, Pane { right, below: true });
             if this.has(lower) {
                 gpui_kit::component::resizable::v_resizable(if right { "panes-right" } else { "panes-left" })
+                    .when(plates, |group| group.with_handle_appearance(grip()))
                     .child(resizable_panel().child(slot(this, upper, cx)))
                     .child(resizable_panel().child(slot(this, lower, cx)))
                     .into_any_element()
@@ -269,12 +320,68 @@ impl TaskView {
         };
         if self.has(Pane { right: true, below: false }) {
             h_resizable("panes")
+                // Air: no line between the columns, their cards apart on the ground; a grip in the middle of the room.
+                .when(plates, |group| group.with_handle_appearance(grip()))
                 .child(resizable_panel().child(column(self, false, cx)))
                 .child(resizable_panel().child(column(self, true, cx)))
                 .into_any_element()
         } else {
             column(self, false, cx)
         }
+    }
+
+    /// What a pane shows under its row: the tab's bars over its content. Air: the head of the tab is in the pane's
+    /// card over it (with no row of tabs, a card of its own here); a terminal, a file or a picture on a plate of
+    /// its own, framed as a changed file is.
+    fn render_shown(&self, pane: Pane, ix: Option<usize>, rowless: bool, cx: &mut Context<Self>) -> AnyElement {
+        let looping = ix.and_then(|ix| self.render_loop_bar(ix, cx));
+        let content = self.tab_content(ix, cx);
+        if !crate::style::look().tab_heads {
+            let question = ix.and_then(|ix| self.render_question_bar(ix, false, cx));
+            return v_flex().flex_1().min_h_0().children(question).children(looping).child(div().flex_1().min_h_0().child(content)).into_any_element();
+        }
+        let ground = super::panels::bar_ground(cx);
+        let (left, right) = self.pane_insets(pane);
+        // With the tabs in the side, the head a card of its own, clear of the pane's label at its end.
+        let head = rowless.then(|| self.render_head(pane, cx)).flatten().map(|head| {
+            let room = ix.map_or(px(0.), |ix| super::side_tabs::label_width(&self.tab_label(&self.tabs[ix])) + super::side_tabs::LABEL_RIGHT);
+            div().flex_none().bg(ground).pl(left).pr(right + room).pt(self.over_pane(pane)).child(super::panels::pane_card(cx).child(div().min_h(px(34.)).flex().items_center().child(head)))
+        });
+        let plated = ix.is_some_and(|ix| matches!(self.tabs[ix].kind, TabKind::Terminal(_) | TabKind::File(_) | TabKind::Binary(_)));
+        if !plated {
+            return v_flex().flex_1().min_h_0().bg(ground).children(head).children(looping).child(div().flex_1().min_h_0().child(content)).into_any_element();
+        }
+        let picture = ix.is_some_and(|ix| matches!(self.tabs[ix].kind, TabKind::Binary(_)));
+        let (frame, inside_ground) = (crate::theme::air_frame(cx), cx.theme().background);
+        let plate = |inside: AnyElement| v_flex().size_full().rounded(px(5.)).border_1().border_color(frame).bg(inside_ground).child(inside);
+        // The terminal's and the editor's own ground: they paint it to their edges, inside the plate's round corners.
+        // A picture has room round it and its bar across the plate's width.
+        let shown = plate(
+            v_flex()
+                .relative()
+                .size_full()
+                .children(looping)
+                .child(div().flex_1().min_h_0().when(!picture, |inside| inside.px(px(8.)).pt(px(6.)).pb(px(6.))).child(content))
+                .into_any_element(),
+        );
+        let body: AnyElement = shown.into_any_element();
+        v_flex()
+            .flex_1()
+            .min_h_0()
+            .bg(ground)
+            .children(head)
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    // As far off the sides as the cards; under a card the room it keeps, with none its own.
+                    .pl(left)
+                    .pr(right)
+                    .pb(self.under_pane(pane))
+                    .when(rowless, |ground| ground.pt(self.over_pane(pane)))
+                    .child(body),
+            )
+            .into_any_element()
     }
 
     /// One pane: its own tab bar over the tab it shows.
@@ -323,7 +430,12 @@ impl TaskView {
                 file.read(cx).label_room.set(px(0.));
             }
         }
-        let top = if rowless { px(0.) } else { TAB_ROW };
+        let top = match (rowless, crate::style::look().tab_heads) {
+            (true, _) => px(0.),
+            // The room over the pane's card and its row of tabs: its head is the pane's, as what it shows.
+            (false, true) => self.over_pane(pane) + px(36.),
+            (false, false) => TAB_ROW,
+        };
         v_flex()
             .id(pane.id())
             .relative()
@@ -335,8 +447,8 @@ impl TaskView {
             .when(!rowless, |el| el.child(
                 div()
                     .relative()
-                    .border_t_2()
-                    .border_color(if focused { cx.theme().primary } else { cx.theme().transparent })
+                    // Classic: the pane worked in, a line of the theme's color over its tabs; Air tells it by its row.
+                    .when(!crate::style::look().tab_heads, |bar| bar.border_t_2().border_color(if focused { cx.theme().primary } else { cx.theme().transparent }))
                     .child(self.render_tabs(pane, cx))
                     .when(drag == Drag::Files && over_terminal, |bar| {
                         bar.child(
@@ -351,9 +463,7 @@ impl TaskView {
                         )
                     }),
             ))
-            .children(shown.and_then(|id| self.ix_of(id)).and_then(|ix| self.render_question_bar(ix, cx)))
-            .children(shown.and_then(|id| self.ix_of(id)).and_then(|ix| self.render_loop_bar(ix, cx)))
-            .child(div().flex_1().min_h_0().child(self.tab_content(shown.and_then(|id| self.ix_of(id)), cx)))
+            .child(self.render_shown(pane, shown.and_then(|id| self.ix_of(id)), rowless, cx))
             .when(rowless, |el| el.children(self.render_tab_label(pane, cx)))
             .when(layer, |el| {
                 el.child(

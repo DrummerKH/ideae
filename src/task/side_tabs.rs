@@ -8,7 +8,7 @@ use super::*;
 /// How tall a pane's label is; a file's header is as tall under it.
 pub(super) const LABEL_HEIGHT: Pixels = px(22.);
 /// How far from the pane's right edge: clear of a scrollbar.
-const LABEL_RIGHT: Pixels = px(14.);
+pub(super) const LABEL_RIGHT: Pixels = px(14.);
 
 impl TaskView {
     /// The tabs as the Tabs panel lists them, with their pane: pane by pane,
@@ -231,7 +231,7 @@ impl TaskView {
 
 /// The width of a label for `name`: its icon, its characters, its padding;
 /// a long name is cut, at most this wide.
-fn label_width(name: &str) -> Pixels {
+pub(super) fn label_width(name: &str) -> Pixels {
     let chars = name.chars().count() as f32;
     px((14. + 6. + chars * 6.5 + 14.).min(320.))
 }

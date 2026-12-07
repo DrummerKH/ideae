@@ -57,6 +57,98 @@ fn section_header(label: impl IntoElement, first: bool, cx: &App) -> Div {
         .child(label)
 }
 
+/// Air: what a row is, by how it was opened: a question asked aside, a task,
+/// a colleague's request to review.
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Question,
+    Task,
+    Review,
+}
+
+impl Kind {
+    fn icon(self) -> &'static str {
+        match self {
+            Kind::Question => "side-icons/message-circle-question-mark.svg",
+            Kind::Task => "side-icons/notepad-text.svg",
+            Kind::Review => "side-icons/eye.svg",
+        }
+    }
+
+    /// Its color, of the theme's: a hint beside its mark's shape, not the only sign.
+    fn tint(self, cx: &App) -> Hsla {
+        match self {
+            Kind::Question => cx.theme().yellow,
+            Kind::Task => cx.theme().muted_foreground,
+            Kind::Review => cx.theme().cyan,
+        }
+    }
+}
+
+/// Air's compact card: its pull request's mark, then what needs the user, the seldomer the later.
+struct PrMarks {
+    mark: AnyElement,
+    comments: Option<AnyElement>,
+    failed: Option<AnyElement>,
+    conflicts: Option<AnyElement>,
+}
+
+/// Air: a row's kind, its mark in its color (no word: the marks tell them apart).
+fn kind_mark(kind: Kind, cx: &App) -> impl IntoElement {
+    svg().path(kind.icon()).size(spx(15.)).flex_none().text_color(kind.tint(cx))
+}
+
+/// Air: where a row's second line starts, under its title (after its status and its kind's mark).
+const AIR_UNDER: f32 = 41.;
+
+/// Air: the head of a list: its name in capitals, how many after it.
+fn air_head(label: impl IntoElement, count: Option<usize>, cx: &App) -> Div {
+    h_flex()
+        .px(spx(16.))
+        .pt(spx(14.))
+        .pb(spx(6.))
+        .mb(spx(2. - AIR_CARD_GAP))
+        .gap(spx(6.))
+        .text_size(spx(11.))
+        .line_height(spx(16.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(cx.theme().muted_foreground)
+        .child(label)
+        .children(count.map(|n| div().flex_none().child(format!("· {n}"))))
+}
+
+/// `spx` in pixels: as large as the sidebar draws it, its zoom and the window's text size in.
+fn sidebar_px(px_at_16: f32, cx: &App) -> Pixels {
+    cx.theme().font_size * (px_at_16 / 16. * crate::zoom::sidebar_factor(cx))
+}
+
+/// Air: the room between a card and the edges round it (a block's sides, the line under a project's head), in
+/// whole pixels: the same each way whatever the sidebar's zoom, which makes 8 a fraction that rounds one way here
+/// and the other there.
+pub(crate) fn air_inset(cx: &App) -> Pixels {
+    px(f32::from(sidebar_px(8., cx)).round())
+}
+
+/// Air: how high a project's head is, in pixels whatever the sidebar's zoom.
+const AIR_BAR: f32 = 32.;
+
+/// Air: a card's room above and below its two lines.
+const AIR_CARD_PAD: f32 = 2.;
+/// Air: the room above a card, wider than between its own two lines; a head above the first takes it back
+/// (a margin below it less than nothing).
+const AIR_CARD_GAP: f32 = 6.;
+
+/// Air: the corners of a project's block and of a card in it; of the search.
+const AIR_RADIUS: f32 = 5.;
+const AIR_RADIUS_SMALL: f32 = 4.;
+
+
+
+/// Air: the bar at a card's left: the selection's, or a status's.
+fn air_stripe(color: Hsla) -> Div {
+    div().absolute().left(spx(3.)).top(spx(8.)).bottom(spx(8.)).w(spx(3.)).rounded_full().bg(color)
+}
+
 /// The star of a starred task: a yellow that shows on a light ground too.
 const STAR: Hsla = Hsla { h: 0.12, s: 0.95, l: 0.5, a: 1. };
 
@@ -198,6 +290,30 @@ pub(crate) enum SortBy {
     Active,
 }
 
+/// Whether a project's rows are sorted under heads (`Settings::sidebar_groups`).
+pub(crate) fn grouped() -> bool {
+    crate::state::with_settings(grouped_in)
+}
+
+/// Whether `settings` group a project's rows: as set, else as their style does at first.
+pub(crate) fn grouped_in(settings: &crate::state::Settings) -> bool {
+    settings.sidebar_groups.unwrap_or(crate::style::Look::of(&settings.style).groups)
+}
+
+/// Grouped or not, as chosen: unset again when that is what the style does at first, so a change of style brings
+/// its own.
+pub(crate) fn set_grouped(settings: &mut crate::state::Settings, on: bool) {
+    settings.sidebar_groups = (on != crate::style::Look::of(&settings.style).groups).then_some(on);
+}
+
+/// The head of a project's group of rows: its name, how many after it.
+fn group_head(label: impl IntoElement, count: usize, cx: &App) -> Div {
+    if crate::style::look().cards {
+        return air_head(label, Some(count), cx);
+    }
+    h_flex().gap_1().px_3().pt_1p5().pb_0p5().text_xs().text_color(cx.theme().muted_foreground).child(label).child(format!("· {count}"))
+}
+
 fn set_density(to: &'static str, cx: &mut App) {
     let mut settings = crate::state::settings();
     settings.sidebar_density = to.into();
@@ -244,6 +360,7 @@ fn answer_shown(answer: &str) -> Option<String> {
 enum Place {
     List,
     Front,
+    Starred,
     Paused,
 }
 
@@ -251,6 +368,8 @@ enum Place {
 #[derive(Clone, Copy, PartialEq)]
 enum QuestionRows {
     All,
+    /// Air: the questions of tasks not listed as rows, under a head of their own.
+    Asked,
     /// In Needs you: those that ask something or have answered.
     Needed,
     /// Under a folded project: those too, and those at work.
@@ -260,6 +379,7 @@ enum QuestionRows {
 impl Workspace {
     pub fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let query = self.search.read(cx).value().trim().to_lowercase();
+        let cards = crate::style::look().cards;
         // As high as its rows, inside what scrolls: a column held to the
         // panel's height would squeeze a row that clips (a truncated line) to nothing.
         let mut list = v_flex().id("sidebar-rows").min_h_full().pb_2();
@@ -289,8 +409,12 @@ impl Workspace {
             if !rows.is_empty() || !proposals.is_empty() {
                 let collapsed = self.active_collapsed;
                 above = true;
+                let head = match cards {
+                    true => air_head(format!("{} NEEDS YOU", if collapsed { "▸" } else { "▾" }), Some(rows.len() + proposals.len()), cx).when(collapsed, |s| s.mb(px(0.))),
+                    false => section_header(SharedString::from(format!("{} NEEDS YOU · {}", if collapsed { "▸" } else { "▾" }, rows.len() + proposals.len())), true, cx),
+                };
                 list = list.child(
-                    section_header(SharedString::from(format!("{} NEEDS YOU · {}", if collapsed { "▸" } else { "▾" }, rows.len() + proposals.len())), true, cx)
+                    head
                         .id("active-header")
                         .cursor_pointer()
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -304,13 +428,15 @@ impl Workspace {
                     }
                     // Tinted, to tell from the lists below at a glance.
                     let tint = cx.theme().green.opacity(0.1);
+                    // Air: the card itself tinted, not the band it is on.
+                    let band = if cards { transparent_black() } else { tint };
                     for (pi, ti, group) in rows {
                         if group {
                             let group = self.projects[pi].tasks[ti].group.clone();
-                            list = list.child(div().bg(tint).child(self.render_group_row(pi, &group, true, cx)));
+                            list = list.child(div().bg(band).child(self.render_group_row(pi, &group, true, cx)));
                         } else {
-                            list = list.child(div().bg(tint).child(self.render_task(pi, ti, Place::Front, cx)));
-                            list = self.render_questions(list, pi, ti, QuestionRows::Needed, cx);
+                            list = list.child(div().bg(band).child(self.render_task(pi, ti, Place::Front, cx)));
+                            list = self.render_questions(list, pi, ti, QuestionRows::Needed, &query, cx);
                         }
                     }
                 }
@@ -331,12 +457,10 @@ impl Workspace {
                 let collapsed = self.starred_collapsed;
                 let first = !above;
                 above = true;
+                let label = h_flex().gap_1().child(if collapsed { "▸" } else { "▾" }).child(div().text_color(STAR).child("★")).child("STARRED");
+                let head = if cards { air_head(label, Some(starred.len()), cx).when(collapsed, |s| s.mb(px(0.))) } else { section_header(label, first, cx) };
                 list = list.child(
-                    section_header(
-                        h_flex().gap_1().child(if collapsed { "▸" } else { "▾" }).child(div().text_color(STAR).child("★")).child("STARRED"),
-                        first,
-                        cx,
-                    )
+                    head
                         .id("starred-header")
                         .cursor_pointer()
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -347,7 +471,7 @@ impl Workspace {
                 );
                 if !collapsed {
                     for (pi, ti) in starred {
-                        list = list.child(self.render_task(pi, ti, Place::Front, cx));
+                        list = list.child(self.render_task(pi, ti, Place::Starred, cx));
                     }
                 }
             }
@@ -378,12 +502,15 @@ impl Workspace {
         }
         let mut shown = 0;
         let show_sides = crate::state::with_settings(|s| s.show_side_worktrees);
+        let by_kind = grouped();
         for pi in 0..self.projects.len() {
             let p = &self.projects[pi];
             let project_hit = query.is_empty() || p.name.to_lowercase().contains(&query);
+            // A task's questions are listed under it: one found by its question is a row, the question under it.
             let tasks: Vec<usize> = (0..p.tasks.len())
-                .filter(|&ti| self.shows(pi, ti) && (project_hit || self.task_matches(pi, ti, &query, cx)))
+                .filter(|&ti| self.shows(pi, ti) && (project_hit || self.task_matches(pi, ti, &query, cx) || self.question_matches(pi, ti, &query)))
                 .collect();
+            let questions_hit = !project_hit && (0..p.tasks.len()).any(|ti| self.shows(pi, ti) && self.question_matches(pi, ti, &query));
             // The agents' own worktrees go under the task they came from, or
             // at the end, folded; a search lists them as it finds them.
             let (sides, tasks): (Vec<usize>, Vec<usize>) = tasks.into_iter().partition(|&ti| p.tasks[ti].side.is_some());
@@ -418,45 +545,112 @@ impl Workspace {
             };
             let side_parent = |ti: usize| p.tasks[ti].side.as_ref().and_then(|s| s.parent.as_deref()).filter(|parent| parents.contains(parent));
             // A project with nothing to show is not shown: of another space, while presenting, or when the search has no hit in it.
-            if !self.in_space(pi) || (tasks.is_empty() && paused.is_empty() && (self.is_presenting() || (!query.is_empty() && !project_hit))) {
+            if !self.in_space(pi) || (tasks.is_empty() && paused.is_empty() && (self.is_presenting() || (!query.is_empty() && !project_hit && !questions_hit))) {
                 continue;
             }
-            list = list.child(self.render_project(pi, shown == 0 && !above, cx));
+            // Air: the project a block of its own, its head and all its rows in it, parted from the next by room.
+            // Its head alone in its block: folded, no question live under it.
+            let head_alone = cards && p.collapsed && query.is_empty() && !tasks.iter().any(|&ti| self.has_live_question(pi, ti, cx));
+            let outer = cards.then(|| std::mem::replace(&mut list, v_flex().id(SharedString::from(format!("project-block-{pi}")))));
+            // Between two blocks, and over the first (under the search's 4 more, or the cards of Needs you and Starred),
+            // the room between plates, as between the task's.
+            let gap = if shown > 0 || above { crate::state::plate_gap() } else { crate::state::plate_gap() - 4. };
+            list = list.child(self.render_project(pi, shown == 0 && !above, head_alone, cx));
             shown += 1;
             // A search shows its hits even in folded projects.
             if !p.collapsed || !query.is_empty() {
                 let mut groups = std::collections::HashSet::new();
-                for ti in tasks {
-                    let group = &p.tasks[ti].group;
-                    // A search lists its hits one by one.
-                    if group.is_empty() || !query.is_empty() {
-                        list = list.child(self.render_task(pi, ti, Place::List, cx));
-                        list = self.render_questions(list, pi, ti, QuestionRows::All, cx);
-                        list = self.render_kept(list, pi, ti, cx);
-                        for &child in children.iter().filter(|&&c| p.tasks[c].spawned_by.as_deref() == Some(p.tasks[ti].path.as_path())) {
-                            list = list.child(self.render_task(pi, child, Place::List, cx));
-                            list = self.render_questions(list, pi, child, QuestionRows::All, cx);
-                            list = self.render_kept(list, pi, child, cx);
+                // Grouped: the main checkout, then the questions, the tasks and the reviews, each
+                // under a head that says how many; a paused task's questions are not under it then.
+                let passes: Vec<(Option<&str>, Vec<usize>)> = if by_kind {
+                    let (mains, rest): (Vec<usize>, Vec<usize>) = tasks.into_iter().partition(|&ti| p.tasks[ti].main);
+                    let (reviews, work): (Vec<usize>, Vec<usize>) = rest.into_iter().partition(|&ti| p.tasks[ti].review);
+                    vec![(None, mains), (Some("TASKS"), work), (Some("REVIEWS"), reviews)]
+                } else {
+                    vec![(None, tasks)]
+                };
+                // The tasks that are rows: their questions are under them.
+                let listed_rows: std::collections::HashSet<usize> = passes
+                    .iter()
+                    .flat_map(|(_, rows)| rows.iter().copied())
+                    .flat_map(|ti| std::iter::once(ti).chain(children.iter().copied().filter(move |&c| p.tasks[c].spawned_by.as_deref() == Some(p.tasks[ti].path.as_path()))))
+                    .filter(|&ti| p.tasks[ti].group.is_empty() || !query.is_empty())
+                    .collect();
+                for (pass, (head, rows)) in passes.into_iter().enumerate() {
+                    if let Some(head) = head {
+                        // A group of variants is one row.
+                        let mut seen = std::collections::HashSet::new();
+                        let count = rows.iter().filter(|&&ti| p.tasks[ti].group.is_empty() || !query.is_empty() || seen.insert(p.tasks[ti].group.clone())).count();
+                        if count > 0 {
+                            list = list.child(group_head(head, count, cx));
                         }
-                        let under: Vec<usize> = sides.iter().copied().filter(|&s| side_parent(s) == Some(p.tasks[ti].path.as_path())).collect();
-                        list = self.render_sides(list, pi, p.tasks[ti].path.clone(), "", under, cx);
-                    } else if groups.insert(group.clone()) {
-                        list = list.child(self.render_group_row(pi, group, false, cx));
-                        if !self.collapsed_groups.contains(group) {
-                            for (_, ti) in self.members(group).into_iter().filter(|m| m.0 == pi && self.shows(m.0, m.1)) {
-                                list = list.child(self.render_task(pi, ti, Place::List, cx));
+                    }
+                    for ti in rows {
+                        let group = &p.tasks[ti].group;
+                        // A search lists its hits one by one.
+                        if group.is_empty() || !query.is_empty() {
+                            list = list.child(self.render_task(pi, ti, Place::List, cx));
+                            // Its questions under it, a step in: open in its tabs.
+                            list = self.render_questions(list, pi, ti, QuestionRows::All, &query, cx);
+                            list = self.render_kept(list, pi, ti, cx);
+                            for &child in children.iter().filter(|&&c| p.tasks[c].spawned_by.as_deref() == Some(p.tasks[ti].path.as_path())) {
+                                list = list.child(self.render_task(pi, child, Place::List, cx));
+                                list = self.render_questions(list, pi, child, QuestionRows::All, &query, cx);
+                                list = self.render_kept(list, pi, child, cx);
+                            }
+                            let under: Vec<usize> = sides.iter().copied().filter(|&s| side_parent(s) == Some(p.tasks[ti].path.as_path())).collect();
+                            list = self.render_sides(list, pi, p.tasks[ti].path.clone(), "", under, cx);
+                        } else if groups.insert(group.clone()) {
+                            list = list.child(self.render_group_row(pi, group, false, cx));
+                            if !self.collapsed_groups.contains(group) {
+                                for (_, ti) in self.members(group).into_iter().filter(|m| m.0 == pi && self.shows(m.0, m.1)) {
+                                    list = list.child(self.render_task(pi, ti, Place::List, cx));
+                                }
+                            }
+                        }
+                    }
+                    // Grouped: after the main checkout, the open questions of tasks not listed as rows (paused ones'),
+                    // under a head of their own; a row's are under it.
+                    if by_kind && pass == 0 {
+                        // Under a head of their own; a search's, those it finds: all of a task it finds, else by their names.
+                        let asking: Vec<(usize, bool)> = (0..p.tasks.len())
+                            .filter(|&ti| !listed_rows.contains(&ti) && self.shows(pi, ti) && p.tasks[ti].questions.iter().any(|q| q.closed == 0))
+                            .map(|ti| (ti, project_hit || self.task_matches(pi, ti, &query, cx)))
+                            .filter(|&(ti, hit)| hit || self.question_matches(pi, ti, &query))
+                            .collect();
+                        let count: usize = asking
+                            .iter()
+                            .map(|&(ti, hit)| p.tasks[ti].questions.iter().filter(|q| q.closed == 0 && (hit || q.title.to_lowercase().contains(&query))).count())
+                            .sum();
+                        if count > 0 {
+                            list = list.child(group_head("QUESTIONS", count, cx));
+                            for &(ti, _) in &asking {
+                                list = self.render_questions(list, pi, ti, QuestionRows::Asked, &query, cx);
                             }
                         }
                     }
                 }
                 let elsewhere: Vec<usize> = sides.iter().copied().filter(|&s| side_parent(s).is_none()).collect();
                 list = self.render_sides(list, pi, p.path.clone(), "temporary ", elsewhere, cx);
-                list = self.render_paused(list, pi, paused, cx);
+                list = self.render_paused(list, pi, paused, by_kind, cx);
             } else {
                 // Folded, what works, asks or has answered is still there.
                 for ti in tasks {
-                    list = self.render_questions(list, pi, ti, QuestionRows::Live, cx);
+                    list = self.render_questions(list, pi, ti, QuestionRows::Live, &query, cx);
                 }
+            }
+            if let Some(outer) = outer {
+                let block = std::mem::replace(&mut list, outer);
+                list = list.child(
+                    block
+                        .mx(air_inset(cx))
+                        .mt(px(gap))
+                        .when(!head_alone, |s| s.pb(spx(8.)))
+                        .rounded(px(AIR_RADIUS))
+                        .border_1()
+                        .border_color(crate::theme::air_frame(cx))
+                        .bg(cx.theme().background),
+                );
             }
         }
         // Each connected machine's projects not shown here: offered, not put in the
@@ -513,18 +707,39 @@ impl Workspace {
         let sidebar = v_flex()
             .relative()
             .size_full()
-            .border_r_1()
-            .border_color(cx.theme().border)
+            // Air: a darker ground, the projects' blocks lighter on it; its edge the handle's one faint line, not a second.
+            .map(|s| if crate::style::look().plates { s.bg(cx.theme().muted) } else { s.border_r_1().border_color(cx.theme().border) })
             .child(crate::zoom::wheel(crate::zoom::Kind::Sidebar))
             .child(
                 h_flex()
                     .group("sidebar-top")
                     .gap_1()
-                    .px_2()
-                    .py_1p5()
-                    .border_b_1()
-                    .border_color(cx.theme().border)
-                    .child(div().flex_1().child(Input::new(&self.search).xsmall().appearance(false).cleanable(true)))
+                    .map(|top| match cards {
+                        // A field of its own, with its mark: room around it, no line under it; its left edge in
+                        // line with the projects' blocks.
+                        // Level with the task's branch bar beside it: as far under the title bar (the window's edge),
+                        // as high, in pixels whatever the sidebar's zoom.
+                        true => top.pl(air_inset(cx)).pr(air_inset(cx) + px(4.)).pt(px(crate::state::AIR_EDGE)).pb(px(4.)).child(
+                            h_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .h(px(36.))
+                                .px(spx(10.))
+                                .gap(spx(8.))
+                                .rounded(px(AIR_RADIUS_SMALL))
+                                .border_1()
+                                .border_color(crate::theme::air_frame(cx))
+                                .bg(cx.theme().foreground.opacity(0.03))
+                                .child(svg().path("side-icons/search.svg").size(spx(15.)).flex_none().text_color(cx.theme().muted_foreground))
+                                .child(div().flex_1().min_w_0().child(Input::new(&self.search).small().appearance(false).cleanable(true))),
+                        ),
+                        false => top
+                            .px_2()
+                            .py_1p5()
+                            .border_b_1()
+                            .border_color(cx.theme().border)
+                            .child(div().flex_1().child(Input::new(&self.search).xsmall().appearance(false).cleanable(true))),
+                    })
                     // Under the pointer: the projects where nothing runs fold, those where something does open.
                     .child(
                         div().invisible().group_hover("sidebar-top", |s| s.visible()).child(
@@ -607,6 +822,7 @@ impl Workspace {
             .dropdown_menu(move |menu, window, cx| {
                 let now = density();
                 let sides = crate::state::with_settings(|s| s.show_side_worktrees);
+                let groups = grouped();
                 let this = this.clone();
                 menu.submenu("Sort projects", window, cx, move |menu, _, _| {
                     let sort = |by: SortBy| {
@@ -628,6 +844,12 @@ impl Workspace {
                         .item(PopupMenuItem::new("Comfortable").checked(now == Density::Comfortable).on_click(dense("comfortable")))
                 })
                 .separator()
+                .item(PopupMenuItem::new("Tasks, reviews and questions apart").checked(groups).on_click(move |_, _, cx| {
+                    let mut settings = crate::state::settings();
+                    set_grouped(&mut settings, !groups);
+                    crate::state::set_settings(settings);
+                    cx.refresh_windows();
+                }))
                 .item(PopupMenuItem::new("Worktrees made by agents").checked(sides).on_click(move |_, _, cx| {
                     let mut settings = crate::state::settings();
                     settings.show_side_worktrees = !sides;
@@ -756,12 +978,14 @@ impl Workspace {
         let mut top: Option<AnyElement> = None;
         let mut rail = v_flex().id("sidebar-rail-rows").w_full().items_center().pb_2().gap_0p5();
         // As the list has them, above the projects: what waits for you, then what is starred.
-        let heading = |name: &'static str, color: Hsla| div().w_full().px_2().pt_1().text_size(px(10.)).font_weight(FontWeight::SEMIBOLD).text_color(color).child(name);
+        let small = self.rail_px(10., 11., cx);
+        let heading = move |name: &'static str, color: Hsla| div().w_full().px_2().pt_1().text_size(small).font_weight(FontWeight::SEMIBOLD).text_color(color).child(name);
         let waiting = self.active_rows(cx);
         let proposals: Vec<_> = self.proposals().into_iter().filter(|p| self.find(&p.1).is_some_and(|(pi, ti)| self.shows(pi, ti))).collect();
         // What the sidebar's top has, in a row: the search (Recent tasks, which finds any), fold, ⋯, a project.
         if !self.is_presenting() {
-            let icon = |name: &str| svg().path(SharedString::from(format!("side-icons/{name}.svg"))).size(px(14.)).text_color(muted);
+            let mark = self.rail_px(14., 15., cx);
+            let icon = move |name: &str| svg().path(SharedString::from(format!("side-icons/{name}.svg"))).size(mark).text_color(muted);
             top = Some(
 
                 h_flex()
@@ -817,8 +1041,8 @@ impl Workspace {
                         .border_l_4()
                         .border_color(hsla(0.08, 0.9, 0.55, 1.))
                         .hover(|row| row.bg(cx.theme().accent.opacity(0.6)))
-                        .child(h_flex().w_full().gap_1().child(div().w(px(10.)).flex_none().text_xs().text_color(muted).child("+")).child(div().flex_1().min_w_0().truncate().text_size(px(12.)).child(title)))
-                        .child(div().w_full().pl(px(14.)).text_size(px(10.)).line_height(px(12.)).text_color(muted).truncate().child("proposed"))
+                        .child(h_flex().w_full().gap_1().child(div().w(self.rail_px(10., 11., cx)).flex_none().text_xs().text_color(muted).child("+")).child(div().flex_1().min_w_0().truncate().text_size(self.rail_px(12., 13., cx)).child(title)))
+                        .child(div().w_full().pl(self.rail_px(14., 15., cx)).text_size(self.rail_px(10., 11., cx)).line_height(self.rail_px(12., 14., cx)).text_color(muted).truncate().child("proposed"))
                         .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(told.clone()).build(window, cx))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.peek_wait = Task::ready(());
@@ -879,7 +1103,7 @@ impl Workspace {
                         Density::Default => head.pt_1(),
                         Density::Comfortable => head.pt_2(),
                     })
-                    .text_size(px(10.))
+                    .text_size(self.rail_px(10., 11., cx))
                     .text_color(muted)
                     .cursor_pointer()
                     .child(div().flex_1().min_w_0().truncate().child(project.name.clone()))
@@ -909,7 +1133,7 @@ impl Workspace {
                                     Button::new(SharedString::from(format!("rail-archived-{pi}")))
                                         .xsmall()
                                         .ghost()
-                                        .child(svg().path("side-icons/history.svg").size(px(13.)).text_color(muted))
+                                        .child(svg().path("side-icons/history.svg").size(self.rail_px(13., 14., cx)).text_color(muted))
                                         .tooltip("Archived tasks of the project")
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             cx.stop_propagation();
@@ -920,7 +1144,7 @@ impl Workspace {
                                     Button::new(SharedString::from(format!("rail-add-{pi}")))
                                         .xsmall()
                                         .ghost()
-                                        .child(svg().path("side-icons/plus.svg").size(px(14.)).text_color(muted))
+                                        .child(svg().path("side-icons/plus.svg").size(self.rail_px(14., 15., cx)).text_color(muted))
                                         .dropdown_menu(move |m, _, _| menu_a(m, this_a.clone())),
                                 ),
                         )
@@ -948,7 +1172,9 @@ impl Workspace {
             });
         }
         // Not the whole sidebar over the task for a pointer that rests: the row under it grows, as a dock's icon does.
-        v_flex()
+        // Air: the sidebar's zoom, as the sidebar has it.
+        let factor = if crate::style::look().cards { crate::zoom::sidebar_factor(cx) } else { 1. };
+        crate::zoom::rem_scaled(factor, v_flex()
             .id("sidebar-rail")
             .child(self.rail_listener(cx))
             .test_support()
@@ -973,7 +1199,16 @@ impl Workspace {
                             .child(rail),
                     )
                     .child(gpui_kit::component::scroll::Scrollbar::vertical(&self.rail_scroll)),
-            )
+            ))
+    }
+
+    /// A size in the rail: Classic's own pixels; Air's as its cards have them (a title 13, a line under it 11),
+    /// with the sidebar's zoom, as the sidebar has it.
+    pub(crate) fn rail_px(&self, classic: f32, air: f32, cx: &App) -> Pixels {
+        match crate::style::look().cards {
+            true => px(air * crate::zoom::sidebar_factor(cx)),
+            false => px(classic),
+        }
     }
 
     /// What a row of the rail is of: its key holds places in lists, which
@@ -1154,10 +1389,11 @@ impl Workspace {
         WHOLE_ROWS.with(|w| w.set(true));
         let whole = match key {
             RailKey::Task(pi, ti, section) => self.render_task(pi, ti, if section == "waiting" { Place::Front } else { Place::List }, cx),
-            RailKey::Project(pi) => self.render_project(pi, true, cx),
+            RailKey::Project(pi) => self.render_project(pi, true, true, cx),
         };
         WHOLE_ROWS.with(|w| w.set(false));
         let width = px(320.);
+        let cards = crate::style::look().cards;
         let geom = self.rail_geom.clone();
         // Beside the rail at the row's height, not over it: the rest of the rail stays under the pointer.
         Some(
@@ -1167,15 +1403,21 @@ impl Workspace {
                         .id("rail-flyout")
                         .test_support()
                         .w(width)
-                        .bg(cx.theme().background)
-                        .border_1()
-                        .border_color(cx.theme().border)
-                        .rounded_md()
-                        .shadow_lg()
+                        // Air: the card itself comes out, its plaque alone: no frame, no shadow (on a dark ground a
+                        // shadow reads as a frame, heavier below); Classic: its row in a frame.
+                        .map(|d| match cards {
+                            // The ground of a row under the pointer: the card's own when it is lit.
+                            true => d.rounded(px(AIR_RADIUS)).bg(cx.theme().popover).child(div().absolute().inset_0().bg(cx.theme().accent.opacity(0.5))),
+                            false => d.bg(cx.theme().background).border_1().border_color(cx.theme().border).rounded_md().shadow_lg(),
+                        })
                         .overflow_hidden()
                         .occlude()
                         .child(drawn_at(move |bounds, _, _| geom.whole.set(Some(bounds))))
-                        .child(whole),
+                        // Air: a task's card keeps the room it has in a block (at its sides, above it) here too: taken back.
+                        .child(match (cards, key) {
+                            (true, RailKey::Task(..)) => div().mx(px(-f32::from(air_inset(cx)))).mt(spx(-AIR_CARD_GAP)).child(whole).into_any_element(),
+                            _ => whole,
+                        }),
                 ),
             )
             .with_priority(1))
@@ -1222,16 +1464,16 @@ impl Workspace {
                     .id(SharedString::from(format!("rail-question-{section}-{}-{n}", t.path.display())))
                     .test_support()
                     .w_full()
-                    .pl(px(12.))
+                    .pl(self.rail_px(12., 13., cx))
                     .pr_1()
                     .gap_1()
                     .items_center()
-                    .text_size(px(10.))
+                    .text_size(self.rail_px(10., 11., cx))
                     .text_color(color)
                     .cursor_pointer()
                     .when(in_hand, |s| s.bg(cx.theme().accent))
                     .hover(|s| s.text_color(cx.theme().foreground))
-                    .child(svg().path("side-icons/message-circle-question-mark.svg").size(px(11.)).flex_none().text_color(icon))
+                    .child(svg().path("side-icons/message-circle-question-mark.svg").size(self.rail_px(11., 12., cx)).flex_none().text_color(icon))
                     .children(glyph.map(|(glyph, mark)| div().flex_none().text_color(mark).child(glyph)))
                     .child(div().flex_1().min_w_0().truncate().child(q.title.clone()))
                     .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(told.clone()).build(window, cx))
@@ -1302,7 +1544,7 @@ impl Workspace {
                                 .w_full()
                                 .gap_1()
                                 // Paused, no mark: its name in grey says it, as in the list.
-                                .child(div().w(px(10.)).flex_none().text_xs().map(|mark| match (glyph, paused) {
+                                .child(div().w(self.rail_px(10., 11., cx)).flex_none().text_xs().map(|mark| match (glyph, paused) {
                                     (Some((glyph, color)), _) => mark.text_color(color).child(glyph),
                                     (None, true) => mark,
                                     (None, false) => mark.text_color(muted).child("○"),
@@ -1312,22 +1554,22 @@ impl Workspace {
                                         .flex_1()
                                         .min_w_0()
                                         .map(|name| if density == Density::Comfortable { name.line_clamp(2).text_ellipsis() } else { name.truncate() })
-                                        .text_size(px(12.))
+                                        .text_size(self.rail_px(12., 13., cx))
                                         .when(paused, |name| name.text_color(muted))
                                         .when(unseen, |name| name.font_weight(FontWeight::SEMIBOLD))
                                         .child(title),
                                 )
-                                .when(dialed && fill > 0., |row| row.child(context_dial(fill, px(12.), cx))),
+                                .when(dialed && fill > 0., |row| row.child(context_dial(fill, self.rail_px(12., 13., cx), cx))),
                         )
                         // What goes on in it, in a line of its own: the one thing most worth knowing, all the width its.
                         .when(density != Density::Compact && (doing.is_some() || whose.is_some()), |row| {
                             row.child(
                                 h_flex()
                                     .w_full()
-                                    .pl(px(14.))
+                                    .pl(self.rail_px(14., 15., cx))
                                     .gap_1()
-                                    .text_size(px(10.))
-                                    .line_height(px(12.))
+                                    .text_size(self.rail_px(10., 11., cx))
+                                    .line_height(self.rail_px(12., 14., cx))
                                     .text_color(muted)
                                     .when_some(whose, |line, whose| line.child(div().flex_none().child(whose)))
                                     .when_some(doing, |line, (doing, color)| line.child(div().flex_1().min_w_0().truncate().text_color(color.unwrap_or(muted)).child(doing))),
@@ -1336,7 +1578,7 @@ impl Workspace {
                         // Its figures in another: signs and numbers, short enough to be there together.
                         .when(density != Density::Compact && !figures.is_empty(), |row| {
                             row.child(
-                                h_flex().w_full().pl(px(14.)).gap_1p5().overflow_hidden().text_size(px(10.)).line_height(px(12.)).children(
+                                h_flex().w_full().pl(self.rail_px(14., 15., cx)).gap_1p5().overflow_hidden().text_size(self.rail_px(10., 11., cx)).line_height(self.rail_px(12., 14., cx)).children(
                                     figures.into_iter().map(|(figure, color)| div().flex_none().text_color(color.unwrap_or(muted)).child(figure)),
                                 ),
                             )
@@ -1422,6 +1664,11 @@ impl Workspace {
             figures.push(("★".into(), None));
         }
         figures
+    }
+
+    /// Whether one of the task's questions, open or closed, is named so.
+    fn question_matches(&self, pi: usize, ti: usize, query: &str) -> bool {
+        !query.is_empty() && self.projects[pi].tasks[ti].questions.iter().any(|q| q.title.to_lowercase().contains(query))
     }
 
     fn task_matches(&self, pi: usize, ti: usize, query: &str, cx: &App) -> bool {
@@ -1681,7 +1928,8 @@ impl Workspace {
         menu
     }
 
-    fn render_project(&self, pi: usize, first: bool, cx: &mut Context<Self>) -> AnyElement {
+    /// `alone`: Air, nothing under it in its block (folded, no question live).
+    fn render_project(&self, pi: usize, first: bool, alone: bool, cx: &mut Context<Self>) -> AnyElement {
         let p = &self.projects[pi];
         let name: SharedString = p.name.clone().into();
         let running = p.tasks.iter().filter(|t| t.view.as_ref().is_some_and(|v| v.read(cx).runs_own_agent())).count();
@@ -1692,23 +1940,45 @@ impl Workspace {
         let menu = self.project_menu(pi);
         let (menu_a, this_a) = (menu.clone(), this.clone());
         let (presenting, in_hand) = (self.is_presenting(), self.active_project() == Some(pi));
+        let cards = crate::style::look().cards;
+        let head_corner = px(AIR_RADIUS - 1.);
         h_flex()
             .id(SharedString::from(format!("project-{}", p.path.display())))
             .relative()
             .group(group.clone())
-            .pl_3()
-            .pr_1()
-            .map(|s| match density() {
-                Density::Compact => s.pt_1().pb_0p5(),
-                Density::Default => s.pt_2().pb_1(),
-                Density::Comfortable => s.pt_3().pb_1p5(),
-            })
-            .gap_1()
-            .when(!first, |s| s.mt_1().border_t_1().border_color(cx.theme().border))
             .cursor_pointer()
             .text_sm()
             .text_color(muted)
-            .child(div().flex_1().min_w_0().truncate().child(name.clone()))
+            .map(|s| match cards {
+                // The head of the project's block: a ground of its own, its name bold, a line under it
+                // when rows follow; open or folded told by the chevron before it.
+                true => s
+                    .pl(spx(12.))
+                    .pr(spx(6.))
+                    // From its block's frame to the line under it (or to the frame's foot, folded), in pixels whatever
+                    // the sidebar's zoom.
+                    .h(px(AIR_BAR - if alone { 2. } else { 1. }))
+                    .gap(spx(8.))
+                    .bg(crate::theme::air_head(cx))
+                    // Inside its block's frame: a pixel less round, the two curves one apart.
+                    .rounded_t(head_corner)
+                    // Room under the line, as much as at the block's sides and a pixel more, which the light head
+                    // above it makes look less: a row lit right under it does not touch it.
+                    .map(|s| if alone { s.rounded_b(head_corner) } else { s.border_b_1().border_color(crate::theme::air_frame(cx)).mb(air_inset(cx) - sidebar_px(AIR_CARD_GAP, cx) + px(1.)) })
+                    .child(svg().path(if p.collapsed { "side-icons/chevron-right.svg" } else { "side-icons/chevron-down.svg" }).size(spx(14.)).flex_none().text_color(cx.theme().foreground))
+                    .child(div().flex_1().min_w_0().truncate().text_size(spx(14.)).line_height(spx(20.)).font_weight(FontWeight::SEMIBOLD).text_color(cx.theme().foreground).child(name.clone())),
+                false => s
+                    .pl_3()
+                    .pr_1()
+                    .map(|s| match density() {
+                        Density::Compact => s.pt_1().pb_0p5(),
+                        Density::Default => s.pt_2().pb_1(),
+                        Density::Comfortable => s.pt_3().pb_1p5(),
+                    })
+                    .gap_1()
+                    .when(!first, |s| s.mt_1().border_t_1().border_color(cx.theme().border))
+                    .child(div().flex_1().min_w_0().truncate().child(name.clone())),
+            })
             // On another machine: which, and how its link is.
             .when_some(self.host_state(&p.path), |s, (host, state)| {
                 use crate::workspace::HostState;
@@ -1745,13 +2015,21 @@ impl Workspace {
             })
             // Folded, what is inside it at the right edge; that it opens, the pointer tells.
             .when(p.collapsed, |s| {
-                s.when(questions > 0, |s| s.child(div().text_xs().child(format!("? {questions}")))).when(running > 0, |s| s.child(div().text_xs().pr_2().child(format!("{running} running"))))
+                s.when(questions > 0, |s| s.child(div().text_xs().child(format!("? {questions}")))).when(running > 0, |s| s.child(div().text_xs().when(!cards, |d| d.pr_2()).child(format!("{running} running"))))
             })
             .child(
                 h_flex()
                     .gap_0p5()
                     // Folded, its buttons are over that end under the pointer, not keeping room of their own.
-                    .when(p.collapsed, |b| b.absolute().right_1().top_0().bottom_0().pl_1().bg(cx.theme().background).invisible().when(!presenting, |b| b.group_hover(group.clone(), |b| b.visible())))
+                    .when(p.collapsed, |b| {
+                        b.absolute()
+                            .right_1()
+                            .pl_1()
+                            .invisible()
+                            .when(!presenting, |b| b.group_hover(group.clone(), |b| b.visible()))
+                            // Air: on its head's ground, inside its round corners.
+                            .map(|b| if cards { b.top_1().bottom_1().rounded(px(AIR_RADIUS - 1.)).bg(crate::theme::air_head(cx)) } else { b.top_0().bottom_0().bg(cx.theme().background) })
+                    })
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     // The project's archived tasks: to find one and bring it back.
                     .child(
@@ -1767,9 +2045,10 @@ impl Workspace {
                                 })),
                         ),
                     )
-                    // A new task: always there for the project in hand, where the next one is most often made; for the others under the pointer.
+                    // A new task: always there for the project in hand, where the next one is most often made (Air: for every
+                    // project, its head's); for the others under the pointer.
                     .child(
-                        div().when(!in_hand || presenting, |s| s.opacity(0.)).when(!presenting, |s| s.group_hover(group, |s| s.opacity(1.))).child(
+                        div().when((!in_hand && !cards) || presenting, |s| s.opacity(0.)).when(!presenting, |s| s.group_hover(group, |s| s.opacity(1.))).child(
                             Button::new(SharedString::from(format!("project-add-{pi}")))
                                 .xsmall()
                                 .ghost()
@@ -1826,17 +2105,25 @@ impl Workspace {
                 let _ = b.update(cx, |w, cx| w.stop_group(&stop, window, cx));
             }))
         };
+        let cards = crate::style::look().cards;
+        let stripe = (is_active || (holds_active && folded)).then_some(cx.theme().primary);
         v_flex()
             .id(SharedString::from(format!("{}group-{group}", if in_active { "active-" } else { "" })))
-            .pl_3()
-            .pr_3()
-            .py_1()
             .cursor_pointer()
-            .border_l_4()
-            .border_color(transparent_black())
-            .when(is_active, |s| s.bg(cx.theme().accent).border_color(cx.theme().primary))
-            .when(holds_active && folded, |s| s.border_color(cx.theme().primary))
-            .hover(|s| s.bg(cx.theme().accent.opacity(0.6)))
+            .map(|s| match cards {
+                true => s
+                    .relative()
+                    .mx(air_inset(cx))
+                    .mt(spx(AIR_CARD_GAP))
+                    .px(spx(12.))
+                    .py(spx(AIR_CARD_PAD))
+                    .rounded(px(AIR_RADIUS))
+                    .when(in_active && !is_active, |s| s.bg(cx.theme().green.opacity(0.1)))
+                    .hover(|s| s.bg(cx.theme().accent.opacity(0.5)))
+                    .children(stripe.map(air_stripe)),
+                false => s.pl_3().pr_3().py_1().border_l_4().border_color(stripe.unwrap_or(transparent_black())).hover(|s| s.bg(cx.theme().accent.opacity(0.6))),
+            })
+            .when(is_active, |s| s.bg(cx.theme().accent))
             .child(
                 h_flex()
                     .gap_2()
@@ -1878,13 +2165,20 @@ impl Workspace {
     /// A task's open questions, a row each under it: what its agent does,
     /// a click to its tab, × to close it.
     /// In Needs you (`waiting`), only those that ask something.
-    fn render_questions(&self, mut list: Stateful<Div>, pi: usize, ti: usize, rows: QuestionRows, cx: &mut Context<Self>) -> Stateful<Div> {
+    /// `query`: the sidebar's search, lowercased.
+    fn render_questions(&self, mut list: Stateful<Div>, pi: usize, ti: usize, rows: QuestionRows, query: &str, cx: &mut Context<Self>) -> Stateful<Div> {
         let t = &self.projects[pi].tasks[ti];
+        // Searching: all of a task or a project it finds, else those it finds by their own name; closed ones
+        // too, by their name, to open again.
+        let all = query.is_empty() || self.projects[pi].name.to_lowercase().contains(query) || self.task_matches(pi, ti, query, cx);
         // A paused task's are listed too: each goes on when it is opened.
         let view = t.view.as_ref();
         let muted = cx.theme().muted_foreground;
         let front = self.front_row(pi, ti, cx);
-        for q in t.questions.iter().filter(|q| q.closed == 0) {
+        // Under its task's row, a step in.
+        let nested = matches!(rows, QuestionRows::All);
+        for q in t.questions.iter().filter(|q| q.closed == 0 || (!query.is_empty() && q.title.to_lowercase().contains(query))) {
+            let closed = q.closed != 0;
             let (n, path) = (q.id, t.path.clone());
             let v = view.map(|view| view.read(cx));
             let agent = v.and_then(|v| v.agent_of(crate::task::Who::Question(n)));
@@ -1892,10 +2186,11 @@ impl Workspace {
             let works = agent.is_some_and(|a| a.status == AgentStatus::Working);
             let wanted = match rows {
                 QuestionRows::All => true,
+                QuestionRows::Asked => true,
                 QuestionRows::Needed => asks || q.unread,
                 QuestionRows::Live => asks || works || q.unread,
             };
-            if !wanted {
+            if !wanted || (closed && !nested) || !(all || q.title.to_lowercase().contains(query)) {
                 continue;
             }
             let glyph = agent.and_then(|a| task::status_glyph(&a.status));
@@ -1909,7 +2204,12 @@ impl Workspace {
                 Some(o) => format!("for {}", o.label()),
                 None => "for an agent".to_string(),
             });
-            let doing = if q.unread && !asks && !works {
+            let doing = if closed {
+                Some(match ago(q.closed) {
+                    when if when.is_empty() => "closed".to_string(),
+                    when => format!("closed {when}"),
+                })
+            } else if q.unread && !asks && !works {
                 Some("answered".to_string())
             } else if !asks && !works && by.is_some() {
                 by
@@ -1918,14 +2218,66 @@ impl Workspace {
             } else {
                 doing
             };
-            let in_hand = front == Some(crate::task::FrontRow::Question(n));
-            let group = SharedString::from(format!("{}question-{}-{n}", match rows { QuestionRows::All => "", QuestionRows::Needed => "waiting-", QuestionRows::Live => "folded-" }, t.path.display()));
+            let in_hand = !closed && front == Some(crate::task::FrontRow::Question(n));
+            let group = SharedString::from(format!("{}question-{}-{n}", match rows { QuestionRows::All | QuestionRows::Asked => "", QuestionRows::Needed => "waiting-", QuestionRows::Live => "folded-" }, t.path.display()));
             let (open, close) = (path.clone(), path);
-            list = list.child(
+            let closer = div().when(closed, |d| d.invisible()).opacity(0.).group_hover(group.clone(), |s| s.opacity(1.)).child(
+                Button::new(SharedString::from(format!("question-close-{n}")))
+                    .xsmall()
+                    .ghost()
+                    .child(svg().path("side-icons/x.svg").size(spx(12.)).text_color(muted))
+                    .tooltip("Close the question")
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.close_question(&close, n, window, cx)
+                    })),
+            );
+            let row = if crate::style::look().cards {
+                // A card as a task's: its kind, its title, whose and what it does under it;
+                // an answer not read yet, a bar and a dot of the question's color.
+                let kind = Kind::Question;
+                let tint = kind.tint(cx);
+                // Whose it is; under its task's row its task is not said again.
+                let whose = Some(if t.main { "main".to_string() } else { self.task_title(pi, ti, cx) }).filter(|_| !nested);
+                let second: Vec<String> = [whose, doing].into_iter().flatten().collect();
+                v_flex()
+                    .id(group.clone())
+                    .group(group.clone())
+                    .test_support()
+                    .relative()
+                    .mx(air_inset(cx))
+                    .mt(spx(AIR_CARD_GAP))
+                    // Under its task, a step in as a task's own worktrees are.
+                    .pl(if nested { spx(28.) } else { spx(12.) })
+                    .pr(spx(8.))
+                    .py(spx(AIR_CARD_PAD))
+                    .rounded(px(AIR_RADIUS))
+                    .cursor_pointer()
+                    .when(closed, |s| s.opacity(0.6))
+                    .when(in_hand, |s| s.bg(cx.theme().accent))
+                    .hover(|s| s.bg(cx.theme().accent.opacity(0.5)))
+                    .children(if in_hand { Some(air_stripe(cx.theme().primary)) } else { q.unread.then(|| air_stripe(tint)) })
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .min_w_0()
+                            .items_center()
+                            .child(div().flex_none().w(spx(10.)).text_xs().children(glyph.map(|(glyph, color)| div().text_color(color).child(glyph))))
+                            .child(kind_mark(kind, cx))
+                            .child(div().flex_1().min_w_0().truncate().text_size(spx(13.)).line_height(spx(20.)).child(q.title.clone()))
+                            .children(q.unread.then(|| div().flex_none().size(spx(6.)).rounded_full().bg(tint)))
+                            .child(closer),
+                    )
+                    // Nothing to say under its title (its task said by its place): no line for it.
+                    .when(!second.is_empty() && density() != Density::Compact, |card| {
+                        card.child(div().pl(spx(AIR_UNDER)).h(spx(16.)).min_w_0().truncate().text_size(spx(11.)).line_height(spx(16.)).text_color(muted).child(second.join(" · ")))
+                    })
+            } else {
                 h_flex()
                     .id(group.clone())
                     .group(group.clone())
                     .test_support()
+                    .when(closed, |s| s.opacity(0.6))
                     .pl(spx(26.))
                     .pr_1()
                     // Room of its own, as a task's row has: not stuck to the line above.
@@ -1941,25 +2293,21 @@ impl Workspace {
                     .cursor_pointer()
                     .when(in_hand, |s| s.bg(cx.theme().accent).text_color(cx.theme().foreground))
                     .hover(|s| s.text_color(cx.theme().foreground))
-                    .child(svg().path("side-icons/message-circle-question-mark.svg").size(spx(12.)).flex_none().text_color(if q.unread { cx.theme().primary } else { muted }))
+                    .child(svg().path(Kind::Question.icon()).size(spx(12.)).flex_none().text_color(if q.unread { cx.theme().primary } else { muted }))
                     .children(glyph.filter(|(_, _)| !q.unread).map(|(glyph, color)| div().flex_none().text_color(color).child(glyph)))
                     .child(div().flex_1().min_w_0().truncate().child(q.title.clone()))
                     .children(doing.map(|doing| div().flex_shrink_0().max_w(spx(140.)).truncate().child(doing)))
-                    .child(
-                        div().opacity(0.).group_hover(group, |s| s.opacity(1.)).child(
-                            Button::new(SharedString::from(format!("question-close-{n}")))
-                                .xsmall()
-                                .ghost()
-                                .child(svg().path("side-icons/x.svg").size(spx(12.)).text_color(muted))
-                                .tooltip("Close the question")
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    this.close_question(&close, n, window, cx)
-                                })),
-                        ),
-                    )
+                    .child(closer)
+            };
+            list = list.child(
+                row
                     .tooltip({
-                        let told: SharedString = answer_shown(&q.answer).unwrap_or_else(|| "A question asked aside: a double click renames it".to_string()).into();
+                        let what = "A question asked aside";
+                        let told: SharedString = if closed {
+                            format!("{what}, closed: a click opens it again, its conversation goes on").into()
+                        } else {
+                            answer_shown(&q.answer).unwrap_or_else(|| format!("{what}: a double click renames it")).into()
+                        };
                         move |window, cx| gpui_kit::component::tooltip::Tooltip::new(told.clone()).build(window, cx)
                     })
                     .when(q.unread, |row| {
@@ -1967,7 +2315,9 @@ impl Workspace {
                         row.on_hover(cx.listener(move |this, on: &bool, _, cx| this.hover_answer(&path, n, *on, cx)))
                     })
                     .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                        if event.click_count() > 1 {
+                        if closed {
+                            this.reopen_question(&open, n, window, cx)
+                        } else if event.click_count() > 1 {
                             this.rename_question_dialog(&open, n, window, cx)
                         } else {
                             this.show_question(&open, n, window, cx)
@@ -2100,6 +2450,7 @@ impl Workspace {
             .test_support()
             .px_3()
             .py_1()
+            .when(crate::style::look().cards, |s| s.mt(spx(AIR_CARD_GAP - 2.)))
             .gap_0p5()
             .border_l_4()
             .border_color(hsla(0.08, 0.9, 0.55, 1.))
@@ -2159,6 +2510,16 @@ impl Workspace {
         list
     }
 
+    /// Whether a task has a question a folded project still lists
+    /// (`QuestionRows::Live`): one that asks, works or has answered unread.
+    fn has_live_question(&self, pi: usize, ti: usize, cx: &App) -> bool {
+        let t = &self.projects[pi].tasks[ti];
+        let view = t.view.as_ref().map(|v| v.read(cx));
+        t.questions.iter().filter(|q| q.closed == 0).any(|q| {
+            q.unread || view.and_then(|v| v.agent_of(crate::task::Who::Question(q.id))).is_some_and(|a| matches!(a.status, AgentStatus::NeedsInput(_) | AgentStatus::Working))
+        })
+    }
+
     /// Paused, it waits under its project's Paused line. The main checkout,
     /// a variant, a task back from deferred, one coming back at the start and
     /// one whose question has answered unread stay in the list.
@@ -2169,7 +2530,7 @@ impl Workspace {
 
     /// A project's paused tasks under one line, folded till it is clicked,
     /// the latest first. A click on one goes on with it, back in the list.
-    fn render_paused(&self, mut list: Stateful<Div>, pi: usize, mut paused: Vec<usize>, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn render_paused(&self, mut list: Stateful<Div>, pi: usize, mut paused: Vec<usize>, by_kind: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         if paused.is_empty() {
             return list;
         }
@@ -2184,6 +2545,8 @@ impl Workspace {
                 .pl(spx(12.))
                 .pr_3()
                 .py_0p5()
+                // Air: the last line of the project's block, roomier.
+                .when(crate::style::look().cards, |s| s.mx(air_inset(cx)).mt(spx(8.)).pt(spx(4.)).pb(spx(2.)))
                 .text_xs()
                 .truncate()
                 .text_color(cx.theme().muted_foreground)
@@ -2201,15 +2564,106 @@ impl Workspace {
         if open {
             for ti in paused {
                 list = list.child(self.render_task(pi, ti, Place::Paused, cx));
-                list = self.render_questions(list, pi, ti, QuestionRows::All, cx);
+                // Grouped, they are under Questions.
+                if !by_kind {
+                    list = self.render_questions(list, pi, ti, QuestionRows::All, "", cx);
+                }
                 list = self.render_kept(list, pi, ti, cx);
             }
         }
         list
     }
 
+    /// Air's compact card: its pull request as a quiet mark that one is open (dimmer a draft, purple merged), and
+    /// apart, as they come seldomer, what needs the user: review comments left open, checks failed. Each opens it;
+    /// checks still running change nothing, so the card does not flicker at every push.
+    fn pr_marks(&self, pr: &crate::pr::Pr, path: &std::path::Path, muted: Hsla, cx: &mut Context<Self>) -> PrMarks {
+        use crate::pr::{Checks, PrState, Review};
+        let purple = hsla(0.75, 0.5, 0.62, 1.);
+        let orange = hsla(0.08, 0.9, 0.55, 1.);
+        // An open one's says what its reviewers decided by its color alone: nothing yet, approved, changes asked for.
+        let reviewed = match pr.review {
+            Review::Waiting => muted,
+            Review::Approved => cx.theme().green,
+            Review::ChangesRequested => orange,
+        };
+        let (icon, ink) = match pr.state {
+            PrState::Open => ("side-icons/git-pull-request.svg", reviewed),
+            PrState::Draft => ("side-icons/git-pull-request-draft.svg", muted.opacity(0.6)),
+            PrState::Merged => ("side-icons/git-merge.svg", purple),
+            PrState::Closed => ("side-icons/git-pull-request-closed.svg", muted.opacity(0.6)),
+        };
+        let open = matches!(pr.state, PrState::Open | PrState::Draft);
+        let failed = open && pr.checks == Checks::Failed;
+        let comments = if open { pr.open_threads } else { 0 };
+        let checks = match pr.checks {
+            Checks::Passed => "checks passed",
+            Checks::Failed => "checks failed",
+            Checks::Pending => "checks running",
+            Checks::None => "no checks",
+        };
+        let state = match pr.state {
+            PrState::Open => "open",
+            PrState::Draft => "a draft",
+            PrState::Merged => "merged",
+            PrState::Closed => "closed",
+        };
+        let decided = match pr.review {
+            Review::Waiting => "no review yet",
+            Review::Approved => "approved",
+            Review::ChangesRequested => "changes requested",
+        };
+        let mut told = format!("Pull request #{} {state}, {checks}", pr.number);
+        if open {
+            told.push_str(&format!(", {decided}"));
+        }
+        if open && pr.conflicts {
+            told.push_str(", conflicts with its base");
+        }
+        if comments > 0 {
+            told.push_str(&format!(", {comments} review thread{} open", if comments == 1 { "" } else { "s" }));
+        }
+        let linked = |what: &str, mark: Div| {
+            let (url, path, told) = (pr.url.clone(), path.to_path_buf(), told.clone());
+            mark.id(SharedString::from(format!("pr{what}-{}", pr.url)))
+                .flex_none()
+                .hover(|s| s.opacity(0.8))
+                .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(told.clone()).build(window, cx))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.open_link(&path, &url, window, cx);
+                }))
+                .into_any_element()
+        };
+        let mark = linked(
+            "",
+            h_flex()
+                .gap(spx(5.))
+                .items_center()
+                .child(svg().path(icon).size(spx(12.)).flex_none().text_color(ink))
+                .when(pr.state == PrState::Merged, |s| s.child(div().text_color(purple).child("merged"))),
+        );
+        let comments = (comments > 0).then(|| {
+            linked(
+                "-comments",
+                h_flex()
+                    .gap(spx(3.))
+                    .items_center()
+                    .text_color(orange)
+                    .child(svg().path("side-icons/message-square.svg").size(spx(11.)).flex_none().text_color(orange))
+                    .child(comments.to_string()),
+            )
+        });
+        let red = hsla(0.0, 0.7, 0.55, 1.);
+        let failed = failed.then(|| linked("-ci", div().text_color(red).child("✗ CI")));
+        let conflicts = (open && pr.conflicts).then(|| linked("-conflict", div().text_color(red).child("conflict")));
+        PrMarks { mark, comments, failed, conflicts }
+    }
+
     fn render_task(&self, pi: usize, ti: usize, place: Place, cx: &mut Context<Self>) -> AnyElement {
-        let in_active = place == Place::Front;
+        // Out of the project's list, at the top: in Needs you, or Starred.
+        let in_active = matches!(place, Place::Front | Place::Starred);
         let project = &self.projects[pi];
         let t = &project.tasks[ti];
         let path = t.path.clone();
@@ -2224,6 +2678,10 @@ impl Workspace {
         let in_view = self.active.as_deref() == Some(path.as_path());
         // A question's or a kept tab's in front: its row has the mark, the task's only its line.
         let is_active = in_view && self.front_row(pi, ti, cx) == Some(crate::task::FrontRow::Own);
+        let cards = crate::style::look().cards;
+        // Air's rows, as Rows has them: compact, a card of one line; default, a card with what needs the user on it
+        // (the rest in its tooltip); comfortable, all of it, a title on two lines.
+        let compact = cards && density() != Density::Comfortable;
         // A question opened in a paused task does not make its own agent run.
         let running = t.view.as_ref().is_some_and(|v| v.read(cx).runs_own_agent());
         // With more than one agent: which one it runs, as a letter.
@@ -2259,20 +2717,42 @@ impl Workspace {
         });
         // A deferred task come back on its own stays marked till it is opened.
         let woke = t.woke.is_some();
+        let since = Some(ago(t.last_active)).filter(|when| !when.is_empty());
+        // A compact card always says when (and where, out of its project's list), first; a full one, what is newer in its place.
+        let mut always: Vec<String> = Vec::new();
+        if compact {
+            always.extend(since.clone());
+        }
         match activity {
             Some(activity) => details.push(activity),
             None if woke => details.push("back from deferred".into()),
-            None => details.extend(Some(ago(t.last_active)).filter(|when| !when.is_empty())),
+            None if compact => {}
+            None => details.extend(since),
         }
+        let pr_status = project.values().pull_requests;
+        // Its ticket's mark: the first one's key, and how many more.
+        let ticket = crate::state::with_settings(|s| s.tickets).then(|| t.ticket().cloned().zip(crate::integrations::tickets::mark(&t.links))).flatten();
+        // A compact card names its ticket once: not again by a branch named after it, nor beside a title holding it.
+        let key = ticket.as_ref().map(|(l, _)| l.key.to_lowercase());
+        let names_key = |text: &str| key.as_ref().is_some_and(|key| text.to_lowercase().contains(key.as_str()));
+        let key_right = compact && ticket.is_some() && !names_key(label.as_ref());
         // What stays whole at the end of the second line.
         let mut fixed: Vec<String> = Vec::new();
-        if in_active {
+        // Air: the branch after a branch's mark (the main checkout's house is by its title already).
+        let mut branched = false;
+        if in_active && compact {
+            always.push(project.name.clone());
+        } else if in_active {
             details.push(project.name.clone());
+        } else if t.main && cards && !t.branch.is_empty() {
+            fixed.push(t.branch.clone());
+            branched = true;
         } else if t.main {
             fixed.push(if t.branch.is_empty() { "⌂".to_string() } else { format!("⌂ {}", t.branch) });
-        } else if !listed && !branch_follows(label.as_ref(), &t.branch) {
+        } else if !listed && !branch_follows(label.as_ref(), &t.branch) && !(compact && names_key(&t.branch)) {
             // A branch named after the task says nothing its title does not.
             fixed.push(t.branch.clone());
+            branched = cards;
         }
         // Its worktree not on its branch: detached, on another, mid-rebase.
         if let Some(off) = t.head.as_ref().and_then(|h| h.off(&t.branch)) {
@@ -2285,9 +2765,13 @@ impl Workspace {
         if let Some(by) = t.spawned_by.as_ref().filter(|_| in_active).and_then(|by| project.tasks.iter().find(|o| o.path == *by)) {
             details.push(format!("↳ by {}", by.label()));
         }
+        let mut clash: Option<String> = None;
         if let Some(view) = &t.view {
             if let Some(base) = view.read(cx).base_clash() {
-                fixed.push(format!("⚠ conflicts with {base}"));
+                match compact {
+                    true => clash = Some(base.to_string()),
+                    false => fixed.push(format!("⚠ conflicts with {base}")),
+                }
             }
             for (name, port) in view.read(cx).running_services(cx) {
                 details.push(match port {
@@ -2296,15 +2780,13 @@ impl Workspace {
                 });
             }
         }
-        let pr_status = project.values().pull_requests;
-        // Its ticket's mark: the first one's key, and how many more.
-        let ticket = crate::state::with_settings(|s| s.tickets).then(|| t.ticket().cloned().zip(crate::integrations::tickets::mark(&t.links))).flatten();
         // Why its link goes where it does: the integration owning it, and the layer it came from.
         let why = ticket.as_ref().and_then(|(l, _)| project.resolved.integrations.iter().find(|(e, _)| e.id == l.integration)).map(|(e, from)| {
             let name = e.name.clone().unwrap_or_else(|| e.id.clone());
             format!("\nIts link: integration {name} ({}), set in {}", e.kind.as_deref().unwrap_or("?"), self.source_label(pi, *from))
         });
-        if let Some(pr) = t.pr.as_ref().filter(|p| p.open_feedback > 0 && pr_status) {
+        // Air's cards count the open threads on the request's mark.
+        if let Some(pr) = t.pr.as_ref().filter(|p| p.open_feedback > 0 && pr_status && !cards) {
             details.push(format!("{} review comment{}", pr.open_feedback, if pr.open_feedback == 1 { "" } else { "s" }));
         }
         // How full its agent's context is, once that is worth knowing.
@@ -2313,8 +2795,8 @@ impl Workspace {
         if t.locked.is_some() {
             details.push("locked".into());
         }
-        // A colleague's request: to review, not yours.
-        if t.review {
+        // A colleague's request: to review, not yours (in Air its mark says so).
+        if t.review && !crate::style::look().cards {
             details.push("review".into());
         }
         // What an agent's own worktree holds beyond where it came from.
@@ -2331,6 +2813,8 @@ impl Workspace {
         }
         // How the project's setup and check went in it.
         let auto_marks = t.view.as_ref().map(|v| v.read(cx).auto_marks()).unwrap_or_default();
+        // A compact card's failures at its end, the rarest.
+        let (auto_alarms, auto_marks): (Vec<_>, Vec<_>) = auto_marks.into_iter().partition(|(mark, _)| compact && mark.starts_with('✗'));
         let needs = if in_active { None } else { needs };
         // What its agent said: the start under the task in Needs you, the whole in its tooltip.
         let said = t.view.as_ref().and_then(|v| self.said_shown(v, cx));
@@ -2340,33 +2824,114 @@ impl Workspace {
             agent.shown_said().map(|said| (said.lead.clone(), asks))
         });
         let pr = t.pr.clone().filter(|_| pr_status);
+        let pr_marks = pr.as_ref().filter(|_| compact).map(|pr| self.pr_marks(pr, &path, muted, cx));
+        let (pr_mark, pr_comments, pr_failed, pr_conflicts) = match pr_marks {
+            Some(PrMarks { mark, comments, failed, conflicts }) => (Some(mark), comments, failed, conflicts),
+            None => (None, None, None, None),
+        };
+        // A compact card's conflict is one mark, the rarest, at the end: its request's (the host's) or its own
+        // with the base (found here before a request would).
+        let clash = clash.filter(|_| pr_conflicts.is_none()).map(|base| {
+            div()
+                .id(SharedString::from(format!("clash-{}", path.display())))
+                .flex_none()
+                .text_color(hsla(0.0, 0.7, 0.55, 1.))
+                .child("conflict")
+                .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(format!("Conflicts with {base}: a merge or a rebase would stop on the same lines")).build(window, cx))
+                .into_any_element()
+        });
         let overlaps = self.overlaps(&path);
         let whole_branch = t.branch.clone();
 
         let grouped = !t.group.is_empty();
         let menu = self.task_menu(pi, ti, cx);
+        // Air: its kind's mark before its title; the main checkout its house; a variant or an agent's worktree none.
+        let kind = (cards && !t.main && !listed && t.side.is_none()).then_some(if t.review { Kind::Review } else { Kind::Task });
+        let indented = listed || ((t.side.is_some() || t.spawned_by.is_some()) && place == Place::List);
+        // Air: a question's or a kept tab's row in front, this one is lit only as its parent, without the bar.
+        let parent_front = cards && in_view && !is_active;
+        let stripe = if in_view {
+            (!parent_front).then_some(cx.theme().primary)
+        } else if woke {
+            Some(cx.theme().primary)
+        } else if unseen {
+            Some(glyph.map(|g| g.1).unwrap_or(cx.theme().border))
+        } else {
+            None
+        };
+        let under = if cards { spx(AIR_UNDER) } else { spx(18.) };
 
         let click_path = path.clone();
         let drop_path = path.clone();
+        // Its ticket's mark, a link: on the left of a full card's second line, on the right of a compact one's.
+        let ticket_chip = {
+            let (link, this, at, path) = (cx.theme().link, cx.weak_entity(), click_path.clone(), path.clone());
+            let why = why.clone().unwrap_or_default();
+            move |(ticket, mark): (crate::state::TaskLink, String)| {
+                // Without a link it only looks like a ticket: grey, and a click says how to give it one.
+                // Read and not found: red, its key mistyped or the ticket gone.
+                let linked = !ticket.url.is_empty();
+                let missing = ticket.missing;
+                let mark = if missing { format!("{mark} not found") } else { mark };
+                let (this, at, why) = (this.clone(), at.clone(), why.clone());
+                div()
+                    .id(SharedString::from(format!("ticket-{}", path.display())))
+                    .flex_none()
+                    .text_color(if missing { gpui_kit::red() } else if linked { link } else { muted })
+                    .hover(|s| s.underline())
+                    .child(mark)
+                    .tooltip(move |window, cx| {
+                        let read = if ticket.title.is_empty() { String::new() } else { format!("{}: {} ({})\n", ticket.key, ticket.title, ticket.status) };
+                        let say = if missing {
+                            format!("{} was not found by its tracker: a mistyped key, or a ticket gone", ticket.key)
+                        } else if linked {
+                            format!("{read}Open {} in the browser{why}", ticket.url)
+                        } else {
+                            format!("{} looks like a ticket: no integration owns its prefix", ticket.key)
+                        };
+                        gpui_kit::component::tooltip::Tooltip::new(say).build(window, cx)
+                    })
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        let _ = this.update(cx, |w, cx| w.open_ticket(&at, window, cx));
+                    })
+            }
+        };
         let id = SharedString::from(format!("{}task-{}", if in_active { "active-" } else { "" }, path.display()));
         let density = density();
         let mut row = v_flex()
             .id(id)
-            .pl(if listed || ((t.side.is_some() || t.spawned_by.is_some()) && place == Place::List) { spx(26.) } else { spx(12.) })
-            .pr_3()
-            .map(|s| match density {
-                Density::Compact => s.py_0p5(),
-                Density::Default => s.py_1(),
-                Density::Comfortable => s.py_1p5(),
-            })
             .cursor_pointer()
-            .border_l_4()
-            .border_color(transparent_black())
-            .when(is_active, |s| s.bg(cx.theme().accent))
-            .when(in_view, |s| s.border_color(cx.theme().primary))
-            .when(unseen && !in_view, |s| s.border_color(glyph.map(|g| g.1).unwrap_or(cx.theme().border)))
-            .when(woke && !in_view, |s| s.border_color(cx.theme().primary))
-            .hover(|s| s.bg(cx.theme().accent.opacity(0.6)))
+            .map(|s| match cards {
+                // A card: room around it, round corners, a bar at its left.
+                true => s
+                    .relative()
+                    .mx(air_inset(cx))
+                    .mt(spx(AIR_CARD_GAP))
+                    .pl(if indented { spx(28.) } else { spx(12.) })
+                    .pr(spx(12.))
+                    .py(spx(AIR_CARD_PAD))
+                    .rounded(px(AIR_RADIUS))
+                    .when(is_active, |s| s.bg(cx.theme().accent))
+                    .when(parent_front, |s| s.bg(cx.theme().accent.opacity(0.45)))
+                    // Tinted in Needs you alone, as Classic's band is.
+                    .when(place == Place::Front && !is_active, |s| s.bg(cx.theme().green.opacity(0.1)))
+                    .hover(|s| s.bg(cx.theme().accent.opacity(0.5)))
+                    .children(stripe.map(air_stripe)),
+                false => s
+                    .pl(if indented { spx(26.) } else { spx(12.) })
+                    .pr_3()
+                    .map(|s| match density {
+                        Density::Compact => s.py_0p5(),
+                        Density::Default => s.py_1(),
+                        Density::Comfortable => s.py_1p5(),
+                    })
+                    .border_l_4()
+                    .border_color(stripe.unwrap_or(transparent_black()))
+                    .when(is_active, |s| s.bg(cx.theme().accent))
+                    .hover(|s| s.bg(cx.theme().accent.opacity(0.6))),
+            })
             .child(
                 h_flex()
                     .gap_2()
@@ -2378,13 +2943,16 @@ impl Workspace {
                             .text_xs()
                             .when_some(glyph, |s, (g, color)| s.text_color(color).child(g)),
                     )
+                    .when(cards && t.main, |s| s.child(svg().path("side-icons/house.svg").size(spx(15.)).flex_none().text_color(muted)))
+                    .children(kind.map(|kind| kind_mark(kind, cx)))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .text_size(spx(13.))
-                            .line_height(spx(18.))
+                            .line_height(if cards { spx(20.) } else { spx(18.) })
                             .map(|s| if density == Density::Comfortable { s.line_clamp(2).text_ellipsis() } else { s.truncate() })
+                            .when(cards && is_active, |s| s.font_weight(FontWeight::MEDIUM))
                             .when(!running, |s| s.text_color(muted))
                             .child(label.clone()),
                     )
@@ -2399,8 +2967,8 @@ impl Workspace {
                         )
                     })
                     // How full the agent's context is, as a dial.
-                    .when(dialed && fill > 0., |s| s.child(context_dial(fill, spx(12.), cx)))
-                    .when(unpushed > 0, |s| {
+                    .when(dialed && fill > 0. && (!compact || fill >= 0.7), |s| s.child(context_dial(fill, spx(12.), cx)))
+                    .when(unpushed > 0 && !compact, |s| {
                         s.child(
                             div()
                                 .id(SharedString::from(format!("unpushed-{}", path.display())))
@@ -2414,7 +2982,7 @@ impl Workspace {
                                 }),
                         )
                     })
-                    .when(changes > 0, |s| {
+                    .when(changes > 0 && !compact, |s| {
                         s.child(
                             div()
                                 .id(SharedString::from(format!("changes-{}", path.display())))
@@ -2430,8 +2998,104 @@ impl Workspace {
                     }),
             )
             // Always there, and of one height: the list does not jump as agents start and stop.
-            // Compact, a task is its one line.
-            .when(density != Density::Compact, |s| {
+            // Air: the card's second line; Classic: its density's. Compact, a task is its one line in either.
+            .map(|s| if cards && density == Density::Compact {
+                s
+            } else if cards {
+                s.child(
+                    h_flex()
+                        .pl(under)
+                        .gap_1p5()
+                        .min_w_0()
+                        .h(spx(16.))
+                        .text_size(spx(11.))
+                        .line_height(spx(16.))
+                        // A compact card's, left to right: what is always there to what seldom is.
+                        .when(!always.is_empty(), |row| row.child(div().flex_none().text_color(muted).child(always.join(" · "))))
+                        .children(pr_mark)
+                        .when_some(pr.filter(|_| !compact), |row, pr| {
+                            use crate::pr::{Checks, PrState};
+                            let color = match (pr.state, pr.checks) {
+                                (PrState::Merged, _) => hsla(0.75, 0.5, 0.62, 1.),
+                                (PrState::Open, Checks::Passed) => hsla(0.36, 0.6, 0.45, 1.),
+                                (PrState::Open, Checks::Failed) => hsla(0.0, 0.7, 0.55, 1.),
+                                (PrState::Open, _) => hsla(0.11, 0.8, 0.5, 1.),
+                                _ => muted,
+                            };
+                            let url = pr.url.clone();
+                            row.child(
+                                div()
+                                    .id(SharedString::from(format!("pr-{}", pr.url)))
+                                    .flex_none()
+                                    .text_color(color)
+                                    .hover(|s| s.underline())
+                                    .child(pr.label())
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                    .on_click({
+                                        let path = path.clone();
+                                        cx.listener(move |this, _, window, cx| {
+                                            cx.stop_propagation();
+                                            this.open_link(&path, &url, window, cx);
+                                        })
+                                    }),
+                            )
+                        })
+                        .when_some(ticket.clone().filter(|_| !compact), |row, ticket| row.child(ticket_chip(ticket)))
+                        .when_some(overlaps.clone().filter(|_| !compact), |row, overlaps| {
+                            // Merges cleanly: told, and quietly. Would conflict: red, those counted.
+                            let (alarm, warn) = (gpui_kit::red(), hsla(0.11, 0.8, 0.5, 1.));
+                            let (n, clashing) = (overlaps.files, overlaps.conflicts);
+                            let workspace = cx.weak_entity();
+                            row.child(
+                                h_flex()
+                                    .id(SharedString::from(format!("overlap-{}", path.display())))
+                                    .flex_none()
+                                    .gap_1()
+                                    .when_some(clashing.filter(|k| *k > 0), |chip, k| chip.child(div().text_color(alarm).child(format!("⚠ {k}"))))
+                                    .when(clashing.is_none_or(|k| k < n), |chip| {
+                                        chip.child(div().text_color(if clashing.is_some() { muted } else { warn }).child(format!("⇄ {n}")))
+                                    })
+                                    .tooltip(move |window, cx| {
+                                        let label = |task: &std::path::Path| {
+                                            workspace
+                                                .upgrade()
+                                                .and_then(|w| w.read(cx).find(task).map(|(pi, ti)| w.read(cx).projects[pi].tasks[ti].label()))
+                                                .unwrap_or_else(|| task.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
+                                        };
+                                        let tip = overlaps.tip(label);
+                                        gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx)
+                                    }),
+                            )
+                        })
+                        .children(auto_marks.into_iter().map(|(mark, color)| div().flex_none().text_color(color).child(mark)))
+                        // What may be cut off, then what may not.
+                        .when(!compact, |row| row.child(div().flex_1().min_w_0().truncate().text_color(muted).child(details.join(" · "))))
+                        .when(compact, |row| {
+                            row.when(!details.is_empty(), |row| row.child(div().min_w_0().truncate().text_color(muted).child(details.join(" · "))))
+                                .children(pr_comments)
+                                .children(pr_failed)
+                                .children(auto_alarms.into_iter().map(|(mark, color)| div().flex_none().text_color(color).child(mark)))
+                                .children(pr_conflicts)
+                                .children(clash)
+                                .child(div().flex_1())
+                        })
+                        .when_some(ticket.clone().filter(|_| key_right), |row, ticket| row.child(ticket_chip(ticket)))
+                        .when(!fixed.is_empty() && !branched, |row| row.child(div().flex_none().max_w(relative(0.6)).truncate().text_color(muted).child(fixed.join(" · "))))
+                        .when(branched, |row| {
+                            row.child(
+                                h_flex()
+                                    .flex_none()
+                                    .max_w(relative(0.6))
+                                    .min_w_0()
+                                    .gap(spx(3.))
+                                    .text_color(muted)
+                                    .child(svg().path("side-icons/git-branch.svg").size(spx(11.)).flex_none().text_color(muted))
+                                    .child(div().min_w_0().truncate().child(fixed.join(" · "))),
+                            )
+                        }),
+                )
+            } else {
+                s.when(density != Density::Compact, |s| {
                 let line = || h_flex().pl(spx(18.)).gap_1p5().min_w_0().h(spx(15.)).text_size(spx(11.)).line_height(spx(15.));
                 // Comfortable, the links (request, ticket, checks) are a line of their own, cut by nothing.
                 let links = pr.is_some() || ticket.is_some() || overlaps.is_some() || !auto_marks.is_empty();
@@ -2464,40 +3128,8 @@ impl Workspace {
                                     }),
                             )
                         })
-                        .when_some(ticket, |row, (ticket, mark)| {
-                            let why = why.clone().unwrap_or_default();
-                            // Without a link it only looks like a ticket: grey, and a click says how to give it one.
-                            // Read and not found: red, its key mistyped or the ticket gone.
-                            let linked = !ticket.url.is_empty();
-                            let missing = ticket.missing;
-                            let mark = if missing { format!("{mark} not found") } else { mark };
-                            let (this, at) = (cx.weak_entity(), click_path.clone());
-                            row.child(
-                                div()
-                                    .id(SharedString::from(format!("ticket-{}", path.display())))
-                                    .flex_none()
-                                    .text_color(if missing { gpui_kit::red() } else if linked { cx.theme().link } else { muted })
-                                    .hover(|s| s.underline())
-                                    .child(mark)
-                                    .tooltip(move |window, cx| {
-                                        let read = if ticket.title.is_empty() { String::new() } else { format!("{}: {} ({})\n", ticket.key, ticket.title, ticket.status) };
-                                        let say = if missing {
-                                            format!("{} was not found by its tracker: a mistyped key, or a ticket gone", ticket.key)
-                                        } else if linked {
-                                            format!("{read}Open {} in the browser{why}", ticket.url)
-                                        } else {
-                                            format!("{} looks like a ticket: no integration owns its prefix", ticket.key)
-                                        };
-                                        gpui_kit::component::tooltip::Tooltip::new(say).build(window, cx)
-                                    })
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                    .on_click(move |_, window, cx| {
-                                        cx.stop_propagation();
-                                        let _ = this.update(cx, |w, cx| w.open_ticket(&at, window, cx));
-                                    }),
-                            )
-                        })
-                        .when_some(overlaps, |row, overlaps| {
+                        .when_some(ticket.clone().filter(|_| !compact), |row, ticket| row.child(ticket_chip(ticket)))
+                        .when_some(overlaps.clone().filter(|_| !compact), |row, overlaps| {
                             // Merges cleanly: told, and quietly. Would conflict: red, those counted.
                             let (alarm, warn) = (gpui_kit::red(), hsla(0.11, 0.8, 0.5, 1.));
                             let (n, clashing) = (overlaps.files, overlaps.conflicts);
@@ -2535,15 +3167,16 @@ impl Workspace {
                 } else {
                     s.child(tail(chips(line())))
                 }
+                })
             })
             .when_some(needs, |s, message| {
-                s.child(div().pl(spx(18.)).text_xs().truncate().text_color(hsla(0.08, 0.9, 0.55, 1.)).child(message))
+                s.child(div().pl(under).text_xs().truncate().text_color(hsla(0.08, 0.9, 0.55, 1.)).child(message))
             })
             .when_some(lead, |s, (lead, asks)| {
                 s.child(
                     div()
                         .id(SharedString::from(format!("said-{}", path.display())))
-                        .pl(spx(18.))
+                        .pl(under)
                         .pb_0p5()
                         .min_w_0()
                         .text_size(spx(11.))
@@ -2583,6 +3216,22 @@ impl Workspace {
         // What the row leaves out, when the pointer rests on the task: its
         // branch, and what its agent has used.
         let mut told = format!("⎇ {whole_branch}");
+        // What a compact card leaves out of itself.
+        if compact {
+            if unpushed > 0 {
+                told.push_str(&format!("\n↑ {unpushed} commit{} not pushed", if unpushed == 1 { "" } else { "s" }));
+            }
+            if changes > 0 {
+                told.push_str(&format!("\n{changes} file{} with uncommitted changes", if changes == 1 { "" } else { "s" }));
+            }
+            if let Some(overlaps) = &overlaps {
+                let n = overlaps.files;
+                told.push_str(&format!("\n⇄ {n} file{} changed in other tasks too", if n == 1 { "" } else { "s" }));
+                if let Some(k) = overlaps.conflicts.filter(|k| *k > 0) {
+                    told.push_str(&format!(", {k} of them would conflict"));
+                }
+            }
+        }
         if let Some(profile) = &agent_mark {
             told.push_str(&format!("\nAgent: {}", profile.name));
         }
@@ -2698,6 +3347,143 @@ mod tests {
             assert!(last.origin.y > px(400.), "the last row below the window, to scroll to: {:?}", last.origin.y);
         })
         .unwrap();
+        // Quit here, the window lock held: the app saves its state as it quits, which the harness does after the
+        // test, when the next one's IDEAE_STATE may be set.
+        cx.quit();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Air: a task's questions are under its row; a closed one is found by the
+    /// search, to open again; in Classic too.
+    #[gpui_kit::test]
+    fn questions_are_under_their_task_and_closed_ones_are_found(cx: &mut gpui_kit::TestAppContext) {
+        use crate::state::{ProjectState, QuestionState, Settings, State, TaskState};
+        use crate::workspace::Workspace;
+        use gpui_kit::test::TestWindowExt as _;
+        use gpui_kit::{AppContext as _, Bounds, Point, WindowBounds, WindowOptions, px, size};
+        let _one = crate::workspace::variants::tests::ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("ideae-air-questions-test-{}", std::process::id()));
+        // SAFETY: set before anything of the app reads them, one window at a time.
+        unsafe {
+            std::env::set_var("IDEAE_STATE", dir.join("state.json"));
+            std::env::set_var("IDEAE_NO_DAEMON", "1");
+        }
+        let repo = dir.join("repo");
+        let question = |id: u32, title: &str, closed: u64| QuestionState { id, title: title.into(), created: 1, closed, ..Default::default() };
+        let main = TaskState {
+            path: repo.clone(),
+            branch: "main".into(),
+            main: true,
+            questions: vec![question(1, "Why does the import fail", 0), question(2, "Old talk about keys", 1)],
+            ..Default::default()
+        };
+        let saved = State {
+            settings: Settings { style: "air".into(), ..Default::default() },
+            projects: vec![ProjectState { path: repo.clone(), tasks: vec![main], ..Default::default() }],
+            ..Default::default()
+        };
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::write(dir.join("state.json"), serde_json::to_string(&saved).unwrap()).unwrap();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            gpui_cn::init(cx);
+            crate::theme::init(cx);
+        });
+        let (handle, workspace) = cx.update(|cx| {
+            let bounds = Bounds { origin: Point::default(), size: size(px(1000.), px(700.)) };
+            let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
+            gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(Vec::new(), Some(None), None, window, cx))).expect("a test window")
+        });
+        let row = |n: u32| gpui_kit::SharedString::from(format!("question-{}-{n}", repo.display()));
+        // The style, the search, a frame and what it shows at once: other tests change the settings meanwhile.
+        let look = |air: bool, text: &'static str, cx: &mut gpui_kit::TestAppContext| {
+            cx.update_window(handle.into(), |_, window, cx| {
+                let mut settings = crate::state::settings();
+                settings.style = if air { "air".into() } else { String::new() };
+                crate::state::set_settings(settings);
+                let input = workspace.update(cx, |w, _| {
+                    w.projects[0].collapsed = false;
+                    w.search.clone()
+                });
+                input.update(cx, |s, cx| s.set_value(text, window, cx));
+                window.render_frame(cx);
+                (window.try_find(row(1)).is_some(), window.try_find(row(2)).is_some())
+            })
+            .unwrap()
+        };
+        assert_eq!(look(true, "", cx), (true, false), "the open question under its task, the closed one not");
+        assert!(look(true, "old talk", cx).1, "a closed question found by its name");
+        assert_eq!(look(false, "old talk", cx), (false, true), "Classic's search finds it too, and not the other");
+        assert_eq!(look(false, "", cx), (true, false), "Classic lists the open one alone");
+        // Quit here, the window lock held: the app saves its state as it quits, which the harness does after the
+        // test, when the next one's IDEAE_STATE may be set.
+        cx.quit();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Rows under heads of their kind is a setting of its own, the style's at first: grouped, a paused task's open
+    /// question is under Questions, there with the Paused line folded; not grouped, it is under its task, folded away.
+    #[gpui_kit::test]
+    fn grouping_is_a_setting_of_its_own(cx: &mut gpui_kit::TestAppContext) {
+        use crate::state::{ProjectState, QuestionState, State, TaskState};
+        use crate::workspace::Workspace;
+        use gpui_kit::test::TestWindowExt as _;
+        use gpui_kit::{AppContext as _, Bounds, Point, WindowBounds, WindowOptions, px, size};
+        let _one = crate::workspace::variants::tests::ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("ideae-grouping-test-{}", std::process::id()));
+        // SAFETY: set before anything of the app reads them, one window at a time.
+        unsafe {
+            std::env::set_var("IDEAE_STATE", dir.join("state.json"));
+            std::env::set_var("IDEAE_NO_DAEMON", "1");
+        }
+        let repo = dir.join("repo");
+        let paused = TaskState {
+            path: dir.join("t1"),
+            branch: "t1".into(),
+            title: "Paused task".into(),
+            questions: vec![QuestionState { id: 1, title: "Why is it slow".into(), created: 1, ..Default::default() }],
+            ..Default::default()
+        };
+        let main = TaskState { path: repo.clone(), branch: "main".into(), main: true, ..Default::default() };
+        let saved = State { projects: vec![ProjectState { path: repo.clone(), tasks: vec![main, paused], ..Default::default() }], ..Default::default() };
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::write(dir.join("state.json"), serde_json::to_string(&saved).unwrap()).unwrap();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            gpui_cn::init(cx);
+            crate::theme::init(cx);
+        });
+        let (handle, workspace) = cx.update(|cx| {
+            let bounds = Bounds { origin: Point::default(), size: size(px(1000.), px(700.)) };
+            let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
+            gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(Vec::new(), Some(None), None, window, cx))).expect("a test window")
+        });
+        let row = gpui_kit::SharedString::from(format!("question-{}-1", dir.join("t1").display()));
+        // The style and the setting, and whether the question shows: other tests change the settings meanwhile.
+        let shown = |style: &str, groups: Option<bool>, cx: &mut gpui_kit::TestAppContext| {
+            cx.update_window(handle.into(), |_, window, cx| {
+                let mut settings = crate::state::settings();
+                (settings.style, settings.sidebar_groups) = (style.into(), groups);
+                crate::state::set_settings(settings);
+                workspace.update(cx, |w, _| w.projects[0].collapsed = false);
+                window.render_frame(cx);
+                window.try_find(row.clone()).is_some()
+            })
+            .unwrap()
+        };
+        assert!(!shown("", None, cx), "Classic at first: not grouped, the question folded with its paused task");
+        assert!(shown("air", None, cx), "Air at first: grouped");
+        assert!(!shown("air", Some(false), cx), "Air, not grouped");
+        assert!(shown("", Some(true), cx), "Classic, grouped");
+        // Set back to what the style does at first, it is unset: a change of style brings the style's own.
+        let mut settings = crate::state::Settings { style: "air".into(), ..Default::default() };
+        super::set_grouped(&mut settings, false);
+        assert_eq!(settings.sidebar_groups, Some(false));
+        super::set_grouped(&mut settings, true);
+        assert_eq!(settings.sidebar_groups, None);
+        // Quit here, the window lock held: the app saves its state as it quits, which the harness does after the
+        // test, when the next one's IDEAE_STATE may be set.
+        cx.quit();
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2768,6 +3554,9 @@ mod tests {
         assert_eq!(folded(cx), (true, true));
         workspace.update(cx, |w, cx| w.fold_idle_projects(cx));
         assert_eq!(folded(cx), (false, true));
+        // Quit here, the window lock held: the app saves its state as it quits, which the harness does after the
+        // test, when the next one's IDEAE_STATE may be set.
+        cx.quit();
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

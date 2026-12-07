@@ -3,7 +3,13 @@ use super::*;
 impl TaskView {
     pub(super) fn render_branch(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let b = &self.branch_info;
-        h_flex()
+        // Air: a card of its own on the sidebar's ground, its actions in groups.
+        let look = crate::style::look();
+        let group_ground = crate::theme::air_group(cx);
+        let group = move || h_flex().flex_none().h(px(30.)).px(px(2.)).gap(px(2.)).items_center().rounded(px(4.)).bg(group_ground);
+        let muted = cx.theme().muted_foreground;
+        let (frame, card) = (crate::theme::air_frame(cx), crate::theme::air_head(cx));
+        let row = h_flex()
             .id("branch")
             .gap_2()
             .px_3()
@@ -13,7 +19,11 @@ impl TaskView {
             .overflow_hidden()
             .border_b_1()
             .border_color(cx.theme().border)
-            .child(
+            // Air: a card of its own over the panes' cards, as far from them as they are from what they show.
+            .when(look.plates, |bar| bar.h(px(36.)).py_0().px(px(8.)).bg(card).border_1().border_color(frame).rounded(px(5.)))
+            // Back and forward through the places of the task: not the branch's; in Air by their keys and the mouse's
+            // buttons alone.
+            .when(!look.plates, |bar| bar.child(
                 h_flex()
                     .child(
                         Button::new("nav-back")
@@ -41,14 +51,17 @@ impl TaskView {
                                 crate::learn::used("forward", window, cx);
                             })),
                     ),
-            )
+            ))
             // Narrow, the side panel is over the task: from here, or Alt+1/2/3.
             .when(self.narrow, |bar| {
                 bar.child(
                     Button::new("side-open")
                         .xsmall()
                         .ghost()
-                        .label("◨")
+                        .map(|button| match look.icons {
+                            true => button.child(svg().path("side-icons/panel-right.svg").size(px(14.)).text_color(crate::theme::air_ink(cx))),
+                            false => button.label("◨"),
+                        })
                         .selected(self.side_over)
                         .tooltip(format!("Changes, Files, Structure, Run, Database  {}", crate::keymap::label("changes_panel")))
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -77,12 +90,20 @@ impl TaskView {
             })
             .when(!b.plain, |bar| {
                 bar.child(
-                    div()
+                    h_flex()
                         .id("branch-name")
+                        .gap(px(5.))
                         .font_semibold()
                         .cursor_pointer()
                         .hover(|s| s.text_color(cx.theme().primary))
-                        .child(format!("⎇ {}", if b.head.is_empty() { "…" } else { &b.head }))
+                        .map(|name| {
+                            let head = if b.head.is_empty() { "…" } else { b.head.as_str() };
+                            match look.icons {
+                                // Where you are, a step above the rest of the line.
+                                true => name.text_size(px(13.)).child(svg().path("side-icons/git-branch.svg").size(px(14.)).flex_none().text_color(muted)).child(head.to_string()),
+                                false => name.child(format!("⎇ {head}")),
+                            }
+                        })
                         .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new(crate::keymap::tip("The repository's branches: open one as a task, compare, delete", "branches")).build(window, cx))
                         .on_click(crate::learn::clicked("branches", cx.listener(|this, _, window, cx| {
                             cx.stop_propagation();
@@ -101,23 +122,33 @@ impl TaskView {
             .when_some(b.base.clone().filter(|_| b.behind_base > 0 && self.off_default().is_none()), |this, base| {
                 let busy = self.busy.is_some();
                 let clash = !b.base_conflicts.is_empty();
-                this.child(
-                    Button::new("rebase")
+                let behind = b.behind_base;
+                let rebase = Button::new("rebase")
                         .xsmall()
                         .ghost()
                         .disabled(busy)
-                        .label(format!("{base} ↓{} · Rebase{}", b.behind_base, if clash { " ⚠" } else { "" }))
+                        .label(match look.plates {
+                            true => format!("Rebase{}", if clash { " ⚠" } else { "" }),
+                            false => format!("{base} ↓{behind} · Rebase{}", if clash { " ⚠" } else { "" }),
+                        })
                         .when(clash, |button| button.text_color(gpui_kit::yellow()))
                         .tooltip(if clash {
                             format!("{base} has changed the same lines as this branch in {}: a rebase would stop there. A click asks the agent to do it and resolve them.", b.base_conflicts.join(", "))
                         } else {
                             format!("Rebase this branch onto {base}. On a conflict nothing changes, and the agent's prompt gets a request to do it.")
                         })
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.rebase_onto_base(base.clone(), window, cx)
-                        })),
-                )
+                        .on_click({
+                            let base = base.clone();
+                            cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.rebase_onto_base(base.clone(), window, cx)
+                            })
+                        });
+                match look.plates {
+                    // How far behind, and the action on it, as one group.
+                    true => this.child(group().child(div().pl(px(6.)).text_color(muted).child(format!("{base} ↓{behind}"))).child(rebase)),
+                    false => this.child(rebase),
+                }
             })
             .child(
                 div()
@@ -141,7 +172,7 @@ impl TaskView {
                     Button::new("take-back")
                         .xsmall()
                         .ghost()
-                        .child(svg().path("side-icons/undo-2.svg").size(px(14.)).text_color(cx.theme().muted_foreground))
+                        .child(svg().path("side-icons/undo-2.svg").size(px(14.)).text_color(if look.icons { crate::theme::air_ink(cx) } else { cx.theme().muted_foreground }))
                         .tooltip(if b.head_pushed { "Revert the last commit: it is pushed, a new commit undoes it" } else { "Undo the last commit: its changes are staged again" })
                         .on_click(cx.listener(|this, _, window, cx| {
                             cx.stop_propagation();
@@ -150,19 +181,16 @@ impl TaskView {
                 )
             })
             .children(self.render_auto_badges(cx))
-            .children(self.render_pr_feedback(cx))
-            .when(!b.plain, |bar| {
-                bar.child(
-                    Button::new("log")
-                        .xsmall()
-                        .ghost()
-                        .label("History")
-                        .tooltip(crate::keymap::tip("The branch's history", "history"))
-                        .on_click(crate::learn::clicked("history", cx.listener(|this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.show_tab(|k| matches!(k, TabKind::History), window, cx)
-                        }))),
-                )
+            .children(self.render_pr_feedback(cx).map(|feedback| match look.plates {
+                true => group().child(feedback).into_any_element(),
+                false => feedback,
+            }))
+            // Air: the task's views are its first tabs; Changes and History are offered here once they are closed.
+            .when(look.tab_heads && !b.plain && !self.has_tab(|k| matches!(k, TabKind::Changes)), |bar| {
+                bar.child(self.view_button("changes-again", "Changes", "What is not committed, and the branch against its base", "changes", |k| matches!(k, TabKind::Changes), cx))
+            })
+            .when(!b.plain && !(look.tab_heads && self.has_tab(|k| matches!(k, TabKind::History))), |bar| {
+                bar.child(self.view_button("log", "History", "The branch's history", "history", |k| matches!(k, TabKind::History), cx))
             })
             // A colleague pushed to the branch under review: what came, reviewed again.
             .when(self.review && b.behind > 0, |bar| {
@@ -181,8 +209,7 @@ impl TaskView {
             })
             .when(b.upstream.is_some(), |bar| {
                 let busy = self.busy.is_some();
-                bar.child(
-                    Button::new("fetch")
+                let fetch = Button::new("fetch")
                         .xsmall()
                         .ghost()
                         .disabled(busy)
@@ -190,10 +217,8 @@ impl TaskView {
                         .on_click(cx.listener(|this, _, window, cx| {
                             cx.stop_propagation();
                             this.git_command(GitCommand::Fetch, window, cx)
-                        })),
-                )
-                .child(
-                    Button::new("pull")
+                        }));
+                let pull = Button::new("pull")
                         .xsmall()
                         .ghost()
                         .disabled(busy)
@@ -212,14 +237,39 @@ impl TaskView {
                             cx.stop_propagation();
                             this.git_command(GitCommand::Pull, window, cx);
                             crate::learn::used("pull", window, cx);
-                        })),
-                )
+                        }));
+                match look.plates {
+                    true => bar.child(group().child(fetch).child(pull)),
+                    false => bar.child(fetch).child(pull),
+                }
             })
             // The branch's last commit, in History.
             .on_click(cx.listener(|this, _, window, cx| {
                 let hash = this.branch_info.last_hash.clone();
                 this.show_commit(&hash, window, cx)
-            }))
+            }));
+        match look.plates {
+            true => {
+                let (left, right) = self.region_insets();
+                div().bg(super::panels::bar_ground(cx)).pl(left).pr(right).pt(super::panes::edge()).child(row).into_any_element()
+            }
+            false => row.into_any_element(),
+        }
+    }
+
+    /// A view of the task shown from the branch's line, its key in its tooltip; learnt as its key is.
+    fn view_button(&self, id: &'static str, label: &'static str, tip: &str, key: &'static str, kind: fn(&TabKind) -> bool, cx: &mut Context<Self>) -> Button {
+        Button::new(id).xsmall().ghost().label(label).tooltip(crate::keymap::tip(tip, key)).on_click(crate::learn::clicked(
+            key,
+            cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.show_tab(kind, window, cx)
+            }),
+        ))
+    }
+
+    fn has_tab(&self, kind: impl Fn(&TabKind) -> bool) -> bool {
+        self.tabs.iter().any(|t| kind(&t.kind))
     }
 
     /// The main thread on another branch than the default one, unless it was

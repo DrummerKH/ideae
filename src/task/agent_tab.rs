@@ -684,24 +684,109 @@ impl TaskView {
         cx.notify();
     }
 
-    /// Above a question's tab: what it is, and its ends.
-    pub(super) fn render_question_bar(&self, ix: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let Some(Who::Question(id)) = self.tabs.get(ix)?.agent else { return None };
-        let question = self.questions.iter().find(|q| q.id == id)?;
-        let (title, lost) = (question.title.clone(), question.lost);
+    /// Air: the head of the main agent's tab: its mark (its name in the mark's tooltip), the task's name as the list
+    /// calls it, what it does, how full its context is.
+    pub(super) fn render_agent_head(&self, ix: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let tab = self.tabs.get(ix)?;
+        if tab.agent != Some(Who::Main) {
+            return None;
+        }
+        let agent = &self.agent;
+        let name = agent.launch.as_ref().map_or_else(|| "Agent".to_string(), |l| l.profile.name.clone());
+        // Its profile's color, when it has one: two profiles told apart at a glance.
+        let color = agent.launch.as_ref().and_then(|l| crate::workspace::spaces::COLORS.get(usize::from(l.profile.color).wrapping_sub(1)).copied());
+        // As the list calls the task; until the workspace has told it, as its terminal calls itself.
+        let title: SharedString = match self.list_title.borrow().clone() {
+            title if !title.is_empty() => title,
+            _ => short_title(&tab.shown).into(),
+        };
+        use crate::agent::AgentStatus::*;
+        let doing: String = match &agent.status {
+            Working => agent.doing.clone().unwrap_or_else(|| "working".into()),
+            NeedsInput(_) => "waits for you".into(),
+            Idle => "ready".into(),
+            Done => "done".into(),
+            Exited => "ended".into(),
+            Unknown => "starting".into(),
+        };
+        let fill = self.context_fill;
+        let (root, who) = (self.root.clone(), agent.session_ref());
+        let ended = self.render_ended(ix, Who::Main, cx);
+        let theme = cx.theme();
+        let muted = theme.muted_foreground;
+        // Its status is on its tab; here its mark, its name in the mark's tooltip.
+        Some(
+            head_line()
+                .child(
+                    div()
+                        .id("agent-head-mark")
+                        .flex_none()
+                        .child(svg().path("side-icons/bot.svg").size(px(15.)).text_color(color.unwrap_or(muted)))
+                        .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(name.clone()).build(window, cx)),
+                )
+                // The task's name, as in the list: the head's words now the agent's name is a mark.
+                .when(!title.is_empty(), |head| head.child(div().flex_shrink_1().min_w_0().max_w(relative(0.6)).truncate().child(title)))
+                .map(|head| match ended {
+                    // Ended, that and Restart in place of what it does.
+                    Some(ended) => head.child(div().flex_1()).child(ended),
+                    None => head.child(div().flex_1().min_w_0().truncate().text_color(muted).text_right().child(doing)),
+                })
+                .when(fill > 0., |head| {
+                    head.child(
+                        h_flex()
+                            .id("agent-head-context")
+                            .flex_none()
+                            .gap_1p5()
+                            .items_center()
+                            .text_color(muted)
+                            .child(crate::sidebar::context_dial(fill, px(12.), cx))
+                            .child(format!("{:.0}%", fill * 100.))
+                            .tooltip(move |_, cx| cx.new(|cx| crate::usage::UsageTooltip::new(root.clone(), who.clone(), cx)).into()),
+                    )
+                })
+                .into_any_element(),
+        )
+    }
+
+    /// Air: in the head of an agent's tab, once its program is gone from its terminal: that, and Restart.
+    fn render_ended(&self, ix: usize, who: Who, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let TabKind::Terminal(view) = &self.tabs.get(ix)?.kind else { return None };
+        if !view.read(cx).agent_ended(cx) {
+            return None;
+        }
         Some(
             h_flex()
                 .flex_none()
-                .gap_2()
-                .px_3()
-                .py_1()
-                .text_xs()
-                .bg(cx.theme().muted)
-                .border_b_1()
-                .border_color(cx.theme().border)
+                .gap(px(8.))
+                .items_center()
+                .child(div().text_color(cx.theme().muted_foreground).child("The agent has ended"))
+                .child(
+                    Button::new("restart-agent")
+                        .small()
+                        .outline()
+                        .label("Restart")
+                        .tooltip("Start the agent again, continuing its last conversation")
+                        .on_click(cx.listener(move |this, _, window, cx| this.restart(who, window, cx))),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// Above a question's tab: what it is, and its ends. `head`: its tab's head instead (Air).
+    pub(super) fn render_question_bar(&self, ix: usize, head: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let Some(Who::Question(id)) = self.tabs.get(ix)?.agent else { return None };
+        let question = self.questions.iter().find(|q| q.id == id)?;
+        let (title, lost) = (question.title.clone(), question.lost);
+        let ended = head.then(|| self.render_ended(ix, Who::Question(id), cx)).flatten();
+        Some(
+            match head {
+                true => head_line(),
+                false => h_flex().flex_none().gap_2().px_3().py_1().text_xs().bg(cx.theme().muted).border_b_1().border_color(cx.theme().border),
+            }
                 .child(svg().path("side-icons/message-circle-question-mark.svg").size(px(14.)).flex_none().text_color(cx.theme().muted_foreground))
                 .child(div().flex_1().min_w_0().truncate().text_color(cx.theme().muted_foreground).child(crate::copying::text("question-title", title)))
                 .when(lost, |bar| bar.child(div().flex_none().text_color(cx.theme().warning).child("Its earlier conversation was not found: this one starts over")))
+                .children(ended)
                 .child(
                     Button::new("question-to-task")
                         .xsmall()
@@ -1486,4 +1571,9 @@ mod who_tests {
         assert_eq!(Who::of_tag(Some("q-")), Who::Main);
         assert_eq!(Who::of_tag(Some("other")), Who::Main);
     }
+}
+
+/// Air: the words of a tab's head, in the lower tier of its pane's card: 12 in from the frame.
+pub(super) fn head_line() -> Div {
+    h_flex().flex_1().min_w_0().px(px(12.)).gap(px(8.)).items_center().text_sm()
 }

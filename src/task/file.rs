@@ -1145,6 +1145,176 @@ impl FileView {
     }
 }
 
+impl FileView {
+    /// Its line over the text: the path, blame, the look, Open in, the language server. `card`: the head of its
+    /// tab, in its pane's card (Air), the whole path and no line of its own.
+    pub(super) fn render_header(&mut self, card: bool, cx: &mut Context<Self>) -> AnyElement {
+        let scratch = crate::db::scratch::is_scratch(&self.path);
+        let within = self.path.strip_prefix(&self.root).unwrap_or(&self.path);
+        let name = self.path.file_name().unwrap_or_default().to_string_lossy().to_string();
+        // Air, in its card: the whole path, the folders quieter than the name.
+        let folders = match (card, scratch, within.parent()) {
+            (true, false, Some(dir)) if !dir.as_os_str().is_empty() => Some(format!("{}/", dir.display())),
+            _ => None,
+        };
+        let path = match (card, scratch) {
+            (_, true) => format!("Scratch: {name}"),
+            (true, false) => name,
+            (false, false) => within.display().to_string(),
+        };
+        let muted = cx.theme().muted_foreground;
+        h_flex()
+            .justify_between()
+            .gap_4()
+            .map(|header| match card {
+                true => header.flex_1().min_w_0().px(px(12.)),
+                false => header
+                    .px_3()
+                    .py_1()
+                    // As tall as the pane's label over its end, which takes the place of a row of tabs.
+                    .when(self.label_room.get() > px(0.), |header| header.h(super::side_tabs::LABEL_HEIGHT).py_0().pr(self.label_room.get()))
+                    .border_b_1()
+                    .border_color(cx.theme().border),
+            })
+            .text_xs()
+            .text_color(muted)
+            .child(
+                h_flex()
+                    .min_w_0()
+                    .when(!card, |path| path.flex_none().max_w(relative(0.45)))
+                    // The rest at the end, the path all the room before it.
+                    .when(card, |path| path.flex_1().text_sm())
+                    .overflow_hidden()
+                    .children(folders.map(|dir| div().flex_shrink_1().min_w_0().truncate().child(crate::copying::text("file-folders", dir))))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            // In the card the folders give way first; else the path, cut at its end.
+                            .map(|name| match card {
+                                true => name.flex_none().text_color(cx.theme().foreground).font_weight(FontWeight::MEDIUM),
+                                false => name.flex_shrink_1(),
+                            })
+                            .child(crate::copying::text("file-path", path)),
+                    ),
+            )
+            .children(self.render_blame(cx))
+            .children(self.render_look_switch(cx))
+            .children(self.render_page_button())
+            .when(!crate::ide::installed().is_empty(), |header| {
+                let path = self.path.clone();
+                let line = self.cursor_line + 1;
+                header.child(
+                    Button::new("open-in")
+                        .xsmall()
+                        .ghost()
+                        .label("Open in ▾")
+                        .dropdown_menu(move |mut menu, _, _| {
+                            for ide in crate::ide::installed() {
+                                let (ide, path) = (ide.clone(), path.clone());
+                                menu = menu.item(
+                                    gpui_kit::component::menu::PopupMenuItem::new(ide.name)
+                                        .on_click(move |_, _, _| ide.open(&path, line)),
+                                );
+                            }
+                            menu
+                        }),
+                )
+            })
+            .children(crate::predict::badge(cx))
+            .child({
+                let chip =
+                div()
+                    .id("lsp-status")
+                    .flex_none()
+                    .when(self.lsp_ok == Some(true) && !self.is_busy(), |s| s.text_color(gpui_kit::green()))
+                    // How to use it, where it takes no room.
+                    .when(self.lsp_ok == Some(true) && self.lsp_problem().is_none(), |s| {
+                        let told = format!(
+                            "The language server is ready: hover a name for what it is, {} or Ctrl+click to go to where it is declared",
+                            crate::keymap::label("definition")
+                        );
+                        s.tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(told.clone()).build(window, cx))
+                    })
+                    .when(self.lsp_ok == Some(false) && self.lsp_status.contains("failed"), |s| {
+                        s.text_color(gpui_kit::red())
+                    })
+                    .when_some(self.lsp_problem().filter(|_| !self.is_busy()), |s, problem| {
+                        s.text_color(gpui_kit::red()).tooltip(move |window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(problem.clone()).build(window, cx)
+                        })
+                    })
+                    .child(if self.lsp_missing.is_some_and(crate::lsp_install::is_installing) {
+                        format!("installing {}…", self.lsp_missing.unwrap_or_default())
+                    } else {
+                        self.status_text()
+                    });
+                match self.lsp_client.clone() {
+                    // What it said and starting it again, from its mark.
+                    Some(client) => {
+                        let task = self.task.clone();
+                        Button::new("lsp-menu").xsmall().ghost().child(chip).dropdown_menu(move |menu, _, _| {
+                            let (log_task, log_client) = (task.clone(), client.clone());
+                            let (restart_task, restart_client) = (task.clone(), client.clone());
+                            menu.item(gpui_kit::component::menu::PopupMenuItem::new("Show Server Log").on_click(move |_, window, cx| {
+                                let _ = log_task.update(cx, |t, cx| t.show_log_of(&log_client, window, cx));
+                            }))
+                            .item(gpui_kit::component::menu::PopupMenuItem::new("Restart Server").on_click(move |_, _, cx| {
+                                let _ = restart_task.update(cx, |t, cx| t.restart_client(&restart_client, cx));
+                            }))
+                            // Found by the daily look, when updates are asked for first.
+                            .when_some(crate::lsp_update::available(&client.program), |menu, version| {
+                                let (task, client) = (task.clone(), client.clone());
+                                menu.item(gpui_kit::component::menu::PopupMenuItem::new(format!("Update to {version}")).on_click(move |_, _, cx| {
+                                    let (task, client) = (task.clone(), client.clone());
+                                    let program = client.program.clone();
+                                    client.log.add(&format!("ideae: updating it to {version}"));
+                                    let update = cx.background_spawn(crate::procs::on_thread(move || crate::lsp_update::check(&program, true)));
+                                    cx.spawn(async move |cx| {
+                                        match update.await {
+                                            Ok(()) => {
+                                                let _ = task.update(cx, |t, cx| t.restart_client(&client, cx));
+                                            }
+                                            Err(e) => client.log.add(&format!("ideae: could not update it: {e:#}")),
+                                        }
+                                    })
+                                    .detach();
+                                }))
+                            })
+                        })
+                        .into_any_element()
+                    }
+                    None => chip.into_any_element(),
+                }
+            })
+            .when(self.lsp_unlicensed && self.lsp_ok == Some(true), |header| {
+                header.child(
+                    Button::new("lsp-licence")
+                        .xsmall()
+                        .ghost()
+                        .label("no licence")
+                        .text_color(hsla(0.12, 0.9, 0.5, 1.))
+                        .tooltip(
+                            "intelephense runs without a licence: no rename, go to implementation, inlay hints or code actions. \
+                             Enter a licence key in Settings, or choose phpactor for PHP there.",
+                        )
+                        .on_click(|_, window, cx| window.dispatch_action(Box::new(crate::LanguageServerSettings), cx)),
+                )
+            })
+            .when_some(self.lsp_missing.filter(|p| !crate::lsp_install::is_installing(p)), |header, program| {
+                let task = self.task.clone();
+                header.when(crate::lsp_install::recipe(program).is_some(), |header| {
+                    header.child(Button::new("lsp-install").xsmall().ghost().label("Install…").on_click(
+                        move |_, window, cx| {
+                            let _ = task.update(cx, |t, cx| t.confirm_lsp_install(program, window, cx));
+                        },
+                    ))
+                })
+            })
+            .into_any_element()
+    }
+}
+
 impl Render for FileView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.drawn_at = std::time::Instant::now();
@@ -1200,143 +1370,8 @@ impl Render for FileView {
             .on_action(cx.listener(|this, _: &ToggleBookmark, _, cx| this.toggle_bookmark(cx)))
             .on_action(cx.listener(|this, _: &NextBookmark, window, cx| this.go_to_bookmark(false, window, cx)))
             .on_action(cx.listener(|this, _: &PrevBookmark, window, cx| this.go_to_bookmark(true, window, cx)))
-            .child(
-                h_flex()
-                    .justify_between()
-                    .gap_4()
-                    .px_3()
-                    .py_1()
-                    // As tall as the pane's label over its end, which takes the place of a row of tabs.
-                    .when(self.label_room.get() > px(0.), |header| header.h(super::side_tabs::LABEL_HEIGHT).py_0().pr(self.label_room.get()))
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .border_b_1()
-                    .border_color(cx.theme().border)
-                    .child(
-                        div()
-                            .flex_none()
-                            .max_w(relative(0.45))
-                            .truncate()
-                            .child(crate::copying::text("file-path", if crate::db::scratch::is_scratch(&self.path) {
-                                format!("Scratch: {}", self.path.file_name().unwrap_or_default().to_string_lossy())
-                            } else {
-                                self.path.strip_prefix(&self.root).unwrap_or(&self.path).display().to_string()
-                            })),
-                    )
-                    .children(self.render_blame(cx))
-                    .children(self.render_look_switch(cx))
-                    .children(self.render_page_button())
-                    .when(!crate::ide::installed().is_empty(), |header| {
-                        let path = self.path.clone();
-                        let line = self.cursor_line + 1;
-                        header.child(
-                            Button::new("open-in")
-                                .xsmall()
-                                .ghost()
-                                .label("Open in ▾")
-                                .dropdown_menu(move |mut menu, _, _| {
-                                    for ide in crate::ide::installed() {
-                                        let (ide, path) = (ide.clone(), path.clone());
-                                        menu = menu.item(
-                                            gpui_kit::component::menu::PopupMenuItem::new(ide.name)
-                                                .on_click(move |_, _, _| ide.open(&path, line)),
-                                        );
-                                    }
-                                    menu
-                                }),
-                        )
-                    })
-                    .children(crate::predict::badge(cx))
-                    .child({
-                        let chip =
-                        div()
-                            .id("lsp-status")
-                            .flex_none()
-                            .when(self.lsp_ok == Some(true) && !self.is_busy(), |s| s.text_color(gpui_kit::green()))
-                            // How to use it, where it takes no room.
-                            .when(self.lsp_ok == Some(true) && self.lsp_problem().is_none(), |s| {
-                                let told = format!(
-                                    "The language server is ready: hover a name for what it is, {} or Ctrl+click to go to where it is declared",
-                                    crate::keymap::label("definition")
-                                );
-                                s.tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(told.clone()).build(window, cx))
-                            })
-                            .when(self.lsp_ok == Some(false) && self.lsp_status.contains("failed"), |s| {
-                                s.text_color(gpui_kit::red())
-                            })
-                            .when_some(self.lsp_problem().filter(|_| !self.is_busy()), |s, problem| {
-                                s.text_color(gpui_kit::red()).tooltip(move |window, cx| {
-                                    gpui_kit::component::tooltip::Tooltip::new(problem.clone()).build(window, cx)
-                                })
-                            })
-                            .child(if self.lsp_missing.is_some_and(crate::lsp_install::is_installing) {
-                                format!("installing {}…", self.lsp_missing.unwrap_or_default())
-                            } else {
-                                self.status_text()
-                            });
-                        match self.lsp_client.clone() {
-                            // What it said and starting it again, from its mark.
-                            Some(client) => {
-                                let task = self.task.clone();
-                                Button::new("lsp-menu").xsmall().ghost().child(chip).dropdown_menu(move |menu, _, _| {
-                                    let (log_task, log_client) = (task.clone(), client.clone());
-                                    let (restart_task, restart_client) = (task.clone(), client.clone());
-                                    menu.item(gpui_kit::component::menu::PopupMenuItem::new("Show Server Log").on_click(move |_, window, cx| {
-                                        let _ = log_task.update(cx, |t, cx| t.show_log_of(&log_client, window, cx));
-                                    }))
-                                    .item(gpui_kit::component::menu::PopupMenuItem::new("Restart Server").on_click(move |_, _, cx| {
-                                        let _ = restart_task.update(cx, |t, cx| t.restart_client(&restart_client, cx));
-                                    }))
-                                    // Found by the daily look, when updates are asked for first.
-                                    .when_some(crate::lsp_update::available(&client.program), |menu, version| {
-                                        let (task, client) = (task.clone(), client.clone());
-                                        menu.item(gpui_kit::component::menu::PopupMenuItem::new(format!("Update to {version}")).on_click(move |_, _, cx| {
-                                            let (task, client) = (task.clone(), client.clone());
-                                            let program = client.program.clone();
-                                            client.log.add(&format!("ideae: updating it to {version}"));
-                                            let update = cx.background_spawn(crate::procs::on_thread(move || crate::lsp_update::check(&program, true)));
-                                            cx.spawn(async move |cx| {
-                                                match update.await {
-                                                    Ok(()) => {
-                                                        let _ = task.update(cx, |t, cx| t.restart_client(&client, cx));
-                                                    }
-                                                    Err(e) => client.log.add(&format!("ideae: could not update it: {e:#}")),
-                                                }
-                                            })
-                                            .detach();
-                                        }))
-                                    })
-                                })
-                                .into_any_element()
-                            }
-                            None => chip.into_any_element(),
-                        }
-                    })
-                    .when(self.lsp_unlicensed && self.lsp_ok == Some(true), |header| {
-                        header.child(
-                            Button::new("lsp-licence")
-                                .xsmall()
-                                .ghost()
-                                .label("no licence")
-                                .text_color(hsla(0.12, 0.9, 0.5, 1.))
-                                .tooltip(
-                                    "intelephense runs without a licence: no rename, go to implementation, inlay hints or code actions. \
-                                     Enter a licence key in Settings, or choose phpactor for PHP there.",
-                                )
-                                .on_click(|_, window, cx| window.dispatch_action(Box::new(crate::LanguageServerSettings), cx)),
-                        )
-                    })
-                    .when_some(self.lsp_missing.filter(|p| !crate::lsp_install::is_installing(p)), |header, program| {
-                        let task = self.task.clone();
-                        header.when(crate::lsp_install::recipe(program).is_some(), |header| {
-                            header.child(Button::new("lsp-install").xsmall().ghost().label("Install…").on_click(
-                                move |_, window, cx| {
-                                    let _ = task.update(cx, |t, cx| t.confirm_lsp_install(program, window, cx));
-                                },
-                            ))
-                        })
-                    }),
-            )
+            // Air: in its pane's card, as its tab's head (`TaskView::render_head`).
+            .when(!crate::style::look().tab_heads, |this| this.child(self.render_header(false, cx)))
             .when(self.conflict, |this| {
                 this.child(
                     h_flex()

@@ -318,6 +318,23 @@ fn pages(
         })
         .own(draft, "present_zoom")
     };
+    let style = {
+        let (read, write) = (draft.clone(), draft.clone());
+        let options = vec![(SharedString::from("classic"), SharedString::from("Classic")), (SharedString::from("air"), SharedString::from("Air"))];
+        SettingField::dropdown(options, move |_| SharedString::from(if read.borrow().style == "air" { "air" } else { "classic" }), move |value, _| {
+            write.borrow_mut().style = if value.as_ref() == "air" { "air".into() } else { String::new() };
+        })
+        .own(draft, "style")
+    };
+    let grip_room = {
+        let (read, write) = (draft.clone(), draft.clone());
+        SettingField::number_input(
+            NumberFieldOptions { min: f64::from(state::GRIP_ROOM.0), max: f64::from(state::GRIP_ROOM.1), step: 1. },
+            move |_| f64::from(read.borrow().grip_room),
+            move |value, _| write.borrow_mut().grip_room = value as u32,
+        )
+        .own(draft, "grip_room")
+    };
     let density = {
         let (read, write) = (draft.clone(), draft.clone());
         let options = [("compact", "Compact: one line a task"), ("default", "Default"), ("comfortable", "Comfortable: a title on two lines")]
@@ -401,7 +418,13 @@ fn pages(
                 .item(SettingItem::new("Dark theme", dark_theme))
                 .item(SettingItem::new("Light or dark", appearance).description(format!(
                     "Auto follows the system's setting, which is {now} now. Light and Dark stay fixed.",
-                ))),
+                )))
+                .item(SettingItem::new("Style", style).description(
+                    "Classic is dense. Air gives things more room: the sidebar's rows are cards, sorted into questions, tasks and reviews, each with a mark of its kind; the task's parts are plates on a darker ground.",
+                ))
+                .item(SettingItem::new("Room beside a grip", grip_room).description(
+                    "Air: pixels between a grip you drag and the plates either side of it: the sidebar and the task, the task and its side panel, two columns, a pane and the one under it. The plates are twice that and the grip apart; the window's edges are 10 from them.",
+                )),
         ).group(text_group(draft, sizes, fonts, code_size)).group(
             SettingGroup::new().title("Notices")
                 .item(switch(
@@ -433,7 +456,15 @@ fn pages(
                 )),
         ).group(
             SettingGroup::new().title("Sidebar")
-                .item(SettingItem::new("Density", density).description("How much room each task takes in the sidebar; its ⋯ menu has it too."))
+                .item(SettingItem::new("Density", density).description("How much room each task takes in the sidebar; its ⋯ menu has it too. Air: compact, a card of one line; default, a card with what needs you on its second line (a pull request's failed checks and review comments, a context nearly full, a conflict, when it was last busy), the rest in its tooltip; comfortable, all of it on the card."))
+                .item(switch(
+                    draft,
+                    "sidebar_groups",
+                    "Tasks, reviews and questions apart",
+                    "A project's tasks under Tasks and its reviews under Reviews, each head saying how many, and the open questions of paused tasks under Questions. On at first in Air, off in Classic; the sidebar's ⋯ menu has it too.",
+                    crate::sidebar::grouped_in,
+                    crate::sidebar::set_grouped,
+                ))
                 .item(switch(
                     draft,
                     "show_side_worktrees",

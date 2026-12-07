@@ -441,3 +441,34 @@ mod tests {
         assert_eq!(plain.padding(), Some(gpui_kit::px(2.)), "as the theme had it");
     }
 }
+
+/// Air: the steps of its surfaces over the theme's background, each its text mixed in a little more: the head of a
+/// block (a project's, a pane's card), a group of buttons on it, what is under the pointer
+/// there. Lighter on a dark theme, darker on a light one.
+pub fn air_head(cx: &App) -> Hsla {
+    air_step(cx, 0.06)
+}
+
+pub fn air_group(cx: &App) -> Hsla {
+    air_step(cx, 0.10)
+}
+
+pub fn air_hover(cx: &App) -> Hsla {
+    air_step(cx, 0.13)
+}
+
+/// Air: the frame of a plate (a project's block, a card, what a pane shows), a line lighter than its ground.
+pub fn air_frame(cx: &App) -> Hsla {
+    Theme::global(cx).foreground.opacity(0.14)
+}
+
+/// Air: what can be clicked and is not the one chosen (an icon button, a command in a toolbar): clearly there,
+/// quieter than the words of what is chosen, brighter than the theme's muted (which says "not now").
+pub fn air_ink(cx: &App) -> Hsla {
+    Theme::global(cx).foreground.opacity(0.8)
+}
+
+fn air_step(cx: &App, of_text: f32) -> Hsla {
+    let theme = Theme::global(cx);
+    theme.background.blend(theme.foreground.opacity(of_text))
+}

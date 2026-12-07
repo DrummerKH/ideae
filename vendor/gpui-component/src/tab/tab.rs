@@ -76,7 +76,8 @@ impl TabVariant {
                 _ => px(36.),
             },
             _ => match self {
-                TabVariant::Underline => px(36.),
+                // ideae patch: the lower tier of a card, a segment of 30 in it.
+                TabVariant::Underline => px(34.),
                 _ => px(32.),
             },
         }
@@ -103,7 +104,8 @@ impl TabVariant {
                 TabVariant::Tab => px(30.),
                 TabVariant::Outline | TabVariant::Pill => px(26.),
                 TabVariant::Segmented | TabVariant::Folder => px(24.),
-                TabVariant::Underline => px(26.),
+                // ideae patch: a segment of 30 in the bar's 34, 2 from its top and its bottom.
+                TabVariant::Underline => px(30.),
             },
         }
     }
@@ -156,9 +158,10 @@ impl TabVariant {
                 _ => Edges::all(px(0.)),
             },
             _ => match self {
+                // ideae patch: the chip 2 from either edge of the bar's 34.
                 TabVariant::Underline => Edges {
-                    top: px(3.),
-                    bottom: px(4.),
+                    top: px(2.),
+                    bottom: px(2.),
                     ..Default::default()
                 },
                 _ => Edges::all(px(0.)),
