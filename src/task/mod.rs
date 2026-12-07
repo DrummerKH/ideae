@@ -1884,7 +1884,7 @@ impl TaskView {
     }
 
     /// The window's style changed (`Settings::style`).
-    pub fn set_air(&mut self, cx: &mut Context<Self>) {
+    pub fn style_changed(&mut self, cx: &mut Context<Self>) {
         cx.notify();
     }
 
@@ -3679,6 +3679,31 @@ mod diff_update_tests {
     }
 }
 
+#[cfg(test)]
+mod closing_tests {
+    use super::{TabItem, TabKind, closable, closed_in_bulk};
+    use gpui_kit::TestAppContext;
+
+    /// Changes and History close one by one in both styles; Close others, to the right and all leave them where
+    /// they are drawn apart, first (Air), as their place in the list is not where they are seen.
+    #[gpui_kit::test]
+    fn the_task_s_views_close_one_by_one(cx: &mut TestAppContext) {
+        let (changes, history) = (TabItem::new("Changes", TabKind::Changes), TabItem::new("History", TabKind::History));
+        assert!(closable(&changes) && closable(&history));
+        // The style and the rule at once: other tests change the settings meanwhile.
+        let in_bulk = |style: &str, tab: &TabItem, cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                let mut settings = crate::state::settings();
+                settings.style = style.into();
+                crate::state::set_settings(settings);
+                closed_in_bulk(tab, cx)
+            })
+        };
+        assert!(in_bulk("", &changes, cx) && in_bulk("", &history, cx), "Classic, as before");
+        assert!(!in_bulk("air", &changes, cx) && !in_bulk("air", &history, cx), "Air keeps them");
+    }
+}
+
 /// A tab's ×, a middle click on it and its Close: every tab but the agent's
 /// (a terminal or a chat).
 fn closable(tab: &TabItem) -> bool {
@@ -3698,10 +3723,12 @@ fn view_rank(tab: &TabItem) -> Option<u8> {
 
 /// Close others, to the right and all close without asking: files, pictures,
 /// pages and the views that come back with a key (Changes, History). Pinned
-/// tabs, files with unsaved edits and terminals stay.
+/// tabs, files with unsaved edits and terminals stay; so do the task's views
+/// where they are drawn apart, first (Air), whatever their place in the list.
 fn closed_in_bulk(tab: &TabItem, cx: &App) -> bool {
     !tab.pinned
         && closable(tab)
+        && !(crate::style::look().tab_heads && view_rank(tab).is_some())
         && match &tab.kind {
             TabKind::File(f) => !f.read(cx).dirty && f.read(cx).saving.is_none() && !f.read(cx).sql_busy() && !f.read(cx).sql_holds(cx),
             TabKind::Binary(_) | TabKind::Browser(_) | TabKind::Diff(_) | TabKind::ServerLog(_) | TabKind::Resources(_) | TabKind::Changes | TabKind::History => true,

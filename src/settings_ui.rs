@@ -459,6 +459,14 @@ fn pages(
                 .item(SettingItem::new("Density", density).description("How much room each task takes in the sidebar; its ⋯ menu has it too. Air: compact, a card of one line; default, a card with what needs you on its second line (a pull request's failed checks and review comments, a context nearly full, a conflict, when it was last busy), the rest in its tooltip; comfortable, all of it on the card."))
                 .item(switch(
                     draft,
+                    "sidebar_groups",
+                    "Tasks, reviews and questions apart",
+                    "A project's tasks under Tasks and its reviews under Reviews, each head saying how many, and the open questions of paused tasks under Questions. On at first in Air, off in Classic; the sidebar's ⋯ menu has it too.",
+                    crate::sidebar::grouped_in,
+                    crate::sidebar::set_grouped,
+                ))
+                .item(switch(
+                    draft,
                     "show_side_worktrees",
                     "Worktrees made by agents",
                     "Worktrees an agent creates for itself (Claude Code's subagents, a try in a temporary folder) are listed under the task they came from and open without an agent. When off, they are hidden.",

@@ -172,8 +172,8 @@ the list. The list keeps the order tasks were made in, or dragged to; a star
 does not move one up, it marks it ★ and lists it under Starred too. The fold
 button over the list folds the projects where nothing is at work (an agent
 working or asking, a task being made, the one in view) and closes the Paused
-lines; again, it unfolds them all. The sidebar's ⋯ → **Tasks, reviews and
-questions apart** lists a project's tasks under Tasks and its reviews under
+lines; again, it unfolds them all. **Tasks, reviews and questions apart**
+(the sidebar's ⋯ menu, or Settings → Sidebar) lists a project's tasks under Tasks and its reviews under
 Reviews, each head saying how many, and the open questions of the tasks not
 in the list (the paused ones') under Questions; it is on at first in Air, off
 in Classic. The search finds a task's questions by their names too, closed

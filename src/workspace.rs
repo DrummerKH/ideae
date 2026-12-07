@@ -945,7 +945,7 @@ impl Workspace {
             hook_socket,
             _bridge: bridge,
             appearance,
-            sidebar_width: px(saved.sidebar_width.unwrap_or(if saved.settings.style == "air" { 460. } else { 260. })),
+            sidebar_width: px(saved.sidebar_width.unwrap_or(crate::style::Look::of(&saved.settings.style).sidebar_first)),
             sidebar_rail: saved.sidebar_rail,
             sidebar_peek: false,
             peek_wait: Task::ready(()),
@@ -3537,7 +3537,7 @@ impl Workspace {
         }
         if old.style != new.style {
             for view in self.views() {
-                view.update(cx, |t, cx| t.set_air(cx));
+                view.update(cx, |t, cx| t.style_changed(cx));
             }
             cx.refresh_windows();
         }

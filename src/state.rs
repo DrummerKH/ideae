@@ -276,8 +276,8 @@ pub struct Settings {
     /// paused ones'). Unset, as the style has it: on in Air.
     pub sidebar_groups: Option<bool>,
     /// How the window is laid out: "" Classic, dense; "air" Air, with more
-    /// room, the sidebar's rows as cards sorted into questions, tasks and
-    /// reviews, and the task's parts plates on a darker ground.
+    /// room, the sidebar's rows as cards and the task's parts plates on a
+    /// darker ground (`crate::style`).
     pub style: String,
     /// Air: pixels between a grip that is dragged (between regions, two
     /// columns, a pane and the one under it) and the plates either side.
@@ -715,11 +715,6 @@ pub fn settings() -> Settings {
     let loaded = load().settings;
     *SETTINGS.write().unwrap() = Some(loaded.clone());
     loaded
-}
-
-/// Whether the window is drawn in the Air style (`Settings::style`).
-pub fn air() -> bool {
-    with_settings(|s| s.style == "air")
 }
 
 /// One thing out of the settings, without a copy of them all.

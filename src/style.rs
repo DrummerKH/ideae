@@ -22,7 +22,8 @@ pub struct Look {
     pub title_bar: Option<f32>,
     /// macOS: how far down the window's own buttons are in the title bar.
     pub window_buttons_y: f32,
-    /// The widest the sidebar is dragged to.
+    /// The sidebar's width at first, and the widest it is dragged to.
+    pub sidebar_first: f32,
     pub sidebar_most: f32,
     /// The side panel's width at first, and its least and most.
     pub side_panel: (f32, f32, f32),
@@ -38,6 +39,7 @@ pub const CLASSIC: Look = Look {
     groups: false,
     title_bar: None,
     window_buttons_y: 5.,
+    sidebar_first: 260.,
     sidebar_most: 520.,
     side_panel: (300., 200., 640.),
 };
@@ -52,11 +54,19 @@ pub const AIR: Look = Look {
     groups: true,
     title_bar: Some(34.),
     window_buttons_y: 9.,
+    sidebar_first: 460.,
     sidebar_most: 560.,
     side_panel: (460., 360., 560.),
 };
 
+impl Look {
+    /// The style of that name (`Settings::style`): "air", or Classic for any other.
+    pub fn of(style: &str) -> Look {
+        if style == "air" { AIR } else { CLASSIC }
+    }
+}
+
 /// The style chosen.
 pub fn look() -> Look {
-    if crate::state::air() { AIR } else { CLASSIC }
+    crate::state::with_settings(|s| Look::of(&s.style))
 }

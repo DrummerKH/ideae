@@ -292,7 +292,18 @@ pub(crate) enum SortBy {
 
 /// Whether a project's rows are sorted under heads (`Settings::sidebar_groups`).
 pub(crate) fn grouped() -> bool {
-    crate::state::with_settings(|s| s.sidebar_groups).unwrap_or(crate::style::look().groups)
+    crate::state::with_settings(grouped_in)
+}
+
+/// Whether `settings` group a project's rows: as set, else as their style does at first.
+pub(crate) fn grouped_in(settings: &crate::state::Settings) -> bool {
+    settings.sidebar_groups.unwrap_or(crate::style::Look::of(&settings.style).groups)
+}
+
+/// Grouped or not, as chosen: unset again when that is what the style does at first, so a change of style brings
+/// its own.
+pub(crate) fn set_grouped(settings: &mut crate::state::Settings, on: bool) {
+    settings.sidebar_groups = (on != crate::style::Look::of(&settings.style).groups).then_some(on);
 }
 
 /// The head of a project's group of rows: its name, how many after it.
@@ -491,6 +502,7 @@ impl Workspace {
         }
         let mut shown = 0;
         let show_sides = crate::state::with_settings(|s| s.show_side_worktrees);
+        let by_kind = grouped();
         for pi in 0..self.projects.len() {
             let p = &self.projects[pi];
             let project_hit = query.is_empty() || p.name.to_lowercase().contains(&query);
@@ -550,8 +562,7 @@ impl Workspace {
                 let mut groups = std::collections::HashSet::new();
                 // Grouped: the main checkout, then the questions, the tasks and the reviews, each
                 // under a head that says how many; a paused task's questions are not under it then.
-                let grouped = grouped();
-                let passes: Vec<(Option<&str>, Vec<usize>)> = if grouped {
+                let passes: Vec<(Option<&str>, Vec<usize>)> = if by_kind {
                     let (mains, rest): (Vec<usize>, Vec<usize>) = tasks.into_iter().partition(|&ti| p.tasks[ti].main);
                     let (reviews, work): (Vec<usize>, Vec<usize>) = rest.into_iter().partition(|&ti| p.tasks[ti].review);
                     vec![(None, mains), (Some("TASKS"), work), (Some("REVIEWS"), reviews)]
@@ -600,7 +611,7 @@ impl Workspace {
                     }
                     // Grouped: after the main checkout, the open questions of tasks not listed as rows (paused ones'),
                     // under a head of their own; a row's are under it.
-                    if grouped && pass == 0 {
+                    if by_kind && pass == 0 {
                         // Under a head of their own; a search's, those it finds: all of a task it finds, else by their names.
                         let asking: Vec<(usize, bool)> = (0..p.tasks.len())
                             .filter(|&ti| !listed_rows.contains(&ti) && self.shows(pi, ti) && p.tasks[ti].questions.iter().any(|q| q.closed == 0))
@@ -621,7 +632,7 @@ impl Workspace {
                 }
                 let elsewhere: Vec<usize> = sides.iter().copied().filter(|&s| side_parent(s).is_none()).collect();
                 list = self.render_sides(list, pi, p.path.clone(), "temporary ", elsewhere, cx);
-                list = self.render_paused(list, pi, paused, cx);
+                list = self.render_paused(list, pi, paused, by_kind, cx);
             } else {
                 // Folded, what works, asks or has answered is still there.
                 for ti in tasks {
@@ -835,7 +846,7 @@ impl Workspace {
                 .separator()
                 .item(PopupMenuItem::new("Tasks, reviews and questions apart").checked(groups).on_click(move |_, _, cx| {
                     let mut settings = crate::state::settings();
-                    settings.sidebar_groups = Some(!groups);
+                    set_grouped(&mut settings, !groups);
                     crate::state::set_settings(settings);
                     cx.refresh_windows();
                 }))
@@ -2519,7 +2530,7 @@ impl Workspace {
 
     /// A project's paused tasks under one line, folded till it is clicked,
     /// the latest first. A click on one goes on with it, back in the list.
-    fn render_paused(&self, mut list: Stateful<Div>, pi: usize, mut paused: Vec<usize>, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn render_paused(&self, mut list: Stateful<Div>, pi: usize, mut paused: Vec<usize>, by_kind: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         if paused.is_empty() {
             return list;
         }
@@ -2554,7 +2565,7 @@ impl Workspace {
             for ti in paused {
                 list = list.child(self.render_task(pi, ti, Place::Paused, cx));
                 // Grouped, they are under Questions.
-                if !grouped() {
+                if !by_kind {
                     list = self.render_questions(list, pi, ti, QuestionRows::All, "", cx);
                 }
                 list = self.render_kept(list, pi, ti, cx);
@@ -2774,7 +2785,8 @@ impl Workspace {
             let name = e.name.clone().unwrap_or_else(|| e.id.clone());
             format!("\nIts link: integration {name} ({}), set in {}", e.kind.as_deref().unwrap_or("?"), self.source_label(pi, *from))
         });
-        if let Some(pr) = t.pr.as_ref().filter(|p| p.open_feedback > 0 && pr_status && !compact) {
+        // Air's cards count the open threads on the request's mark.
+        if let Some(pr) = t.pr.as_ref().filter(|p| p.open_feedback > 0 && pr_status && !cards) {
             details.push(format!("{} review comment{}", pr.open_feedback, if pr.open_feedback == 1 { "" } else { "s" }));
         }
         // How full its agent's context is, once that is worth knowing.
@@ -3403,6 +3415,72 @@ mod tests {
         assert!(look(true, "old talk", cx).1, "a closed question found by its name");
         assert_eq!(look(false, "old talk", cx), (false, true), "Classic's search finds it too, and not the other");
         assert_eq!(look(false, "", cx), (true, false), "Classic lists the open one alone");
+        // Quit here, the window lock held: the app saves its state as it quits, which the harness does after the
+        // test, when the next one's IDEAE_STATE may be set.
+        cx.quit();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Rows under heads of their kind is a setting of its own, the style's at first: grouped, a paused task's open
+    /// question is under Questions, there with the Paused line folded; not grouped, it is under its task, folded away.
+    #[gpui_kit::test]
+    fn grouping_is_a_setting_of_its_own(cx: &mut gpui_kit::TestAppContext) {
+        use crate::state::{ProjectState, QuestionState, State, TaskState};
+        use crate::workspace::Workspace;
+        use gpui_kit::test::TestWindowExt as _;
+        use gpui_kit::{AppContext as _, Bounds, Point, WindowBounds, WindowOptions, px, size};
+        let _one = crate::workspace::variants::tests::ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("ideae-grouping-test-{}", std::process::id()));
+        // SAFETY: set before anything of the app reads them, one window at a time.
+        unsafe {
+            std::env::set_var("IDEAE_STATE", dir.join("state.json"));
+            std::env::set_var("IDEAE_NO_DAEMON", "1");
+        }
+        let repo = dir.join("repo");
+        let paused = TaskState {
+            path: dir.join("t1"),
+            branch: "t1".into(),
+            title: "Paused task".into(),
+            questions: vec![QuestionState { id: 1, title: "Why is it slow".into(), created: 1, ..Default::default() }],
+            ..Default::default()
+        };
+        let main = TaskState { path: repo.clone(), branch: "main".into(), main: true, ..Default::default() };
+        let saved = State { projects: vec![ProjectState { path: repo.clone(), tasks: vec![main, paused], ..Default::default() }], ..Default::default() };
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::write(dir.join("state.json"), serde_json::to_string(&saved).unwrap()).unwrap();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            gpui_cn::init(cx);
+            crate::theme::init(cx);
+        });
+        let (handle, workspace) = cx.update(|cx| {
+            let bounds = Bounds { origin: Point::default(), size: size(px(1000.), px(700.)) };
+            let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
+            gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(Vec::new(), Some(None), None, window, cx))).expect("a test window")
+        });
+        let row = gpui_kit::SharedString::from(format!("question-{}-1", dir.join("t1").display()));
+        // The style and the setting, and whether the question shows: other tests change the settings meanwhile.
+        let shown = |style: &str, groups: Option<bool>, cx: &mut gpui_kit::TestAppContext| {
+            cx.update_window(handle.into(), |_, window, cx| {
+                let mut settings = crate::state::settings();
+                (settings.style, settings.sidebar_groups) = (style.into(), groups);
+                crate::state::set_settings(settings);
+                workspace.update(cx, |w, _| w.projects[0].collapsed = false);
+                window.render_frame(cx);
+                window.try_find(row.clone()).is_some()
+            })
+            .unwrap()
+        };
+        assert!(!shown("", None, cx), "Classic at first: not grouped, the question folded with its paused task");
+        assert!(shown("air", None, cx), "Air at first: grouped");
+        assert!(!shown("air", Some(false), cx), "Air, not grouped");
+        assert!(shown("", Some(true), cx), "Classic, grouped");
+        // Set back to what the style does at first, it is unset: a change of style brings the style's own.
+        let mut settings = crate::state::Settings { style: "air".into(), ..Default::default() };
+        super::set_grouped(&mut settings, false);
+        assert_eq!(settings.sidebar_groups, Some(false));
+        super::set_grouped(&mut settings, true);
+        assert_eq!(settings.sidebar_groups, None);
         // Quit here, the window lock held: the app saves its state as it quits, which the harness does after the
         // test, when the next one's IDEAE_STATE may be set.
         cx.quit();

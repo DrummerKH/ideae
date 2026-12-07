@@ -186,31 +186,11 @@ impl TaskView {
                 false => feedback,
             }))
             // Air: the task's views are its first tabs; Changes and History are offered here once they are closed.
-            .when(look.tab_heads && !b.plain && !self.tabs.iter().any(|t| matches!(t.kind, TabKind::Changes)), |bar| {
-                bar.child(
-                    Button::new("changes-again")
-                        .xsmall()
-                        .ghost()
-                        .label("Changes")
-                        .tooltip(crate::keymap::tip("What is not committed, and the branch against its base", "changes"))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.show_tab(|k| matches!(k, TabKind::Changes), window, cx)
-                        })),
-                )
+            .when(look.tab_heads && !b.plain && !self.has_tab(|k| matches!(k, TabKind::Changes)), |bar| {
+                bar.child(self.view_button("changes-again", "Changes", "What is not committed, and the branch against its base", "changes", |k| matches!(k, TabKind::Changes), cx))
             })
-            .when(!b.plain && !(look.tab_heads && self.tabs.iter().any(|t| matches!(t.kind, TabKind::History))), |bar| {
-                bar.child(
-                    Button::new("log")
-                        .xsmall()
-                        .ghost()
-                        .label("History")
-                        .tooltip(crate::keymap::tip("The branch's history", "history"))
-                        .on_click(crate::learn::clicked("history", cx.listener(|this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.show_tab(|k| matches!(k, TabKind::History), window, cx)
-                        }))),
-                )
+            .when(!b.plain && !(look.tab_heads && self.has_tab(|k| matches!(k, TabKind::History))), |bar| {
+                bar.child(self.view_button("log", "History", "The branch's history", "history", |k| matches!(k, TabKind::History), cx))
             })
             // A colleague pushed to the branch under review: what came, reviewed again.
             .when(self.review && b.behind > 0, |bar| {
@@ -275,6 +255,21 @@ impl TaskView {
             }
             false => row.into_any_element(),
         }
+    }
+
+    /// A view of the task shown from the branch's line, its key in its tooltip; learnt as its key is.
+    fn view_button(&self, id: &'static str, label: &'static str, tip: &str, key: &'static str, kind: fn(&TabKind) -> bool, cx: &mut Context<Self>) -> Button {
+        Button::new(id).xsmall().ghost().label(label).tooltip(crate::keymap::tip(tip, key)).on_click(crate::learn::clicked(
+            key,
+            cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.show_tab(kind, window, cx)
+            }),
+        ))
+    }
+
+    fn has_tab(&self, kind: impl Fn(&TabKind) -> bool) -> bool {
+        self.tabs.iter().any(|t| kind(&t.kind))
     }
 
     /// The main thread on another branch than the default one, unless it was

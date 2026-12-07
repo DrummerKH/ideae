@@ -44,6 +44,12 @@ impl GitLab {
             .output()
             .map_err(|e| if e.kind() == std::io::ErrorKind::NotFound { IntError::ToolMissing("glab") } else { IntError::Network(format!("glab: {e}")) })?;
         if !out.status.success() {
+            // GraphQL's own errors are an answer, given with a failing exit: told as they are.
+            if endpoint == "graphql" {
+                if let Some(answer) = serde_json::from_slice::<Value>(&out.stdout).ok().filter(|answer| !answer["errors"].is_null()) {
+                    return Ok(answer);
+                }
+            }
             let said = format!("{}{}", String::from_utf8_lossy(&out.stderr), String::from_utf8_lossy(&out.stdout));
             return Err(IntError::from_cli("glab", &format!("glab auth login --hostname {}", self.host), &said));
         }
@@ -68,6 +74,13 @@ const BRANCHES_A_QUERY: usize = 50;
 /// there. Such a server is asked without them, from then on.
 const REVIEW_FIELDS: &str = "conflicts detailedMergeStatus approved approvedBy{nodes{username}}";
 
+/// Whether GraphQL's errors say it does not know one of `REVIEW_FIELDS` ("Field 'approved' doesn't exist on type
+/// 'MergeRequest'"), rather than anything else that went wrong.
+fn refuses_review_fields(answer: &Value) -> bool {
+    let named = |message: &str| ["conflicts", "detailedMergeStatus", "approved", "approvedBy"].iter().any(|field| message.contains(&format!("'{field}'")));
+    answer["errors"].as_array().into_iter().flatten().any(|error| error["message"].as_str().is_some_and(named))
+}
+
 /// The servers that refused `REVIEW_FIELDS`, by host.
 static WITHOUT_REVIEW: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
@@ -87,21 +100,15 @@ impl CodeHost for GitLab {
                     serde_json::to_string(&asked).unwrap_or_default()
                 )
             };
-            let refused = || WITHOUT_REVIEW.lock().map(|hosts| hosts.contains(&self.host)).unwrap_or(false);
-            let rich = (!refused()).then(|| self.api("POST", "graphql", &[("query", &query(REVIEW_FIELDS))])).and_then(|answer| answer.ok()).filter(|answer| answer["errors"].is_null());
-            let answer = match rich {
-                Some(answer) => answer,
-                None => {
-                    let plain = self.api("POST", "graphql", &[("query", &query(""))])?;
-                    // Answered without them: it was they that were refused, not the query.
-                    if plain["errors"].is_null() && !refused() {
-                        if let Ok(mut hosts) = WITHOUT_REVIEW.lock() {
-                            hosts.push(self.host.clone());
-                        }
-                    }
-                    plain
+            let refused = WITHOUT_REVIEW.lock().map(|hosts| hosts.contains(&self.host)).unwrap_or(false);
+            // Not signed in, offline and the like fail as they did, at once.
+            let mut answer = self.api("POST", "graphql", &[("query", &query(if refused { "" } else { REVIEW_FIELDS }))])?;
+            if !refused && refuses_review_fields(&answer) {
+                if let Ok(mut hosts) = WITHOUT_REVIEW.lock() {
+                    hosts.push(self.host.clone());
                 }
-            };
+                answer = self.api("POST", "graphql", &[("query", &query(""))])?;
+            }
             let project = &answer["data"]["project"];
             if project.is_null() {
                 return Err(IntError::NotFound);
@@ -486,8 +493,9 @@ esac
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A GitLab older than the review fields refuses the query that names them: its requests, CI and threads
-    /// are still read, without the review's mark, and it is not asked for them again.
+    /// A GitLab older than the review fields refuses the query that names them (glab failing, the errors on its
+    /// output): its requests, CI and threads are still read, without the review's mark, and it is not asked for them
+    /// again. A server that fails otherwise (offline here) fails as before, at once, and is not taken for an old one.
     #[cfg(unix)]
     #[test]
     fn an_older_gitlab_is_asked_without_the_review_fields() {
@@ -495,14 +503,15 @@ esac
         let dir = std::env::temp_dir().join(format!("ideae-glab-old-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let (script, asked) = (dir.join("glab"), dir.join("asked"));
-        // The query is the eighth word: api --hostname H --method M graphql -f query=…
+        // The host is the third word, the query the eighth: api --hostname H --method M graphql -f query=…
         std::fs::write(
             &script,
             format!(
                 r#"#!/bin/sh
-echo "$8" >> '{}'
-case "$8" in
-  *detailedMergeStatus*) echo '{{"errors":[{{"message":"Field '"'"'detailedMergeStatus'"'"' doesn'"'"'t exist on type '"'"'MergeRequest'"'"'"}}]}}' ;;
+echo "$3 $8" >> '{}'
+case "$3 $8" in
+  down.*) echo 'dial tcp: connection refused' >&2; exit 1 ;;
+  *detailedMergeStatus*) echo '{{"errors":[{{"message":"Field '"'"'detailedMergeStatus'"'"' doesn'"'"'t exist on type '"'"'MergeRequest'"'"'"}}]}}'; exit 1 ;;
   *) echo '{{"data":{{"project":{{"mergeRequests":{{"nodes":[{{"iid":"9","webUrl":"u","state":"opened","draft":false,"sourceBranch":"fix","headPipeline":{{"status":"FAILED"}},"discussions":{{"nodes":[{{"resolvable":true,"resolved":false}}]}}}}]}}}}}}}}' ;;
 esac
 "#,
@@ -511,15 +520,21 @@ esac
         )
         .unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let gl = GitLab { program: script.display().to_string(), host: "old.gitlab.example.com".into(), path: "g/s/a".into() };
+        let gitlab = |host: &str| GitLab { program: script.display().to_string(), host: host.into(), path: "g/s/a".into() };
+        let old = gitlab("old.gitlab.example.com");
         for _ in 0..2 {
-            let prs = gl.prs_for_branches(Path::new("/nowhere"), &["fix".into()]).unwrap();
+            let prs = old.prs_for_branches(Path::new("/nowhere"), &["fix".into()]).unwrap();
             let pr = prs[0].as_ref().expect("its request");
             assert_eq!((pr.checks, pr.open_feedback, pr.review, pr.conflicts), (Checks::Failed, 1, crate::pr::Review::Waiting, false));
         }
+        let down = gitlab("down.gitlab.example.com");
+        for _ in 0..2 {
+            assert!(matches!(down.prs_for_branches(Path::new("/nowhere"), &["fix".into()]), Err(IntError::Network(_))));
+        }
         let asked = std::fs::read_to_string(&asked).unwrap();
-        assert_eq!(asked.lines().filter(|q| q.contains("detailedMergeStatus")).count(), 1, "refused once, not asked again: {asked}");
-        assert_eq!(asked.lines().count(), 3);
+        let of = |host: &str| asked.lines().filter(|q| q.starts_with(host)).map(|q| q.contains("detailedMergeStatus")).collect::<Vec<_>>();
+        assert_eq!(of("old."), [true, false, false], "refused once, not asked again: {asked}");
+        assert_eq!(of("down."), [true, true], "once a time, the fields still asked: {asked}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

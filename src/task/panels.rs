@@ -135,8 +135,33 @@ impl TaskView {
                     };
                     let dragged = DraggedTab { tab_id: id, title: label };
                     let closes = closable(tab);
+                    let group = SharedString::from(format!("view-tab-{id}"));
+                    // As the other tabs': a cross over the segment's end under the pointer, keeping no room of its own.
+                    let cross = closes.then(|| {
+                        h_flex()
+                            .absolute()
+                            .top(px(2.))
+                            .bottom(px(2.))
+                            .right(px(0.))
+                            .rounded_r(px(4.))
+                            .pl_1()
+                            .pr_0p5()
+                            .bg(if front { seg_front } else { seg_hover })
+                            .invisible()
+                            .group_hover(group.clone(), |cross| cross.visible())
+                            .child(Button::new(("close-view", id)).xsmall().ghost().label("×").on_click(crate::learn::clicked(
+                                "close_tab",
+                                cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    if let Some(ix) = this.ix_of(id) {
+                                        this.close_tab(ix, window, cx);
+                                    }
+                                }),
+                            )))
+                    });
                     div()
                         .id(("view-tab", id))
+                        .group(group)
                         .relative()
                         .h(px(30.))
                         .px(px(12.))
@@ -150,6 +175,7 @@ impl TaskView {
                         .when(!front, |segment| segment.bg(group_ground).hover(|s| s.bg(seg_hover)))
                         .child(content)
                         .children(underline(front))
+                        .children(cross)
                         .on_mouse_down(MouseButton::Right, move |_, _, _| menu_tab.set(Some(id)))
                         .when(closes, |segment| {
                             segment.on_mouse_down(
