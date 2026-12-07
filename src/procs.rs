@@ -502,6 +502,10 @@ fn is_daemon(pid: i32) -> bool {
 
 #[cfg(unix)]
 pub fn end_child_sessions() {
+    // A test's quit is not the app's: the sessions under the test binary are other tests' (sysmon's shell).
+    if cfg!(test) {
+        return;
+    }
     let me = std::process::id() as i32;
     // The daemon leads a session too, and its terminals outlive the window
     // by design; it ends them itself when told to.
