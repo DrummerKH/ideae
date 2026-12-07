@@ -134,6 +134,7 @@ impl TaskView {
                         div().child(label.clone()).into_any_element()
                     };
                     let dragged = DraggedTab { tab_id: id, title: label };
+                    let closes = closable(tab);
                     div()
                         .id(("view-tab", id))
                         .relative()
@@ -150,6 +151,17 @@ impl TaskView {
                         .child(content)
                         .children(underline(front))
                         .on_mouse_down(MouseButton::Right, move |_, _, _| menu_tab.set(Some(id)))
+                        .when(closes, |segment| {
+                            segment.on_mouse_down(
+                                MouseButton::Middle,
+                                cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    if let Some(ix) = this.ix_of(id) {
+                                        this.close_tab(ix, window, cx);
+                                    }
+                                }),
+                            )
+                        })
                         .on_click(cx.listener(move |this, _, window, cx| {
                             let Some(ix) = this.ix_of(id) else { return };
                             if this.tabs[ix].pane == pane {

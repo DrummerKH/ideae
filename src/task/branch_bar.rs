@@ -185,8 +185,8 @@ impl TaskView {
                 true => group().child(feedback).into_any_element(),
                 false => feedback,
             }))
-            // Air: the task's views are its first tabs, always there.
-            .when(!b.plain && !air, |bar| {
+            // Air: the task's views are its first tabs; History is offered here once it is closed.
+            .when(!b.plain && !(air && self.tabs.iter().any(|t| matches!(t.kind, TabKind::History))), |bar| {
                 bar.child(
                     Button::new("log")
                         .xsmall()

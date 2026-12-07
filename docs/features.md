@@ -172,7 +172,12 @@ the list. The list keeps the order tasks were made in, or dragged to; a star
 does not move one up, it marks it ★ and lists it under Starred too. The fold
 button over the list folds the projects where nothing is at work (an agent
 working or asking, a task being made, the one in view) and closes the Paused
-lines; again, it unfolds them all.
+lines; again, it unfolds them all. The sidebar's ⋯ → **Tasks, reviews and
+questions apart** lists a project's tasks under Tasks and its reviews under
+Reviews, each head saying how many, and the open questions of the tasks not
+in the list (the paused ones') under Questions; it is on at first in Air, off
+in Classic. The search finds a task's questions by their names too, closed
+ones dimmed, and a click on one opens it again.
 
 Archive is how a task ends when it is done, merged or not: one click, since
 nothing is lost. The task is paused, then one file is written for it,
@@ -772,10 +777,8 @@ whose it is.
   and 10 from the window's edges. The title bar is 34 high.
   The sidebar: each project is a framed block, its name bold on a head of its
   own; its rows are cards with a mark of their kind in its color (question,
-  task, review), sorted under Tasks and Reviews with how many; a task's
-  questions are under it, a step in, the one in front lit and its task as its
-  parent; a search finds closed questions too, dimmed, and a click opens one
-  again. Rows (the sidebar's ⋯, or Sidebar → Density): Compact, a card of one
+  task, review); a task's questions are under it, a step in, the one in front
+  lit and its task as its parent. Rows (the sidebar's ⋯, or Sidebar → Density): Compact, a card of one
   line; Default, a card with what needs you on its second line (its pull
   request as a quiet mark whose color says what its reviewers decided, grey
   none yet, green approved, orange changes asked for, a draft dimmer, merged
@@ -786,8 +789,9 @@ whose it is.
   the rows are as large as the cards, and the row under the pointer comes out
   as its card.
   The task: the branch's line is a card of its own; under it each pane's card
-  has its tabs as segments (the task's own first, Agent, Changes and History,
-  always there; then a thin line and what is open, which scroll) and the head
+  has its tabs as segments (the task's own first, Agent, Changes and History
+  while they are open, the branch's line offering History once it is closed;
+  then a thin line and what is open, which scroll) and the head
   of the tab in front: the agent's (its mark, the task's name as the list has
   it, what it does, how full its context is; once it has ended, that and
   Restart), a question's, a file's (its whole path, Open in, its language

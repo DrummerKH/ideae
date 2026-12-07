@@ -63,6 +63,14 @@ impl GitLab {
 /// Branches asked of GitLab in one query.
 const BRANCHES_A_QUERY: usize = 50;
 
+/// What its reviewers decided and a conflict, for Air's mark of a request: fields an older GitLab does not
+/// know (`detailedMergeStatus` is of 15.6, `approved` of 16.3 on the free edition), which fail the whole query
+/// there. Such a server is asked without them, from then on.
+const REVIEW_FIELDS: &str = "conflicts detailedMergeStatus approved approvedBy{nodes{username}}";
+
+/// The servers that refused `REVIEW_FIELDS`, by host.
+static WITHOUT_REVIEW: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
 impl CodeHost for GitLab {
     fn prs_for_branches(&self, _root: &Path, branches: &[String]) -> Result<Vec<Option<Pr>>, IntError> {
         let mut found = Vec::with_capacity(branches.len());
@@ -72,12 +80,28 @@ impl CodeHost for GitLab {
                 found.extend(chunk.iter().map(|_| None));
                 continue;
             }
-            let query = format!(
-                "query{{project(fullPath:{}){{mergeRequests(sourceBranches:{},first:100,sort:CREATED_DESC){{nodes{{iid webUrl state draft sourceBranch conflicts detailedMergeStatus approvedBy{{nodes{{username}}}} headPipeline{{status}} discussions(first:100){{nodes{{resolvable resolved}}}}}}}}}}}}",
-                serde_json::to_string(&self.path).unwrap_or_default(),
-                serde_json::to_string(&asked).unwrap_or_default()
-            );
-            let answer = self.api("POST", "graphql", &[("query", &query)])?;
+            let query = |review: &str| {
+                format!(
+                    "query{{project(fullPath:{}){{mergeRequests(sourceBranches:{},first:100,sort:CREATED_DESC){{nodes{{iid webUrl state draft sourceBranch {review} headPipeline{{status}} discussions(first:100){{nodes{{resolvable resolved}}}}}}}}}}}}",
+                    serde_json::to_string(&self.path).unwrap_or_default(),
+                    serde_json::to_string(&asked).unwrap_or_default()
+                )
+            };
+            let refused = || WITHOUT_REVIEW.lock().map(|hosts| hosts.contains(&self.host)).unwrap_or(false);
+            let rich = (!refused()).then(|| self.api("POST", "graphql", &[("query", &query(REVIEW_FIELDS))])).and_then(|answer| answer.ok()).filter(|answer| answer["errors"].is_null());
+            let answer = match rich {
+                Some(answer) => answer,
+                None => {
+                    let plain = self.api("POST", "graphql", &[("query", &query(""))])?;
+                    // Answered without them: it was they that were refused, not the query.
+                    if plain["errors"].is_null() && !refused() {
+                        if let Ok(mut hosts) = WITHOUT_REVIEW.lock() {
+                            hosts.push(self.host.clone());
+                        }
+                    }
+                    plain
+                }
+            };
             let project = &answer["data"]["project"];
             if project.is_null() {
                 return Err(IntError::NotFound);
@@ -243,15 +267,17 @@ fn parse_listed(v: &Value) -> Option<Pr> {
     } else {
         0
     };
+    // Approved once all the approvals its rules ask for are there and someone gave one: `approved` alone is
+    // true of a request no rule asks anything of.
     let review = if v["detailedMergeStatus"].as_str().is_some_and(|s| s.eq_ignore_ascii_case("requested_changes")) {
         Review::ChangesRequested
-    } else if v["approvedBy"]["nodes"].as_array().is_some_and(|by| !by.is_empty()) {
+    } else if v["approved"].as_bool() == Some(true) && v["approvedBy"]["nodes"].as_array().is_some_and(|by| !by.is_empty()) {
         Review::Approved
     } else {
         Review::Waiting
     };
     let conflicts = v["conflicts"].as_bool() == Some(true);
-    Some(Pr { number, url: v["webUrl"].as_str()?.to_string(), state, checks: checks(v["headPipeline"]["status"].as_str()), open_feedback, review, conflicts })
+    Some(Pr { number, url: v["webUrl"].as_str()?.to_string(), state, checks: checks(v["headPipeline"]["status"].as_str()), open_feedback, open_threads: open_feedback, review, conflicts })
 }
 
 /// One as the REST API tells of it.
@@ -262,6 +288,7 @@ fn parse_rest(v: &Value) -> Option<Pr> {
         state: state(v["state"].as_str()?, v["draft"].as_bool() == Some(true) || v["work_in_progress"].as_bool() == Some(true)),
         checks: checks(v["head_pipeline"]["status"].as_str().or(v["pipeline"]["status"].as_str())),
         open_feedback: 0,
+        open_threads: 0,
         review: if v["detailed_merge_status"].as_str() == Some("requested_changes") { Review::ChangesRequested } else { Review::Waiting },
         conflicts: v["has_conflicts"].as_bool() == Some(true),
     })
@@ -379,8 +406,11 @@ mod tests {
         // What its reviewers decided, and a conflict.
         let review = |rest: &str| parse_listed(&serde_json::from_str(&format!(r#"{{"iid":"4","webUrl":"u","state":"opened","draft":false{rest}}}"#)).unwrap()).unwrap();
         assert_eq!(review("").review, crate::pr::Review::Waiting);
-        assert_eq!(review(r#","approvedBy":{"nodes":[{"username":"a"}]}"#).review, crate::pr::Review::Approved);
-        assert_eq!(review(r#","approvedBy":{"nodes":[{"username":"a"}]},"detailedMergeStatus":"REQUESTED_CHANGES""#).review, crate::pr::Review::ChangesRequested);
+        assert_eq!(review(r#","approved":true,"approvedBy":{"nodes":[{"username":"a"}]}"#).review, crate::pr::Review::Approved);
+        assert_eq!(review(r#","approved":false,"approvedBy":{"nodes":[{"username":"a"}]}"#).review, crate::pr::Review::Waiting, "its rules ask for more");
+        assert_eq!(review(r#","approved":true,"approvedBy":{"nodes":[]}"#).review, crate::pr::Review::Waiting, "no rule, and nobody approved");
+        assert_eq!(review(r#","approvedBy":{"nodes":[{"username":"a"}]}"#).review, crate::pr::Review::Waiting, "not told whether its rules are met");
+        assert_eq!(review(r#","approved":true,"approvedBy":{"nodes":[{"username":"a"}]},"detailedMergeStatus":"REQUESTED_CHANGES""#).review, crate::pr::Review::ChangesRequested);
         assert!(review(r#","conflicts":true"#).conflicts && !review(r#","conflicts":false"#).conflicts);
     }
 
@@ -453,6 +483,43 @@ esac
         assert!(url.ends_with("/pipelines/77"));
         assert!(log.contains("mismatched types"), "{log}");
         assert_eq!(gl.issue(root, 1), Err(IntError::NotFound));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A GitLab older than the review fields refuses the query that names them: its requests, CI and threads
+    /// are still read, without the review's mark, and it is not asked for them again.
+    #[cfg(unix)]
+    #[test]
+    fn an_older_gitlab_is_asked_without_the_review_fields() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = std::env::temp_dir().join(format!("ideae-glab-old-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (script, asked) = (dir.join("glab"), dir.join("asked"));
+        // The query is the eighth word: api --hostname H --method M graphql -f query=…
+        std::fs::write(
+            &script,
+            format!(
+                r#"#!/bin/sh
+echo "$8" >> '{}'
+case "$8" in
+  *detailedMergeStatus*) echo '{{"errors":[{{"message":"Field '"'"'detailedMergeStatus'"'"' doesn'"'"'t exist on type '"'"'MergeRequest'"'"'"}}]}}' ;;
+  *) echo '{{"data":{{"project":{{"mergeRequests":{{"nodes":[{{"iid":"9","webUrl":"u","state":"opened","draft":false,"sourceBranch":"fix","headPipeline":{{"status":"FAILED"}},"discussions":{{"nodes":[{{"resolvable":true,"resolved":false}}]}}}}]}}}}}}}}' ;;
+esac
+"#,
+                asked.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let gl = GitLab { program: script.display().to_string(), host: "old.gitlab.example.com".into(), path: "g/s/a".into() };
+        for _ in 0..2 {
+            let prs = gl.prs_for_branches(Path::new("/nowhere"), &["fix".into()]).unwrap();
+            let pr = prs[0].as_ref().expect("its request");
+            assert_eq!((pr.checks, pr.open_feedback, pr.review, pr.conflicts), (Checks::Failed, 1, crate::pr::Review::Waiting, false));
+        }
+        let asked = std::fs::read_to_string(&asked).unwrap();
+        assert_eq!(asked.lines().filter(|q| q.contains("detailedMergeStatus")).count(), 1, "refused once, not asked again: {asked}");
+        assert_eq!(asked.lines().count(), 3);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

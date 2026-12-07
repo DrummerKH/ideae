@@ -37,8 +37,10 @@ pub struct Pr {
     pub url: String,
     pub state: PrState,
     pub checks: Checks,
-    /// Review threads on lines nobody resolved yet: what is left to answer.
+    /// Review threads nobody resolved yet, and reviews asking for changes.
     pub open_feedback: usize,
+    /// Of those, the threads alone: what is left to answer on lines (Air's mark of the request).
+    pub open_threads: usize,
     pub review: Review,
     /// It cannot be merged as it is: its branch and its base change the same lines.
     pub conflicts: bool,

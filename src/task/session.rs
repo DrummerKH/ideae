@@ -449,8 +449,9 @@ impl TaskView {
         }
         self.lsp_asleep = true;
         self.set_language_servers(false, cx);
-        // Air keeps Changes among the tabs, where it is never closed: out of sight, its diff goes as a closed tab's.
-        if crate::state::air() && !self.tabs.iter().any(|t| matches!(t.kind, TabKind::Changes) && self.is_shown(t.id)) {
+        // Changes kept among the tabs out of sight (as Air's row of the task's views has it): its diff goes as a
+        // closed tab's, read again when it is shown.
+        if !self.tabs.iter().any(|t| matches!(t.kind, TabKind::Changes) && self.is_shown(t.id)) {
             self.release_changes(cx);
         }
         crate::procs::trim_memory_later();

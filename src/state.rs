@@ -272,6 +272,9 @@ pub struct Settings {
     /// How much room a row of the sidebar takes: "compact" (one line a
     /// task), "default", "comfortable" (a title on two lines).
     pub sidebar_density: String,
+    /// A project's rows under heads: its tasks, its reviews, and the questions of the tasks not listed (the
+    /// paused ones'). Unset, as the style has it: on in Air.
+    pub sidebar_groups: Option<bool>,
     /// How the window is laid out: "" Classic, dense; "air" Air, with more
     /// room, the sidebar's rows as cards sorted into questions, tasks and
     /// reviews, and the task's parts plates on a darker ground.
@@ -434,6 +437,7 @@ impl Default for Settings {
             preview_tabs: true,
             show_side_worktrees: true,
             sidebar_density: "default".into(),
+            sidebar_groups: None,
             style: String::new(),
             grip_room: 4,
             show_said: true,

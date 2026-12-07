@@ -1883,23 +1883,8 @@ impl TaskView {
         }
     }
 
-    /// Air: the task's views are always among its tabs, Changes and History too: one closed before (in Classic)
-    /// comes back, at the end of the first pane, where its row shows it first. Not in a plain folder, nor before its
-    /// branch is read.
-    pub(super) fn ensure_views(&mut self) {
-        if !crate::state::air() || self.branch_info.plain || self.branch_info.head.is_empty() {
-            return;
-        }
-        for (title, kind) in [("Changes", TabKind::Changes), ("History", TabKind::History)] {
-            if !self.tabs.iter().any(|t| std::mem::discriminant(&t.kind) == std::mem::discriminant(&kind)) {
-                self.tabs.push(TabItem::new(title, kind));
-            }
-        }
-    }
-
-    /// The window's style changed (`Settings::style`): in Air, the task's views come back among its tabs.
+    /// The window's style changed (`Settings::style`).
     pub fn set_air(&mut self, cx: &mut Context<Self>) {
-        self.ensure_views();
         cx.notify();
     }
 
@@ -2277,8 +2262,6 @@ impl TaskView {
                 })
             }
             Some(TabKind::ServerLog(_) | TabKind::Resources(_)) => self.remove_tab(ix, window, cx),
-            // Air: the task's views stay.
-            Some(TabKind::Changes | TabKind::History) if !closable(&self.tabs[ix]) => {}
             Some(TabKind::File(_) | TabKind::Browser(_) | TabKind::Binary(_) | TabKind::Diff(_) | TabKind::Changes | TabKind::History) => {
                 self.remember_closed(ix, cx);
                 self.remove_tab(ix, window, cx)
@@ -3698,12 +3681,12 @@ mod diff_update_tests {
 }
 
 /// A tab's ×, a middle click on it and its Close: every tab but the agent's
-/// (a terminal or a chat), and in Air the task's views.
+/// (a terminal or a chat).
 fn closable(tab: &TabItem) -> bool {
-    !matches!(tab.agent, Some(Who::Main)) && !(crate::state::air() && view_rank(tab).is_some())
+    !matches!(tab.agent, Some(Who::Main))
 }
 
-/// Air: where a view of the task stands at the start of its pane's row, always there: its agent, Changes,
+/// Air: where a view of the task stands at the start of its pane's row, those open: its agent, Changes,
 /// History. None for the rest, the documents after them.
 fn view_rank(tab: &TabItem) -> Option<u8> {
     match &tab.kind {

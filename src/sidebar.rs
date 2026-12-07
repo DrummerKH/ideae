@@ -290,6 +290,19 @@ pub(crate) enum SortBy {
     Active,
 }
 
+/// Whether a project's rows are sorted under heads (`Settings::sidebar_groups`).
+pub(crate) fn grouped() -> bool {
+    crate::state::with_settings(|s| s.sidebar_groups.unwrap_or(s.style == "air"))
+}
+
+/// The head of a project's group of rows: its name, how many after it.
+fn group_head(label: impl IntoElement, count: usize, cx: &App) -> Div {
+    if crate::state::air() {
+        return air_head(label, Some(count), cx);
+    }
+    h_flex().gap_1().px_3().pt_1p5().pb_0p5().text_xs().text_color(cx.theme().muted_foreground).child(label).child(format!("· {count}"))
+}
+
 fn set_density(to: &'static str, cx: &mut App) {
     let mut settings = crate::state::settings();
     settings.sidebar_density = to.into();
@@ -535,9 +548,10 @@ impl Workspace {
             // A search shows its hits even in folded projects.
             if !p.collapsed || !query.is_empty() {
                 let mut groups = std::collections::HashSet::new();
-                // Air: the main checkout, then the questions, the tasks and the reviews, each
-                // under a head that says how many; a task's questions are not under it then.
-                let passes: Vec<(Option<&str>, Vec<usize>)> = if air {
+                // Grouped: the main checkout, then the questions, the tasks and the reviews, each
+                // under a head that says how many; a paused task's questions are not under it then.
+                let grouped = grouped();
+                let passes: Vec<(Option<&str>, Vec<usize>)> = if grouped {
                     let (mains, rest): (Vec<usize>, Vec<usize>) = tasks.into_iter().partition(|&ti| p.tasks[ti].main);
                     let (reviews, work): (Vec<usize>, Vec<usize>) = rest.into_iter().partition(|&ti| p.tasks[ti].review);
                     vec![(None, mains), (Some("TASKS"), work), (Some("REVIEWS"), reviews)]
@@ -557,7 +571,7 @@ impl Workspace {
                         let mut seen = std::collections::HashSet::new();
                         let count = rows.iter().filter(|&&ti| p.tasks[ti].group.is_empty() || !query.is_empty() || seen.insert(p.tasks[ti].group.clone())).count();
                         if count > 0 {
-                            list = list.child(air_head(head, Some(count), cx));
+                            list = list.child(group_head(head, count, cx));
                         }
                     }
                     for ti in rows {
@@ -584,9 +598,9 @@ impl Workspace {
                             }
                         }
                     }
-                    // Air: after the main checkout, the open questions of tasks not listed as rows (paused ones'), under
-                    // heads of their own; a row's are under it.
-                    if air && pass == 0 {
+                    // Grouped: after the main checkout, the open questions of tasks not listed as rows (paused ones'),
+                    // under a head of their own; a row's are under it.
+                    if grouped && pass == 0 {
                         // Under a head of their own; a search's, those it finds: all of a task it finds, else by their names.
                         let asking: Vec<(usize, bool)> = (0..p.tasks.len())
                             .filter(|&ti| !listed_rows.contains(&ti) && self.shows(pi, ti) && p.tasks[ti].questions.iter().any(|q| q.closed == 0))
@@ -598,7 +612,7 @@ impl Workspace {
                             .map(|&(ti, hit)| p.tasks[ti].questions.iter().filter(|q| q.closed == 0 && (hit || q.title.to_lowercase().contains(&query))).count())
                             .sum();
                         if count > 0 {
-                            list = list.child(air_head("QUESTIONS", Some(count), cx));
+                            list = list.child(group_head("QUESTIONS", count, cx));
                             for &(ti, _) in &asking {
                                 list = self.render_questions(list, pi, ti, QuestionRows::Asked, &query, cx);
                             }
@@ -797,6 +811,7 @@ impl Workspace {
             .dropdown_menu(move |menu, window, cx| {
                 let now = density();
                 let sides = crate::state::with_settings(|s| s.show_side_worktrees);
+                let groups = grouped();
                 let this = this.clone();
                 menu.submenu("Sort projects", window, cx, move |menu, _, _| {
                     let sort = |by: SortBy| {
@@ -818,6 +833,12 @@ impl Workspace {
                         .item(PopupMenuItem::new("Comfortable").checked(now == Density::Comfortable).on_click(dense("comfortable")))
                 })
                 .separator()
+                .item(PopupMenuItem::new("Tasks, reviews and questions apart").checked(groups).on_click(move |_, _, cx| {
+                    let mut settings = crate::state::settings();
+                    settings.sidebar_groups = Some(!groups);
+                    crate::state::set_settings(settings);
+                    cx.refresh_windows();
+                }))
                 .item(PopupMenuItem::new("Worktrees made by agents").checked(sides).on_click(move |_, _, cx| {
                     let mut settings = crate::state::settings();
                     settings.show_side_worktrees = !sides;
@@ -1634,9 +1655,9 @@ impl Workspace {
         figures
     }
 
-    /// Air: whether one of the task's questions, open or closed, is named so.
+    /// Whether one of the task's questions, open or closed, is named so.
     fn question_matches(&self, pi: usize, ti: usize, query: &str) -> bool {
-        crate::state::air() && !query.is_empty() && self.projects[pi].tasks[ti].questions.iter().any(|q| q.title.to_lowercase().contains(query))
+        !query.is_empty() && self.projects[pi].tasks[ti].questions.iter().any(|q| q.title.to_lowercase().contains(query))
     }
 
     fn task_matches(&self, pi: usize, ti: usize, query: &str, cx: &App) -> bool {
@@ -2136,9 +2157,8 @@ impl Workspace {
     /// `query`: the sidebar's search, lowercased.
     fn render_questions(&self, mut list: Stateful<Div>, pi: usize, ti: usize, rows: QuestionRows, query: &str, cx: &mut Context<Self>) -> Stateful<Div> {
         let t = &self.projects[pi].tasks[ti];
-        // Air, searching: all of a task or a project it finds, else those it finds by their own name; closed ones
+        // Searching: all of a task or a project it finds, else those it finds by their own name; closed ones
         // too, by their name, to open again.
-        let query = if crate::state::air() { query } else { "" };
         let all = query.is_empty() || self.projects[pi].name.to_lowercase().contains(query) || self.task_matches(pi, ti, query, cx);
         // A paused task's are listed too: each goes on when it is opened.
         let view = t.view.as_ref();
@@ -2533,7 +2553,8 @@ impl Workspace {
         if open {
             for ti in paused {
                 list = list.child(self.render_task(pi, ti, Place::Paused, cx));
-                if !crate::state::air() {
+                // Grouped, they are under Questions.
+                if !grouped() {
                     list = self.render_questions(list, pi, ti, QuestionRows::All, "", cx);
                 }
                 list = self.render_kept(list, pi, ti, cx);
@@ -2563,7 +2584,7 @@ impl Workspace {
         };
         let open = matches!(pr.state, PrState::Open | PrState::Draft);
         let failed = open && pr.checks == Checks::Failed;
-        let comments = if open { pr.open_feedback } else { 0 };
+        let comments = if open { pr.open_threads } else { 0 };
         let checks = match pr.checks {
             Checks::Passed => "checks passed",
             Checks::Failed => "checks failed",
@@ -2588,8 +2609,8 @@ impl Workspace {
         if open && pr.conflicts {
             told.push_str(", conflicts with its base");
         }
-        if pr.open_feedback > 0 {
-            told.push_str(&format!(", {} review comment{} open", pr.open_feedback, if pr.open_feedback == 1 { "" } else { "s" }));
+        if comments > 0 {
+            told.push_str(&format!(", {comments} review thread{} open", if comments == 1 { "" } else { "s" }));
         }
         let linked = |what: &str, mark: Div| {
             let (url, path, told) = (pr.url.clone(), path.to_path_buf(), told.clone());
@@ -3314,13 +3335,16 @@ mod tests {
             assert!(last.origin.y > px(400.), "the last row below the window, to scroll to: {:?}", last.origin.y);
         })
         .unwrap();
+        // Quit here, the window lock held: the app saves its state as it quits, which the harness does after the
+        // test, when the next one's IDEAE_STATE may be set.
+        cx.quit();
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Air: a task's questions are under its row; a closed one is found by the
-    /// search, to open again. Classic's search finds no question.
+    /// search, to open again; in Classic too.
     #[gpui_kit::test]
-    fn air_lists_questions_under_their_task_and_finds_closed_ones(cx: &mut gpui_kit::TestAppContext) {
+    fn questions_are_under_their_task_and_closed_ones_are_found(cx: &mut gpui_kit::TestAppContext) {
         use crate::state::{ProjectState, QuestionState, Settings, State, TaskState};
         use crate::workspace::Workspace;
         use gpui_kit::test::TestWindowExt as _;
@@ -3377,7 +3401,11 @@ mod tests {
         };
         assert_eq!(look(true, "", cx), (true, false), "the open question under its task, the closed one not");
         assert!(look(true, "old talk", cx).1, "a closed question found by its name");
-        assert!(!look(false, "old talk", cx).1, "Classic's search finds no question");
+        assert_eq!(look(false, "old talk", cx), (false, true), "Classic's search finds it too, and not the other");
+        assert_eq!(look(false, "", cx), (true, false), "Classic lists the open one alone");
+        // Quit here, the window lock held: the app saves its state as it quits, which the harness does after the
+        // test, when the next one's IDEAE_STATE may be set.
+        cx.quit();
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -3448,6 +3476,9 @@ mod tests {
         assert_eq!(folded(cx), (true, true));
         workspace.update(cx, |w, cx| w.fold_idle_projects(cx));
         assert_eq!(folded(cx), (false, true));
+        // Quit here, the window lock held: the app saves its state as it quits, which the harness does after the
+        // test, when the next one's IDEAE_STATE may be set.
+        cx.quit();
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
