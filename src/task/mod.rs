@@ -595,6 +595,8 @@ pub struct TaskView {
     /// Changed files you marked viewed, with their diff's hash then: a new
     /// change to one unmarks it.
     viewed: BTreeMap<String, u64>,
+    /// The same of the branch's diff, its hashes those of `branch_keys`.
+    branch_viewed: BTreeMap<String, u64>,
     /// The bookmarks of files not open, by their path in the worktree.
     bookmarks: BTreeMap<String, Vec<u32>>,
     /// Tabs shown in the sidebar under the task (kept.rs), which of their files are gone, and one to show once the tabs of before are open.
@@ -606,6 +608,10 @@ pub struct TaskView {
     recent: Vec<(PathBuf, u32, u32)>,
     /// Its pull request, as last seen on GitHub.
     pub pr: Option<crate::pr::Pr>,
+    /// The request's open review threads, on their lines.
+    pr_threads: pr::PrThreads,
+    /// Counts the uncommitted patches read: what the threads were placed by.
+    patch_gen: u64,
     /// Its tickets, request and addresses: told to what runs in it.
     pub links: Vec<crate::state::TaskLink>,
     /// A review of a colleague's request or branch: Push asks first, and
@@ -870,7 +876,7 @@ impl TaskView {
         // Its tickets, for the first agent and shell as for those started later (terminal_env).
         task_env.extend(ticket_env(&links));
         let weak = cx.weak_entity();
-        let changes = cx.new(|cx| ChangesView::new(root.clone(), weak.clone(), cx));
+        let changes = cx.new(|cx| ChangesView::new(root.clone(), weak.clone(), window, cx));
         let history = cx.new(|cx| HistoryView::new(root.clone(), weak, cx));
         let tree = cx.new(|cx| TreeState::new(cx));
         cx.subscribe(&tree, |this: &mut Self, _, event: &TreeEvent, cx| match event {
@@ -1061,6 +1067,7 @@ impl TaskView {
                         this.apply_ignored(ignored, cx);
                     }
                     this.apply_branch(info, cx);
+                    this.sync_pr_threads(cx);
                 });
                 if applied.is_err() {
                     break;
@@ -1110,10 +1117,13 @@ impl TaskView {
             changed_paths: Rc::default(),
             recent: Vec::new(),
             pr: None,
+            pr_threads: Default::default(),
+            patch_gen: 0,
             links,
             review: false,
             commit_key: None,
             viewed: BTreeMap::new(),
+            branch_viewed: BTreeMap::new(),
             bookmarks: BTreeMap::new(),
             kept: Vec::new(),
             kept_gone: HashSet::new(),
@@ -1883,8 +1893,18 @@ impl TaskView {
         }
     }
 
-    /// The window's style changed (`Settings::style`).
+    /// The window's style changed (`Settings::style`): Changes, History and the diffs in tabs frame their files or
+    /// not, as it draws them.
     pub fn style_changed(&mut self, cx: &mut Context<Self>) {
+        let plates = crate::style::look().plates;
+        let mut diffs = vec![self.changes.read(cx).diff.clone(), self.history.read(cx).diff.clone()];
+        diffs.extend(self.tabs.iter().filter_map(|tab| match &tab.kind {
+            TabKind::Diff(view) => Some(view.read(cx).diff.clone()),
+            _ => None,
+        }));
+        for diff in diffs {
+            diff.update(cx, |d, cx| d.set_file_frames(plates, cx));
+        }
         cx.notify();
     }
 
@@ -2677,7 +2697,8 @@ impl TaskView {
             window.push_notification(Notification::info(format!("{rel} has no uncommitted change now: committed or put back since.")), cx);
             return;
         }
-        self.changes.update(cx, |c, cx| c.set_scope(DiffScope::Uncommitted, cx));
+        // Turned by the task, which Changes cannot read while it is updated.
+        self.turn_changes_to(DiffScope::Uncommitted, cx);
         // Beside the chat, as the files it follows, not over it.
         self.show_changed_file(rel.clone().into(), window, cx);
         if let (Some(ix), Some(chat)) = (self.tabs.iter().position(|t| matches!(t.kind, TabKind::Changes)), self.agent_chat(Who::Main)) {
@@ -3637,6 +3658,128 @@ mod diff_update_tests {
         (DiffFile::parse(&patch).unwrap().remove(0), super::text_hash(&patch) | 1)
     }
 
+    /// Files in frames: a folded file's header is close to the folded one
+    /// before it, an open file's further off; both as high (Air's bars).
+    #[gpui_kit::test]
+    fn a_folded_file_s_header_is_low_and_close(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            gpui_cn::init(cx);
+            crate::theme::init(cx);
+        });
+        let state = cx.new(|cx| DiffState::new([], cx).with_file_frames(true));
+        let (_, cx) = cx.add_window_view({
+            let state = state.clone();
+            move |_, _| Host { state }
+        });
+        cx.update(|_, cx| state.update(cx, |state, cx| state.update_files([file("a.txt", "one"), file("b.txt", "one"), file("c.txt", "one")], cx)));
+        cx.update(|_, cx| {
+            state.update(cx, |state, cx| {
+                state.set_file_collapsed("a.txt", true, cx);
+                state.set_file_collapsed("b.txt", true, cx);
+            })
+        });
+        for _ in 0..3 {
+            draw(cx);
+        }
+        let height = |cx: &mut VisualTestContext, file: usize| cx.update(|window, _| window.within(("diff-file", file)).find("file-header").bounds().size.height);
+        assert_eq!(height(cx, 1), px(4. + 32.), "folded after folded: 4 above a band of 32");
+        assert_eq!(height(cx, 2), px(10. + 32.), "open after folded: 10 above a band as high, as between Air's cards");
+    }
+
+    /// Lines longer than the view (Unified, unwrapped): the vertical
+    /// scrollbar stays at the view's right edge, not at that of the longest
+    /// line, out of sight; a click on its track moves the view there.
+    #[gpui_kit::test]
+    fn the_scrollbar_stays_in_view_beside_a_long_line(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            gpui_cn::init(cx);
+            crate::theme::init(cx);
+        });
+        let state = cx.new(|cx| DiffState::new([], cx).with_file_marks(true));
+        let (_, cx) = cx.add_window_view({
+            let state = state.clone();
+            move |_, _| Host { state }
+        });
+        let long = {
+            let lines: String = (0..200).map(|ix| format!(" line {ix}\n")).collect();
+            let wide = "x".repeat(400);
+            let patch = format!("diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1,201 +1,201 @@\n-old\n+{wide}\n{lines}");
+            (DiffFile::parse(&patch).unwrap().remove(0), super::text_hash(&patch) | 1)
+        };
+        let top = |cx: &mut VisualTestContext| cx.update(|_, cx| state.read(cx).top_file().map(|path| path.to_string()));
+        let click_low_on_the_track = |cx: &mut VisualTestContext| {
+            cx.simulate_click(gpui_kit::point(px(394.), px(190.)), gpui_kit::Modifiers::default());
+            draw(cx);
+        };
+        cx.update(|_, cx| state.update(cx, |state, cx| state.update_files([file("a.txt", "one"), file("b.txt", "one"), file("c.txt", "one")], cx)));
+        for _ in 0..3 {
+            draw(cx);
+        }
+        click_low_on_the_track(cx);
+        assert_ne!(top(cx).as_deref(), Some("a.txt"), "short lines: a click low on the track moves the view down");
+        cx.update(|_, cx| state.update(cx, |state, cx| state.update_files([long, file("b.txt", "two"), file("c.txt", "two")], cx)));
+        cx.update(|_, cx| state.update(cx, |state, cx| state.scroll_to_file("a.txt", cx)));
+        for _ in 0..3 {
+            draw(cx);
+        }
+        assert_eq!(top(cx).as_deref(), Some("a.txt"));
+        click_low_on_the_track(cx);
+        assert_ne!(top(cx).as_deref(), Some("a.txt"), "a long line: the track is still at the view's edge");
+    }
+
+    /// Files in frames: a folded file going up out of view leaves the next
+    /// file's header to show itself, not hidden under its own stuck at the
+    /// top; a header is as wide as the view however long the lines, its
+    /// counts and buttons in it.
+    #[gpui_kit::test]
+    fn the_next_file_s_header_shows_and_fits_the_view(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            gpui_cn::init(cx);
+            crate::theme::init(cx);
+        });
+        let state = cx.new(|cx| DiffState::new([], cx).with_file_frames(true));
+        let (_, cx) = cx.add_window_view({
+            let state = state.clone();
+            move |_, _| Host { state }
+        });
+        let wide = {
+            let long = "x".repeat(300);
+            let patch = format!("diff --git a/b.txt b/b.txt\n--- a/b.txt\n+++ b/b.txt\n@@ -1,3 +1,3 @@\n-old\n+{long}\n a\n b\n");
+            (DiffFile::parse(&patch).unwrap().remove(0), super::text_hash(&patch) | 1)
+        };
+        cx.update(|_, cx| state.update(cx, |state, cx| state.update_files([file("a.txt", "one"), wide, file("c.txt", "one")], cx)));
+        for _ in 0..3 {
+            draw(cx);
+        }
+        let stuck = |cx: &mut VisualTestContext| cx.update(|window, _| window.try_find("diff-sticky").is_some());
+        cx.update(|_, cx| {
+            state.update(cx, |state, cx| {
+                state.set_file_collapsed("a.txt", true, cx);
+                state.scroll_to_file("a.txt", cx);
+                state.scroll_by(px(4.), cx);
+            })
+        });
+        draw(cx);
+        draw(cx);
+        assert!(!stuck(cx), "a.txt, folded and going up, does not cover b.txt's header");
+
+        cx.update(|_, cx| state.update(cx, |state, cx| state.scroll_to_file("b.txt", cx)));
+        draw(cx);
+        let header = cx.update(|window, _| window.within(("diff-file", 1usize)).find("file-header").bounds());
+        assert!(header.size.width <= px(400.), "b.txt's header is as wide as the view, not as its line: {header:?}");
+        cx.update(|_, cx| state.update(cx, |state, cx| state.scroll_by(px(4.), cx)));
+        draw(cx);
+        assert!(!stuck(cx), "b.txt's band still under the top, the room above it going up: no header sticks over it");
+        cx.update(|_, cx| state.update(cx, |state, cx| state.scroll_by(px(16.), cx)));
+        draw(cx);
+        assert!(stuck(cx), "b.txt's own header sticks once its band goes up");
+    }
+
     /// The Changes tab while an agent writes: a new patch leaves the view at
     /// the file it was reading, where taking it as another diff goes to the top.
     #[gpui_kit::test]
@@ -3828,6 +3971,315 @@ mod review_push_tests {
         cx.update_window(handle.into(), |_, window, _| window.remove_window()).ok();
         let _ = std::fs::remove_dir_all(&dir);
     }
+    /// A review comment is added from the keyboard: Enter is a new line in it,
+    /// Ctrl+Enter (Cmd+Enter on macOS, Ctrl+Enter there too) adds it.
+    #[gpui_kit::test]
+    fn a_review_comment_is_added_from_the_keyboard(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+        let _one = crate::workspace::variants::tests::ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
+        cx.executor().allow_parking();
+        let dir = std::env::temp_dir().join(format!("ideae-review-keys-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("repo")).unwrap();
+        let script = "git init -q -b main; git config user.email t@t; git config user.name t; echo one > f.txt; git add f.txt; git commit -qm base";
+        assert!(std::process::Command::new("sh").arg("-ec").arg(script).current_dir(dir.join("repo")).status().unwrap().success());
+        let repo = dir.join("repo").canonicalize().unwrap();
+        // SAFETY: set before anything of the app reads them, one window at a time.
+        unsafe {
+            std::env::set_var("IDEAE_STATE", dir.join("state.json"));
+            std::env::set_var("IDEAE_NO_DAEMON", "1");
+        }
+        let saved = State { projects: vec![ProjectState { path: repo.clone(), ..Default::default() }], ..Default::default() };
+        std::fs::write(dir.join("state.json"), serde_json::to_string(&saved).unwrap()).unwrap();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            gpui_cn::init(cx);
+            crate::theme::init(cx);
+        });
+        let (handle, workspace) = cx.update(|cx| {
+            let bounds = Bounds { origin: Point::default(), size: size(px(1000.), px(700.)) };
+            let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
+            gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(Vec::new(), Some(None), None, window, cx))).expect("a test window")
+        });
+        cx.update_window(handle.into(), |_, window, cx| workspace.update(cx, |w, cx| w.open_main(0, window, cx))).unwrap();
+        cx.run_until_parked();
+        let task: Entity<TaskView> = workspace.update(cx, |w, _| w.active_view().expect("the checkout in view"));
+        let changes = task.read_with(cx, |t, _| t.changes.clone());
+        let ask = |cx: &mut TestAppContext| {
+            cx.update_window(handle.into(), |_, window, cx| {
+                changes.update(cx, |c, cx| {
+                    let note = crate::state::ReviewNote { location: "f.txt:1".into(), path: "f.txt".into(), line: 1, ..Default::default() };
+                    c.ask_comment(note, window, cx);
+                });
+                window.render_frame(cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        let open = |cx: &mut TestAppContext| {
+            cx.update_window(handle.into(), |_, window, cx| {
+                window.render_frame(cx);
+                window.try_find("review-add").is_some()
+            })
+            .unwrap()
+        };
+        let said = |cx: &mut TestAppContext| changes.read_with(cx, |c, _| c.review.iter().map(|n| n.text.clone()).collect::<Vec<_>>());
+
+        ask(cx);
+        cx.simulate_input(handle.into(), "one");
+        cx.simulate_keystrokes(handle.into(), "enter");
+        cx.simulate_input(handle.into(), "two");
+        assert!(open(cx), "Enter is a new line");
+        cx.simulate_keystrokes(handle.into(), "secondary-enter");
+        cx.run_until_parked();
+        assert_eq!(said(cx), vec!["one\ntwo".to_string()]);
+        assert!(!open(cx), "added and closed");
+
+        if cfg!(target_os = "macos") {
+            ask(cx);
+            cx.simulate_input(handle.into(), "three");
+            cx.simulate_keystrokes(handle.into(), "ctrl-enter");
+            cx.run_until_parked();
+            assert_eq!(said(cx).len(), 2, "Ctrl+Enter adds it on macOS too");
+            assert!(!open(cx));
+        }
+
+        task.update(cx, |t, cx| t.shut_down(cx));
+        cx.update_window(handle.into(), |_, window, _| window.remove_window()).ok();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Above a hunk, lines its patch does not have: asked for, the whole file
+    /// is read and as many of them shown as Settings say (ten here), the rest
+    /// folded to open further, its colours back; past its last change, the
+    /// lines below asked for the same way. A gap tells where the code after
+    /// it is: the class and the method holding it.
+    #[gpui_kit::test]
+    fn more_lines_above_a_change_are_shown_when_asked(cx: &mut TestAppContext) {
+        use gpui_kit::component::diff::{DiffEvent, MoreContext};
+        let _one = crate::workspace::variants::tests::ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
+        cx.executor().allow_parking();
+        crate::grammars::register();
+        let dir = std::env::temp_dir().join(format!("ideae-more-context-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sh = |script: &str| assert!(std::process::Command::new("bash").arg("-ec").arg(script).current_dir(&dir).status().unwrap().success(), "{script}");
+        sh("git init -q -b main repo; cd repo; git config user.email t@t; git config user.name t
+            for i in $(seq 1 100); do echo line $i; done > f.txt; cp f.txt g.txt; git add f.txt g.txt; git commit -qm base
+            sed -i.bak -e 's/^line 10$/line ten/' -e 's/^line 80$/line eighty/' f.txt; rm f.txt.bak
+            sed -i.bak -e 's/^line 80$/line eighty/' g.txt; rm g.txt.bak
+            printf '<?php\\nclass Shop\\n{\\n    public function one(): void\\n    {\\n        $a = 1;\\n    }\\n\\n    public function two(): void\\n    {\\n        $b = 1;\\n        $c = 1;\\n    }\\n}\\n' > a.php");
+        let repo = dir.join("repo").canonicalize().unwrap();
+        // SAFETY: set before anything of the app reads them, one window at a time.
+        unsafe {
+            std::env::set_var("IDEAE_STATE", dir.join("state.json"));
+            std::env::set_var("IDEAE_NO_DAEMON", "1");
+        }
+        // Ten lines an arrow, as Settings may say.
+        let settings = crate::state::Settings { diff_expand_lines: 10, ..Default::default() };
+        let saved = State { projects: vec![ProjectState { path: repo.clone(), ..Default::default() }], settings, ..Default::default() };
+        std::fs::write(dir.join("state.json"), serde_json::to_string(&saved).unwrap()).unwrap();
+        crate::state::set_settings(crate::state::Settings { notifications: false, pr_status: false, ..Default::default() });
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            gpui_cn::init(cx);
+            crate::theme::init(cx);
+        });
+        let (handle, workspace) = cx.update(|cx| {
+            let bounds = Bounds { origin: Point::default(), size: size(px(1300.), px(800.)) };
+            let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
+            gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(Vec::new(), Some(None), None, window, cx))).expect("a test window")
+        });
+        cx.update_window(handle.into(), |_, window, cx| workspace.update(cx, |w, cx| w.open_main(0, window, cx))).unwrap();
+        cx.run_until_parked();
+        let task: Entity<TaskView> = workspace.update(cx, |w, _| w.active_view().expect("the checkout in view"));
+        cx.update_window(handle.into(), |_, window, cx| {
+            task.update(cx, |t, cx| {
+                t.show_tab(|k| matches!(k, super::TabKind::Changes), window, cx);
+                let _ = t.refresh_tx.try_send(());
+            })
+        })
+        .unwrap();
+        let wait = |cx: &mut TestAppContext, what: &str, done: &dyn Fn(&mut TestAppContext) -> bool| {
+            for _ in 0..1000 {
+                cx.run_until_parked();
+                if done(cx) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                cx.executor().advance_clock(std::time::Duration::from_millis(10));
+            }
+            panic!("waited in vain for {what}");
+        };
+        let diff = task.read_with(cx, |t, cx| t.changes.read(cx).diff.clone());
+        let rows = |cx: &mut TestAppContext| diff.read_with(cx, |d, _| d.shown_code_rows("f.txt"));
+        wait(cx, "the two changes", &|cx| rows(cx) > 0);
+        let before = rows(cx);
+        let f = |cx: &mut TestAppContext| diff.read_with(cx, |d, _| d.files().iter().position(|file| file.path().as_ref() == "f.txt")).expect("f.txt shown");
+        let at = f(cx);
+        assert_eq!(diff.read_with(cx, |d, _| d.files()[at].hunks_len()), 2, "two hunks, sixty lines apart");
+        assert!(diff.read_with(cx, |d, _| d.offers_more_below("f.txt")), "lines 84 to 100 below the last change, asked for there");
+        // Above the second change (its hunk begins at line 77): ten more.
+        diff.update(cx, |_, cx| cx.emit(DiffEvent::MoreContext { path: "f.txt".into(), line: 77, how: MoreContext::Up }));
+        wait(cx, "ten more lines", &|cx| rows(cx) > before);
+        assert_eq!(rows(cx), before + 10);
+        let at = f(cx);
+        assert_eq!(diff.read_with(cx, |d, _| d.files()[at].hunks_len()), 1, "the whole file, folded");
+        assert!(!diff.read_with(cx, |d, _| d.offers_more_below("f.txt")), "all of it read: its folds open below");
+        wait(cx, "its colours again", &|cx| diff.read_with(cx, |d, _| d.is_presented("f.txt")));
+        // Below the last change of g.txt (its hunk ends at line 83): the
+        // first ten of the lines past it.
+        let rows_of = |cx: &mut TestAppContext| diff.read_with(cx, |d, _| d.shown_code_rows("g.txt"));
+        assert!(diff.read_with(cx, |d, _| d.offers_more_below("g.txt")));
+        let shown = rows_of(cx);
+        diff.update(cx, |_, cx| cx.emit(DiffEvent::MoreContext { path: "g.txt".into(), line: 84, how: MoreContext::Down }));
+        wait(cx, "ten lines below", &|cx| rows_of(cx) > shown);
+        assert_eq!(rows_of(cx), shown + 10);
+        assert!(!diff.read_with(cx, |d, _| d.offers_more_below("g.txt")));
+        // Where the code is: `$c = 1;`, line 12 of a.php, is in Shop's two().
+        wait(cx, "a.php's declarations", &|cx| diff.read_with(cx, |d, _| d.breadcrumb("a.php", 12)).is_some());
+        assert_eq!(diff.read_with(cx, |d, _| d.breadcrumb("a.php", 12)).as_deref(), Some("Shop > two()"));
+        assert_eq!(diff.read_with(cx, |d, _| d.breadcrumb("a.php", 6)).as_deref(), Some("Shop > one()"));
+        task.update(cx, |t, cx| t.shut_down(cx));
+        cx.update_window(handle.into(), |_, window, _| window.remove_window()).ok();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A file marked viewed in Changes: folded, and its mark on the
+    /// scrollbar of the accent's color; unmarked, as the others again. All
+    /// marked at once and unmarked at once.
+    #[gpui_kit::test]
+    fn a_viewed_file_s_mark_is_of_its_own_color(cx: &mut TestAppContext) {
+        let _one = crate::workspace::variants::tests::ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
+        cx.executor().allow_parking();
+        let dir = std::env::temp_dir().join(format!("ideae-viewed-marks-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sh = |script: &str| assert!(std::process::Command::new("bash").arg("-ec").arg(script).current_dir(&dir).status().unwrap().success(), "{script}");
+        sh("git init -q -b main repo; cd repo; git config user.email t@t; git config user.name t; echo a > a.txt; echo b > b.txt; git add .; git commit -qm base; echo aa >> a.txt; echo bb >> b.txt");
+        let repo = dir.join("repo").canonicalize().unwrap();
+        // SAFETY: set before anything of the app reads them, one window at a time.
+        unsafe {
+            std::env::set_var("IDEAE_STATE", dir.join("state.json"));
+            std::env::set_var("IDEAE_NO_DAEMON", "1");
+        }
+        let saved = State { projects: vec![ProjectState { path: repo.clone(), ..Default::default() }], ..Default::default() };
+        std::fs::write(dir.join("state.json"), serde_json::to_string(&saved).unwrap()).unwrap();
+        crate::state::set_settings(crate::state::Settings { notifications: false, pr_status: false, ..Default::default() });
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            gpui_cn::init(cx);
+            crate::theme::init(cx);
+        });
+        let (handle, workspace) = cx.update(|cx| {
+            let bounds = Bounds { origin: Point::default(), size: size(px(1300.), px(800.)) };
+            let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
+            gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(Vec::new(), Some(None), None, window, cx))).expect("a test window")
+        });
+        cx.update_window(handle.into(), |_, window, cx| workspace.update(cx, |w, cx| w.open_main(0, window, cx))).unwrap();
+        cx.run_until_parked();
+        let task: Entity<TaskView> = workspace.update(cx, |w, _| w.active_view().expect("the checkout in view"));
+        cx.update_window(handle.into(), |_, window, cx| {
+            task.update(cx, |t, cx| {
+                t.show_tab(|k| matches!(k, super::TabKind::Changes), window, cx);
+                let _ = t.refresh_tx.try_send(());
+            })
+        })
+        .unwrap();
+        let diff = task.read_with(cx, |t, cx| t.changes.read(cx).diff.clone());
+        let marks = |cx: &mut TestAppContext| diff.read_with(cx, |d, _| d.file_marks().into_iter().map(|mark| (mark.folded, mark.marked)).collect::<Vec<_>>());
+        for _ in 0..1000 {
+            cx.run_until_parked();
+            if marks(cx).len() == 2 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            cx.executor().advance_clock(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(marks(cx), [(false, false), (false, false)], "two files, neither viewed");
+        task.update(cx, |t, cx| t.toggle_viewed("a.txt", cx));
+        cx.run_until_parked();
+        assert_eq!(marks(cx), [(true, true), (false, false)], "a.txt viewed: folded and marked");
+        task.update(cx, |t, cx| t.toggle_viewed("a.txt", cx));
+        cx.run_until_parked();
+        assert_eq!(marks(cx), [(false, false), (false, false)], "not viewed any more");
+        // Mark all viewed, then Unmark all viewed.
+        task.update(cx, |t, cx| t.toggle_viewed("b.txt", cx));
+        task.update(cx, |t, cx| t.set_all_viewed(super::DiffScope::Uncommitted, true, cx));
+        cx.run_until_parked();
+        assert_eq!(marks(cx), [(true, true), (true, true)], "all viewed and folded");
+        assert!(diff.read_with(cx, |d, _| d.all_marked()), "the button offers to unmark");
+        task.update(cx, |t, cx| t.set_all_viewed(super::DiffScope::Uncommitted, false, cx));
+        cx.run_until_parked();
+        assert_eq!(marks(cx), [(false, false), (false, false)], "none viewed, each open");
+        assert!(task.read_with(cx, |t, _| t.viewed.is_empty()), "no mark kept");
+        task.update(cx, |t, cx| t.shut_down(cx));
+        cx.update_window(handle.into(), |_, window, _| window.remove_window()).ok();
+        cx.run_until_parked();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An agent's change shown from Changes on the branch: Changes turns to
+    /// what is not committed, as the task, which it cannot read meanwhile.
+    #[gpui_kit::test]
+    fn an_agent_s_change_is_shown_from_the_branch_s_diff(cx: &mut TestAppContext) {
+        use super::DiffScope;
+        let _one = crate::workspace::variants::tests::ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
+        cx.executor().allow_parking();
+        let dir = std::env::temp_dir().join(format!("ideae-change-from-branch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sh = |script: &str| assert!(std::process::Command::new("bash").arg("-ec").arg(script).current_dir(&dir).status().unwrap().success(), "{script}");
+        sh("git init -q -b main repo; cd repo; git config user.email t@t; git config user.name t; echo one > f.txt; git add f.txt; git commit -qm base; echo two >> f.txt");
+        let repo = dir.join("repo").canonicalize().unwrap();
+        // SAFETY: set before anything of the app reads them, one window at a time.
+        unsafe {
+            std::env::set_var("IDEAE_STATE", dir.join("state.json"));
+            std::env::set_var("IDEAE_NO_DAEMON", "1");
+        }
+        let saved = State { projects: vec![ProjectState { path: repo.clone(), ..Default::default() }], ..Default::default() };
+        std::fs::write(dir.join("state.json"), serde_json::to_string(&saved).unwrap()).unwrap();
+        crate::state::set_settings(crate::state::Settings { notifications: false, pr_status: false, ..Default::default() });
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            gpui_cn::init(cx);
+            crate::theme::init(cx);
+        });
+        let (handle, workspace) = cx.update(|cx| {
+            let bounds = Bounds { origin: Point::default(), size: size(px(1300.), px(800.)) };
+            let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
+            gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(Vec::new(), Some(None), None, window, cx))).expect("a test window")
+        });
+        cx.update_window(handle.into(), |_, window, cx| workspace.update(cx, |w, cx| w.open_main(0, window, cx))).unwrap();
+        cx.run_until_parked();
+        let task: Entity<TaskView> = workspace.update(cx, |w, _| w.active_view().expect("the checkout in view"));
+        cx.update_window(handle.into(), |_, window, cx| {
+            task.update(cx, |t, cx| {
+                t.show_tab(|k| matches!(k, super::TabKind::Changes), window, cx);
+                let _ = t.refresh_tx.try_send(());
+            })
+        })
+        .unwrap();
+        for _ in 0..1000 {
+            cx.run_until_parked();
+            if task.read_with(cx, |t, _| t.changed_paths.contains("f.txt")) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            cx.executor().advance_clock(std::time::Duration::from_millis(10));
+        }
+        let changes = task.read_with(cx, |t, _| t.changes.clone());
+        cx.update_window(handle.into(), |_, _, cx| task.update(cx, |t, cx| t.turn_changes_to(DiffScope::Branch, cx))).unwrap();
+        assert!(changes.read_with(cx, |c, _| c.scope == DiffScope::Branch));
+        let file = repo.join("f.txt").display().to_string();
+        cx.update_window(handle.into(), |_, window, cx| task.update(cx, |t, cx| t.review_change(&file, 2, window, cx))).unwrap();
+        cx.run_until_parked();
+        assert!(changes.read_with(cx, |c, _| c.scope == DiffScope::Uncommitted), "turned to what is not committed");
+        task.update(cx, |t, cx| t.shut_down(cx));
+        cx.update_window(handle.into(), |_, window, _| window.remove_window()).ok();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
 }
 
 /// The variable a long command is typed from.
@@ -3857,5 +4309,179 @@ mod typed_tests {
         let out = std::process::Command::new("sh").arg("-c").arg(&typed).env(name, &value).output().unwrap();
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "x".repeat(2000));
         assert_eq!(super::typed_line("claude --resume a".into()), ("claude --resume a".to_string(), None));
+    }
+}
+
+#[cfg(all(test, unix))]
+mod viewed_tests {
+    use super::{DiffScope, TabKind, TaskView};
+    use crate::state::{ProjectState, State};
+    use gpui_kit::{AppContext as _, Bounds, Entity, Point, TestAppContext, WindowBounds, WindowOptions, px, size};
+    use crate::workspace::Workspace;
+    use gpui_kit::test::TestWindowExt as _;
+
+    /// Reviewing a branch: its files have Viewed in its own diff, marked by
+    /// that diff and apart from the uncommitted changes; a new commit to one
+    /// unmarks it.
+    #[gpui_kit::test]
+    fn a_branch_s_files_are_marked_viewed_in_its_diff(cx: &mut TestAppContext) {
+        let _one = crate::workspace::variants::tests::ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
+        // The task watches its files on threads of their own.
+        cx.executor().allow_parking();
+        let dir = std::env::temp_dir().join(format!("ideae-branch-viewed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sh = |script: &str| assert!(std::process::Command::new("bash").arg("-ec").arg(script).current_dir(&dir).status().unwrap().success(), "{script}");
+        sh("git init -q --bare -b main remote.git
+            git clone -q remote.git repo 2>/dev/null; cd repo; git config user.email t@t; git config user.name t
+            echo one > f.txt; git add f.txt; git commit -qm base; git push -q origin main 2>/dev/null
+            git checkout -q -b DEV-7; echo two >> f.txt; git commit -qam theirs");
+        let repo = dir.join("repo").canonicalize().unwrap();
+        // SAFETY: set before anything of the app reads them, one window at a time.
+        unsafe {
+            std::env::set_var("IDEAE_STATE", dir.join("state.json"));
+            std::env::set_var("IDEAE_NO_DAEMON", "1");
+        }
+        let saved = State { projects: vec![ProjectState { path: repo.clone(), ..Default::default() }], ..Default::default() };
+        std::fs::write(dir.join("state.json"), serde_json::to_string(&saved).unwrap()).unwrap();
+        crate::state::set_settings(crate::state::Settings { notifications: false, pr_status: false, ..Default::default() });
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            gpui_cn::init(cx);
+            crate::theme::init(cx);
+        });
+        let (handle, workspace) = cx.update(|cx| {
+            let bounds = Bounds { origin: Point::default(), size: size(px(1300.), px(800.)) };
+            let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
+            gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(Vec::new(), Some(None), None, window, cx))).expect("a test window")
+        });
+        cx.update_window(handle.into(), |_, window, cx| workspace.update(cx, |w, cx| w.open_main(0, window, cx))).unwrap();
+        cx.run_until_parked();
+        let task: Entity<TaskView> = workspace.update(cx, |w, _| w.active_view().expect("the checkout in view"));
+        cx.update_window(handle.into(), |_, window, cx| task.update(cx, |t, cx| t.show_tab(|k| matches!(k, TabKind::Changes), window, cx))).unwrap();
+        let wait = |cx: &mut TestAppContext, what: &str, done: &dyn Fn(&mut TestAppContext) -> bool| {
+            for _ in 0..1000 {
+                cx.run_until_parked();
+                if done(cx) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                cx.executor().advance_clock(std::time::Duration::from_millis(10));
+            }
+            panic!("waited in vain for {what}");
+        };
+        let branch_key = |cx: &mut TestAppContext| task.read_with(cx, |t, _| t.branch_keys.get("f.txt").copied());
+        wait(cx, "the branch's diff", &|cx| branch_key(cx).is_some());
+        let changes = task.read_with(cx, |t, _| t.changes.clone());
+        cx.update(|cx| changes.update(cx, |c, cx| c.set_scope(DiffScope::Branch, cx)));
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("viewed-f.txt").is_some(), "Viewed in the branch's diff");
+            window.click("viewed-f.txt", cx);
+        })
+        .unwrap();
+        let viewed = |cx: &mut TestAppContext, scope: DiffScope| task.read_with(cx, |t, _| t.viewed_in(scope, "f.txt"));
+        wait(cx, "f.txt viewed in the branch", &|cx| viewed(cx, DiffScope::Branch));
+        assert!(!viewed(cx, DiffScope::Uncommitted) && task.read_with(cx, |t, _| t.viewed.is_empty()), "apart from the uncommitted changes");
+
+        let before = branch_key(cx);
+        sh("cd repo; echo three >> f.txt; git commit -qam more");
+        task.read_with(cx, |t, _| { let _ = t.refresh_tx.try_send(()); });
+        wait(cx, "the branch's new diff", &|cx| branch_key(cx) != before);
+        assert!(!viewed(cx, DiffScope::Branch), "changed since: not viewed any more");
+
+        task.update(cx, |t, cx| t.shut_down(cx));
+        cx.update_window(handle.into(), |_, window, _| window.remove_window()).ok();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The branch to compare with: ▾ opens a list typed into at once, other
+    /// tasks' branches first; what is typed narrows it, Enter takes the one
+    /// found. The task keeps it, and gets it back while the branch is there.
+    #[gpui_kit::test]
+    fn a_base_is_found_by_typing_and_kept(cx: &mut TestAppContext) {
+        let _one = crate::workspace::variants::tests::ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
+        cx.executor().allow_parking();
+        let dir = std::env::temp_dir().join(format!("ideae-pick-base-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sh = |script: &str| assert!(std::process::Command::new("bash").arg("-ec").arg(script).current_dir(&dir).status().unwrap().success(), "{script}");
+        sh("git init -q --bare -b main remote.git
+            git clone -q remote.git repo 2>/dev/null; cd repo; git config user.email t@t; git config user.name t
+            echo one > f.txt; git add f.txt; git commit -qm base; git push -q origin main 2>/dev/null
+            git worktree add -q -b DEV-1 ../one; git worktree add -q -b DEV-2 ../two
+            git checkout -q -b tenant/a; echo a > a.txt; git add .; GIT_COMMITTER_DATE=2030-01-01T00:00:00 git commit -qm a; git checkout -q main");
+        let repo = dir.join("repo").canonicalize().unwrap();
+        // SAFETY: set before anything of the app reads them, one window at a time.
+        unsafe {
+            std::env::set_var("IDEAE_STATE", dir.join("state.json"));
+            std::env::set_var("IDEAE_NO_DAEMON", "1");
+        }
+        let saved = State { projects: vec![ProjectState { path: repo.clone(), ..Default::default() }], ..Default::default() };
+        std::fs::write(dir.join("state.json"), serde_json::to_string(&saved).unwrap()).unwrap();
+        crate::state::set_settings(crate::state::Settings { notifications: false, pr_status: false, ..Default::default() });
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            gpui_cn::init(cx);
+            crate::theme::init(cx);
+        });
+        let (handle, workspace) = cx.update(|cx| {
+            let bounds = Bounds { origin: Point::default(), size: size(px(1300.), px(800.)) };
+            let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
+            gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(Vec::new(), Some(None), None, window, cx))).expect("a test window")
+        });
+        cx.update_window(handle.into(), |_, window, cx| workspace.update(cx, |w, cx| w.open_main(0, window, cx))).unwrap();
+        cx.run_until_parked();
+        let task: Entity<TaskView> = workspace.update(cx, |w, _| w.active_view().expect("the checkout in view"));
+        cx.update_window(handle.into(), |_, window, cx| task.update(cx, |t, cx| t.show_tab(|k| matches!(k, TabKind::Changes), window, cx))).unwrap();
+        let wait = |cx: &mut TestAppContext, what: &str, done: &dyn Fn(&mut TestAppContext) -> bool| {
+            for _ in 0..1000 {
+                cx.run_until_parked();
+                if done(cx) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                cx.executor().advance_clock(std::time::Duration::from_millis(10));
+            }
+            panic!("waited in vain for {what}");
+        };
+        let changes = task.read_with(cx, |t, _| t.changes.clone());
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click("pick-base-button", cx);
+        })
+        .unwrap();
+        wait(cx, "the branches listed", &|cx| changes.read_with(cx, |c, _| !c.bases.0.is_empty()));
+        let bases = changes.read_with(cx, |c, _| c.bases.clone());
+        assert_eq!(bases.0, ["DEV-1", "DEV-2"], "other tasks' branches first");
+        assert_eq!(bases.1.first().map(String::as_str), Some("tenant/a"), "then the rest, newest first");
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.input("v-2", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let pick = changes.read_with(cx, |c, _| c.base_pick.clone());
+        assert_eq!(cx.update(|cx| pick.read(cx).query(cx)).as_ref(), "v-2", "typed into as it opens");
+        cx.update_window(handle.into(), |_, window, cx| window.press("enter", cx)).unwrap();
+        cx.run_until_parked();
+        assert_eq!(task.read_with(cx, |t, _| t.picked_base()).as_deref(), Some("DEV-2"), "typed, narrowed to one, taken");
+        assert!(changes.read_with(cx, |c, _| c.scope == DiffScope::Branch), "the branch's diff shown against it");
+        assert_eq!(task.read_with(cx, |t, cx| t.session(cx).base).as_deref(), Some("DEV-2"), "kept with the task");
+
+        // A session's base, while one is picked: the one picked stays.
+        task.update(cx, |t, cx| t.restore_base("DEV-1".into(), cx));
+        cx.run_until_parked();
+        assert_eq!(task.read_with(cx, |t, _| t.picked_base()).as_deref(), Some("DEV-2"), "picked meanwhile, kept");
+        // As a task restored, nothing picked yet.
+        task.update(cx, |t, _| *t.base_override.lock().unwrap() = None);
+        task.update(cx, |t, cx| t.restore_base("DEV-gone".into(), cx));
+        cx.run_until_parked();
+        assert_eq!(task.read_with(cx, |t, _| t.picked_base()), None, "a branch deleted since is not taken back");
+        task.update(cx, |t, cx| t.restore_base("DEV-1".into(), cx));
+        wait(cx, "DEV-1 back", &|cx| task.read_with(cx, |t, _| t.picked_base()).as_deref() == Some("DEV-1"));
+
+        task.update(cx, |t, cx| t.shut_down(cx));
+        cx.update_window(handle.into(), |_, window, _| window.remove_window()).ok();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

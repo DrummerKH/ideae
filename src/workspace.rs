@@ -567,6 +567,7 @@ impl Workspace {
         if let Some(width) = saved.side_panel_width {
             cx.set_global(SidePanelWidth(px(width)));
         }
+        cx.set_global(gpui_kit::component::diff::DiffExpansionLines(saved.settings.diff_expand_lines as usize));
         #[cfg(target_os = "macos")]
         crate::mac_notify::of_the_window();
         // `IDEAE_NOTIFY="title\nbody"`: a notification at the start, for a run nobody can make one in.
@@ -3543,6 +3544,10 @@ impl Workspace {
         }
         if old.diff_ignore_whitespace != new.diff_ignore_whitespace {
             cx.set_global(crate::task::DiffWhitespace);
+        }
+        if old.diff_expand_lines != new.diff_expand_lines {
+            cx.set_global(gpui_kit::component::diff::DiffExpansionLines(new.diff_expand_lines as usize));
+            cx.refresh_windows();
         }
         if old.keys != new.keys {
             crate::keymap::rebind(&old, cx);

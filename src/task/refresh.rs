@@ -1,8 +1,28 @@
 use super::*;
 
+/// More of a file asked for in Changes (`DiffEvent::MoreContext`), with what
+/// of Changes it takes: the view is being updated as it asks.
+pub(super) struct MoreAsked {
+    pub scope: DiffScope,
+    pub base: Option<String>,
+    pub diff: Entity<DiffState>,
+    pub path: SharedString,
+    pub line: usize,
+    pub how: gpui_kit::component::diff::MoreContext,
+}
+
+/// What `TaskView::scope_data` hands Changes.
+pub(super) struct Scoped {
+    pub files: Vec<DiffFile>,
+    pub lines: Rc<HashMap<String, u32>>,
+    pub hunks: Rc<Vec<git::Hunk>>,
+    pub keys: Rc<HashMap<String, u64>>,
+}
+
 impl TaskView {
     pub(super) fn apply_patch(&mut self, parsed: ParsedPatch, cx: &mut Context<Self>) {
         let ParsedPatch { files, first_lines, hashes, hunks, marked } = parsed;
+        self.patch_gen += 1;
         self.uncommitted_hunks = Rc::new(hunks);
         // Never 0, which is no key to the diff view.
         self.uncommitted_keys = Rc::new(hashes.iter().map(|(path, hash)| (path.clone(), *hash | 1)).collect());
@@ -52,8 +72,77 @@ impl TaskView {
             self.branch_hunks = Rc::new(parsed.hunks);
             self.branch_keys = Rc::new(parsed.hashes.into_iter().map(|(path, hash)| (path, hash | 1)).collect());
         }
+        // A file the branch no longer changes is no longer viewed in it either.
+        let keys = self.branch_keys.clone();
+        self.branch_viewed.retain(|path, _| keys.contains_key(path));
         self.changes.update(cx, |c, _| c.base = base);
         self.refresh_scope(DiffScope::Branch, cx);
+    }
+
+    /// A file of Changes with all of itself around its changes, for the
+    /// lines its patch did not have: read off the UI thread, put in place of
+    /// the one shown (its key kept), then the lines asked for opened. Not when
+    /// the file changed meanwhile: the lines read are of before.
+    pub(super) fn more_context(&mut self, asked: MoreAsked, cx: &mut Context<Self>) {
+        let MoreAsked { scope, base, diff, path, line, how } = asked;
+        let Some(shown) = diff.read(cx).files().iter().find(|f| *f.path() == path).cloned() else { return };
+        let Some(key) = diff.read(cx).file_key(&path) else { return };
+        // A renamed file's patch is of both its names.
+        let mut paths = vec![path.to_string()];
+        if let Some(old) = shown.original_path().filter(|old| **old != path) {
+            paths.insert(0, old.to_string());
+        }
+        let (root, wanted) = (self.root.clone(), path.clone());
+        cx.spawn(async move |this, cx| {
+            let whole = cx
+                .background_spawn(async move {
+                    let rev = match scope {
+                        DiffScope::Uncommitted => "HEAD".to_string(),
+                        DiffScope::Branch => git::fork_of(&root, base.as_deref()?)?,
+                    };
+                    let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+                    let patch = git::whole_file_patch(&root, &rev, &paths)?;
+                    DiffFile::parse(&patch).ok()?.into_iter().find(|f| *f.path() == wanted)
+                })
+                .await;
+            let Some(file) = whole else { return };
+            let _ = this.update(cx, |this, cx| {
+                // Another scope turned to meanwhile shows other files.
+                if this.changes.read(cx).scope != scope {
+                    return;
+                }
+                diff.update(cx, |d, cx| {
+                    if d.replace_file(file, key, cx) {
+                        d.expand_context_above(&path, line, how, cx);
+                    }
+                });
+            });
+        })
+        .detach();
+    }
+
+    /// A scope's diff as Changes shows it: its files, the first changed line
+    /// of each, its single changes and the files' keys.
+    pub(super) fn scope_data(&self, scope: DiffScope) -> Scoped {
+        let (files, lines, hunks, keys) = match scope {
+            DiffScope::Uncommitted => (&self.uncommitted_diff, &self.uncommitted_lines, &self.uncommitted_hunks, &self.uncommitted_keys),
+            DiffScope::Branch => (&self.branch_diff, &self.branch_lines, &self.branch_hunks, &self.branch_keys),
+        };
+        Scoped { files: files.clone(), lines: lines.clone(), hunks: hunks.clone(), keys: keys.clone() }
+    }
+
+    /// Changes turned to `scope` by the task: what `ChangesView::set_scope`
+    /// does, the scope's diff handed over, as that one reads it of the task,
+    /// which cannot be read while it is being updated.
+    pub(super) fn turn_changes_to(&mut self, scope: DiffScope, cx: &mut Context<Self>) {
+        if self.changes.read(cx).scope == scope {
+            return;
+        }
+        let scoped = self.scope_data(scope);
+        self.changes.update(cx, |c, cx| c.show_scoped(scope, scoped, cx));
+        self.folded_viewed.clear();
+        let diff = self.changes.read(cx).diff.clone();
+        self.fold_viewed(&diff, cx);
     }
 
     /// New data for `changed`: reload the diff only if that scope is on screen,
@@ -128,27 +217,42 @@ impl TaskView {
         }
     }
 
-    pub fn set_base(&mut self, base: String) {
+    /// The branch Changes → Branch is compared with, kept with the task.
+    pub fn set_base(&mut self, base: String, cx: &mut Context<Self>) {
         *self.base_override.lock().unwrap() = Some(base);
         let _ = self.refresh_tx.try_send(());
+        cx.emit(TaskEvent::Changed);
+    }
+
+    /// The one picked before, as long as it is there: a branch deleted since
+    /// (its task merged) leaves the project's own base. One picked while git
+    /// was asked stays.
+    pub(super) fn restore_base(&mut self, base: String, cx: &mut Context<Self>) {
+        let root = self.root.clone();
+        cx.spawn(async move |this, cx| {
+            let (there, base) = cx.background_spawn(async move { (git::is_commit(&root, &base), base) }).await;
+            if there {
+                let _ = this.update(cx, |this, _| {
+                    let mut picked = this.base_override.lock().unwrap();
+                    if picked.is_none() {
+                        *picked = Some(base);
+                        let _ = this.refresh_tx.try_send(());
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// The branch picked to compare with, for the task's session.
+    pub(super) fn picked_base(&self) -> Option<String> {
+        self.base_override.lock().unwrap().clone()
     }
 
     /// Puts the selected scope's files into the Changes diff.
     pub(super) fn show_scope(&mut self, cx: &mut Context<Self>) {
         let counts = (self.uncommitted_diff.len(), self.branch_diff.len());
-        let scope = self.changes.read(cx).scope;
-        let (files, lines) = match scope {
-            DiffScope::Uncommitted => (self.uncommitted_diff.clone(), self.uncommitted_lines.clone()),
-            DiffScope::Branch => (self.branch_diff.clone(), self.branch_lines.clone()),
-        };
-        let hunks = match scope {
-            DiffScope::Uncommitted => self.uncommitted_hunks.clone(),
-            DiffScope::Branch => self.branch_hunks.clone(),
-        };
-        let keys = match scope {
-            DiffScope::Uncommitted => self.uncommitted_keys.clone(),
-            DiffScope::Branch => self.branch_keys.clone(),
-        };
+        let Scoped { files, lines, hunks, keys } = self.scope_data(self.changes.read(cx).scope);
         let diff = self.changes.read(cx).diff.clone();
         // The same diff a moment later: it stays where it is read.
         diff.update(cx, |state, cx| {

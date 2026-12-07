@@ -327,6 +327,19 @@ fn diff_args() -> Vec<&'static str> {
     args
 }
 
+/// One file's patch with all of the file around its changes, for the diff of
+/// the worktree against `rev`: the lines a diff folds are there to open.
+/// `paths`: a renamed file's both.
+pub fn whole_file_patch(root: &Path, rev: &str, paths: &[&str]) -> Option<String> {
+    let mut args = vec!["--literal-pathspecs", "diff", rev];
+    args.extend(diff_args());
+    // After the usual three: the last one counts.
+    args.push("--unified=100000000");
+    args.push("--");
+    args.extend_from_slice(paths);
+    git(root, &args)
+}
+
 /// Uncommitted changes against HEAD, untracked files included, as one patch.
 pub fn working_patch(root: &Path) -> String {
     let untracked = git(root, &["ls-files", "--others", "--exclude-standard", "-z"]).unwrap_or_default();
@@ -704,6 +717,8 @@ pub struct BranchInfo {
     pub behind_base: u32,
     pub last_hash: String,
     pub last_subject: String,
+    /// HEAD's whole hash.
+    pub oid: String,
     /// The last commit is on the remote already: amending it would rewrite
     /// what others may have.
     pub head_pushed: bool,
@@ -1257,6 +1272,7 @@ pub fn refresh(root: &Path, picked: Option<String>, light: bool, known: &mut Kno
         return refresh_plain_folder(root, known);
     }
     let Status { mut info, oid, states, untracked, changed, mut ignored } = parse_status(&raw);
+    info.oid = oid.clone();
     ignored.retain(|path| !is_junk(path));
 
     // Every file: the tracked ones and, from the status, those that are new.
@@ -2704,6 +2720,44 @@ pub fn pull_safe(root: &Path) -> Result<String, String> {
 }
 
 #[cfg(test)]
+mod line_change_tests {
+    #[test]
+    fn changes_are_read_by_file_with_both_sides() {
+        let patch = "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -3 +3,2 @@ fn a()\n-x\n+y\n+z\n@@ -10,2 +11,0 @@\n-p\n-q\n\
+diff --git a/gone.rs b/gone.rs\n--- a/gone.rs\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-a\n-b\n\
+diff --git a/ünï code.rs b/ünï code.rs\n--- a/ünï code.rs\n+++ b/ünï code.rs\n@@ -0,0 +1 @@\n+new\n";
+        let found = super::parse_line_changes(patch);
+        assert_eq!(found["src/a.rs"], vec![[3, 1, 3, 2], [10, 2, 11, 0]]);
+        assert_eq!(found["gone.rs"], vec![[1, 2, 0, 0]]);
+        assert_eq!(found["ünï code.rs"], vec![[0, 0, 1, 1]]);
+    }
+
+    /// As git writes them: a name with a space, and one a glob would take for others.
+    #[test]
+    fn changes_are_read_as_git_writes_them() {
+        let dir = std::env::temp_dir().join(format!("ideae-line-changes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| assert!(std::process::Command::new("git").args(args).current_dir(&dir).output().unwrap().status.success(), "{args:?}");
+        git(&["init", "-q", "-b", "main"]);
+        let lines: String = (1..=20).map(|n| format!("{n}\n")).collect();
+        for name in ["a b.rs", "[x].rs", "x.rs"] {
+            std::fs::write(dir.join(name), &lines).unwrap();
+        }
+        git(&["add", "."]);
+        git(&["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "base"]);
+        let changed = lines.replacen("\n5\n", "\nfive\nand more\n", 1);
+        for name in ["a b.rs", "x.rs"] {
+            std::fs::write(dir.join(name), &changed).unwrap();
+        }
+        let found = super::line_changes(&dir, &["a b.rs".into(), "[x].rs".into()]);
+        assert_eq!(found.get("a b.rs"), Some(&vec![[5, 1, 5, 2]]), "{found:?}");
+        assert!(!found.contains_key("x.rs"), "[x].rs is a name, not a glob: {found:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
 mod snapshot_tests {
     use super::{discard, restore, run, snapshot};
 
@@ -2848,6 +2902,26 @@ mod pull_tests {
         super::follow_upstream(&b).unwrap();
         assert!(b.join("note.txt").is_file() && b.join("z.txt").is_file(), "yours rebased onto theirs");
         assert_eq!(super::git(&b, &["rev-list", "--count", "@{u}..HEAD"]).map(|n| n.trim().to_string()).as_deref(), Some("1"));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// A task's branch is compared with another task's first: those come
+    /// before the newer branches no task is on, its own and the checkout's
+    /// are not among them; a branch deleted is no commit any more.
+    #[test]
+    fn other_tasks_branches_come_first() {
+        let base = setup("bases");
+        let b = base.join("b");
+        sh(&b, "git worktree add -q -b DEV-1 ../one; git worktree add -q -b DEV-2 ../two
+            git branch tenant/old; git checkout -q -b tenant/new; echo n > n.txt; git add .; GIT_COMMITTER_DATE=2030-01-01T00:00:00 git commit -qm new; git checkout -q main");
+        let (tasks, rest) = super::bases(&base.join("one"));
+        assert_eq!(tasks, ["DEV-2"]);
+        assert_eq!(rest.first().map(String::as_str), Some("tenant/new"), "the rest newest first: {rest:?}");
+        assert!(rest.contains(&"DEV-1".to_string()) && rest.contains(&"main".to_string()) && rest.contains(&"origin/main".to_string()), "{rest:?}");
+        assert!(super::is_commit(&b, "DEV-2"));
+        sh(&b, "git worktree remove ../two; git branch -qD DEV-2");
+        assert!(!super::is_commit(&b, "DEV-2"));
+        assert_eq!(super::bases(&base.join("one")).0, Vec::<String>::new());
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -3578,6 +3652,42 @@ pub fn work_of(root: &Path, rev: &str, file: Option<&str>) -> Option<(String, St
     Some((git(root, &args)?, base))
 }
 
+/// Where the worktree's text of each of `paths` differs from HEAD's: each
+/// change as `git diff -U0` heads it, [old start, old count, new start, new
+/// count]. A file not changed is not in it.
+pub fn line_changes(root: &Path, paths: &[String]) -> std::collections::HashMap<String, Vec<[u32; 4]>> {
+    let mut args = vec!["--literal-pathspecs", "diff", "--no-color", "--no-ext-diff", "-U0", "HEAD", "--"];
+    args.extend(paths.iter().map(String::as_str));
+    parse_line_changes(&git(root, &args).unwrap_or_default())
+}
+
+fn parse_line_changes(patch: &str) -> std::collections::HashMap<String, Vec<[u32; 4]>> {
+    let mut found: std::collections::HashMap<String, Vec<[u32; 4]>> = std::collections::HashMap::new();
+    let (mut old_path, mut path) = (None::<&str>, None::<String>);
+    for line in patch.lines() {
+        // A name with a space ends with a tab there.
+        if let Some(rest) = line.strip_prefix("--- ") {
+            old_path = rest.trim_end_matches('\t').strip_prefix("a/");
+        } else if let Some(rest) = line.strip_prefix("+++ ") {
+            // A file removed here is named on the old side only.
+            path = rest.trim_end_matches('\t').strip_prefix("b/").or(old_path).map(str::to_string);
+        } else if let (Some(head), Some(path)) = (line.strip_prefix("@@ -"), &path) {
+            let Some((ranges, _)) = head.split_once(" @@") else { continue };
+            let Some((old, new)) = ranges.split_once(" +") else { continue };
+            let range = |r: &str| -> Option<(u32, u32)> {
+                match r.split_once(',') {
+                    Some((start, count)) => Some((start.parse().ok()?, count.parse().ok()?)),
+                    None => Some((r.parse().ok()?, 1)),
+                }
+            };
+            if let (Some((a, b)), Some((c, d))) = (range(old), range(new)) {
+                found.entry(path.clone()).or_default().push([a, b, c, d]);
+            }
+        }
+    }
+    found
+}
+
 pub fn diff_against(root: &Path, rev: &str, file: Option<&str>) -> String {
     let mut args = vec!["diff", rev];
     args.extend(diff_args());
@@ -3595,6 +3705,26 @@ pub fn branches(root: &Path) -> Vec<String> {
         .filter(|b| !b.is_empty() && !b.ends_with("/HEAD") && *b != "origin")
         .map(str::to_string)
         .collect()
+}
+
+/// The most of the other branches `bases` lists: any other is typed in as
+/// a branch, tag or commit.
+const BASES_MOST: usize = 300;
+
+/// What a task's branch can be compared with: the branches other tasks are
+/// on (worktrees of the repository, its own checkout and this one aside),
+/// then the newest of the rest, each newest first.
+pub fn bases(root: &Path) -> (Vec<String>, Vec<String>) {
+    let own = git(root, &["symbolic-ref", "--short", "-q", "HEAD"]).map(|b| b.trim().to_string()).unwrap_or_default();
+    let tasks: std::collections::HashSet<String> = worktrees(root).into_iter().skip(1).map(|w| w.branch).filter(|b| *b != own).collect();
+    let (tasks, mut rest): (Vec<String>, Vec<String>) = branches(root).into_iter().partition(|b| tasks.contains(b));
+    rest.truncate(BASES_MOST);
+    (tasks, rest)
+}
+
+/// Whether `rev` names a commit there is: a branch not deleted since.
+pub fn is_commit(root: &Path, rev: &str) -> bool {
+    git(root, &["rev-parse", "--verify", "-q", &format!("{rev}^{{commit}}")]).is_some_and(|hash| !hash.trim().is_empty())
 }
 
 pub(crate) fn git_status(root: &Path, args: &[&str]) -> Result<String, String> {
@@ -4171,8 +4301,12 @@ impl TakenNames {
 
 /// Where a task's branch left its base.
 pub fn fork_point(root: &Path) -> Option<String> {
-    let base = base_ref(root)?;
-    git(root, &["merge-base", "HEAD", &base]).map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+    fork_of(root, &base_ref(root)?)
+}
+
+/// Where HEAD left `base`, the one a diff of the branch is against.
+pub fn fork_of(root: &Path, base: &str) -> Option<String> {
+    git(root, &["merge-base", "HEAD", base]).map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
 }
 
 /// What a task changed since `base` (the commit it was made from; where

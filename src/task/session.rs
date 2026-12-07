@@ -83,7 +83,9 @@ impl TaskView {
             expanded: self.expanded.iter().map(|e| e.to_string()).collect(),
             review: self.changes.read(cx).review.clone(),
             viewed: self.viewed.clone(),
+            branch_viewed: self.branch_viewed.clone(),
             bookmarks: self.all_bookmarks(cx),
+            base: self.picked_base(),
             kept: self.kept.clone(),
             side_panel: self.side[0].map_or(0, |pane| pane as u8),
             side_closed: self.side[0].is_none(),
@@ -199,6 +201,10 @@ impl TaskView {
         self.attach_questions_in_front(window, cx);
         self.expanded = session.expanded.iter().map(|e| SharedString::from(e.clone())).collect();
         self.viewed = session.viewed.clone();
+        self.branch_viewed = session.branch_viewed.clone();
+        if let Some(base) = session.base.clone() {
+            self.restore_base(base, cx);
+        }
         let review = session.review.clone();
         self.changes.update(cx, |c, cx| {
             c.review = review;

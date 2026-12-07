@@ -608,6 +608,22 @@ requests to start from. While presenting, a request as it went is not shown.
   as it was, "still open": it moves to where the code is now and goes again
   with the next Send. Remove changed takes those you have looked at; × is
   done with one.
+  A comment is added with Ctrl+Enter (Cmd+Enter on macOS too); Enter is a
+  new line.
+- A request's open review threads are under their lines in Changes and at
+  their line's end in the editor (a click opens the thread there), each with
+  Reply, Resolve (through `gh` or `glab`) and Open. One that is not in the
+  code (outdated, on a removed line) is in the list of `PR #N · K threads ▾`,
+  which opens its page.
+- In a diff, a gap between changes has arrows for more lines above or below
+  (Settings → Git → Lines per arrow) and names where the code after it is,
+  `Class > method()`; the file read has its header at the top, and the file
+  list beside the diff follows it. Tint of changed lines sets how strongly
+  they are colored.
+- Viewed folds a file and goes on to the next one not viewed; Branch keeps
+  its own marks, and Mark all viewed marks every file at once. ▾ beside
+  Branch is typed into, other tasks' branches first; the branch picked is
+  kept with the task.
 - A task follows its branch: renamed (`git branch -m`) or grown into a new
   one by its agent, the new name is the task's. Left on another branch that
   was there before, or detached, the task says so once its agent's turn is

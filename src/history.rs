@@ -64,7 +64,7 @@ pub struct HistoryView {
     selected: Option<usize>,
     /// HEAD when the list was loaded; a new commit reloads it.
     head: String,
-    diff: Entity<DiffState>,
+    pub(crate) diff: Entity<DiffState>,
     /// First changed line per file of the commit shown, for "open".
     first_lines: Rc<std::collections::HashMap<String, u32>>,
     scroll: UniformListScrollHandle,
@@ -118,7 +118,7 @@ impl HistoryView {
     }
 
     pub fn new(root: PathBuf, task: WeakEntity<TaskView>, cx: &mut Context<Self>) -> Self {
-        let diff = cx.new(|cx| DiffState::new([], cx).with_mode(DiffMode::Unified));
+        let diff = cx.new(|cx| DiffState::new([], cx).with_mode(DiffMode::Unified).with_file_frames(crate::state::air()));
         cx.observe(&diff, |_, _, cx| cx.notify()).detach();
         // The commit shown, read again with whitespace left out or put back.
         let _whitespace = cx.observe_global::<crate::task::DiffWhitespace>(|this: &mut Self, cx| {
@@ -533,6 +533,7 @@ impl HistoryView {
         let graph = self.graph.as_ref().map(|g| (g.rows.clone(), g.lanes, g.filter.own_only));
         let found = self.graph.as_ref().and_then(|g| g.found.clone());
         let palette = palette(cx);
+        let air = crate::state::air();
         v_flex()
             .map(|list| match graph {
                 // The graph is a table: it takes most of the width.
@@ -660,6 +661,9 @@ impl HistoryView {
                                         });
                                         let dim = found.as_ref().is_some_and(|f| f.binary_search(&ix).is_err());
                                         return commit_menu(ix, commit, graph_row(ix, commit, row, *lanes, palette, selected == Some(ix), dim, jump, owner, cx));
+                                    }
+                                    if air {
+                                        return commit_menu(ix, commit, air_card(ix, commit, selected == Some(ix), owner, cx));
                                     }
                                     let item = ListItem::new(ix)
                                         .selected(selected == Some(ix))
@@ -889,11 +893,16 @@ impl Render for HistoryView {
                         )
                     })
                     .child(
-                        div().flex_1().min_h_0().child(crate::task::with_file_list(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            // Air: as Changes, the files' frames on the darker ground, off its edges.
+                            .when(crate::state::air(), |diff| diff.bg(cx.theme().muted).px(px(12.)).pt(px(8.)))
+                            .child(crate::task::with_file_list(
                             &self.diff,
                             "commit-file-list",
                             // Wrapped: unwrapped rows lose the vertical scrollbar here.
-                            Diff::new(&self.diff)
+                            crate::task::marked(Diff::new(&self.diff))
                                 .binary_content({
                                     // A commit's two sides are both in git.
                                     let root = self.root.clone();
@@ -1028,6 +1037,64 @@ fn graph_row(
         .on_click(move |_, _, cx| {
             let _ = owner.update(cx, |this, cx| this.select(ix, cx));
         })
+        .into_any_element()
+}
+
+/// Air: a commit as the sidebar's cards are, of their sizes (its zoom in): its subject over its hash,
+/// author and date, round corners and room round it, the one shown filled.
+fn air_card(ix: usize, commit: &git::Commit, selected: bool, owner: WeakEntity<HistoryView>, cx: &App) -> AnyElement {
+    use crate::sidebar::{AIR_CARD_GAP, AIR_CARD_PAD, AIR_RADIUS, sidebar_px};
+    let at = |v: f32| sidebar_px(v, cx);
+    let muted = cx.theme().muted_foreground;
+    div()
+        .w_full()
+        .pt(at(AIR_CARD_GAP))
+        .px(at(8.))
+        .child(
+            v_flex()
+                .id(("commit-card", ix))
+                .w_full()
+                .px(at(12.))
+                .py(at(AIR_CARD_PAD))
+                .rounded(px(AIR_RADIUS))
+                .cursor_pointer()
+                .when(selected, |card| card.bg(cx.theme().accent))
+                .hover(|card| card.bg(cx.theme().accent.opacity(0.5)))
+                .child(
+                    h_flex()
+                        .h(at(20.))
+                        .gap_1p5()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(at(13.))
+                                .line_height(at(20.))
+                                .when(selected, |s| s.font_weight(FontWeight::MEDIUM))
+                                // A merge has seldom anything to read: dimmer.
+                                .when(commit.merge, |s| s.text_color(muted))
+                                .child(commit.subject.clone()),
+                        )
+                        .children(ref_badges(ix, commit, cx)),
+                )
+                .child(
+                    h_flex()
+                        .h(at(16.))
+                        .gap_2()
+                        .min_w_0()
+                        .text_size(at(11.))
+                        .line_height(at(16.))
+                        .text_color(muted)
+                        .child(div().flex_none().font_family(cx.theme().mono_font_family.clone()).child(commit.short.clone()))
+                        .child(div().flex_1().min_w_0().truncate().child(commit.author.clone()))
+                        .child(div().flex_none().child(commit.date.clone())),
+                )
+                .on_click(move |_, _, cx| {
+                    let _ = owner.update(cx, |this, cx| this.select(ix, cx));
+                }),
+        )
         .into_any_element()
 }
 

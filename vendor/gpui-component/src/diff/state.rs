@@ -51,12 +51,44 @@ pub(crate) enum DisplayRow {
         modified: Option<usize>,
         changed: bool,
     },
+    /// ideae patch: past the last change, the lines the patch does not
+    /// have, asked for below it.
+    Tail {
+        file: usize,
+    },
 }
+
+/// ideae patch: a file's frame in the list: its header's row, its last row,
+/// the room above its header and whether it is folded.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct FileFrame {
+    pub(crate) header: usize,
+    pub(crate) last: usize,
+    pub(crate) gap: Pixels,
+    pub(crate) collapsed: bool,
+}
+
+/// ideae patch: the room above a framed file: the first (none: the room over
+/// it is the toolbar's card's), any other (the room between all of Air's
+/// cards), a folded one after a folded one (a list of them kept close).
+pub(crate) const FRAME_GAP_FIRST: Pixels = px(0.);
+pub(crate) const FRAME_GAP: Pixels = px(10.);
+pub(crate) const FRAME_GAP_FOLDED: Pixels = px(4.);
+
+/// ideae patch: how many lines an up or down disclosure reveals in every
+/// diff, as the application's settings say.
+#[derive(Clone, Copy, Debug)]
+pub struct DiffExpansionLines(pub usize);
+impl gpui::Global for DiffExpansionLines {}
+
+/// ideae patch: the unchanged lines a patch the application reads has around
+/// each change (`git diff --unified=3`).
+pub(crate) const PATCH_CONTEXT: usize = 3;
 
 impl DisplayRow {
     pub(crate) fn file(&self) -> usize {
         match self {
-            Self::File(file) | Self::Notice(file) => *file,
+            Self::File(file) | Self::Notice(file) | Self::Tail { file } => *file,
             Self::Hunk { file, .. }
             | Self::Fold { file, .. }
             | Self::Conflict { file, .. }
@@ -92,6 +124,30 @@ pub enum DiffEvent {
     /// The user resolved a merge conflict, or undid its resolution; read it
     /// with [`DiffState::conflict_resolution`].
     ConflictResolved(SharedString, usize),
+    /// ideae patch: more of a file's unchanged lines are asked for, above the
+    /// hunk beginning at the one-based original `line`, which the patch does
+    /// not have: give the file with them ([`DiffState::replace_file`]), then
+    /// open them ([`DiffState::expand_context_above`]).
+    MoreContext { path: SharedString, line: usize, how: MoreContext },
+}
+
+/// ideae patch: which of the unchanged lines above a hunk are asked for: the
+/// last ones (just above it), the first (just below the hunk before) or all.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MoreContext {
+    Up,
+    Down,
+    All,
+}
+
+impl From<MoreContext> for FoldExpansion {
+    fn from(how: MoreContext) -> Self {
+        match how {
+            MoreContext::Up => FoldExpansion::Up,
+            MoreContext::Down => FoldExpansion::Down,
+            MoreContext::All => FoldExpansion::All,
+        }
+    }
 }
 
 /// Inputs that determine row heights and content width.
@@ -196,6 +252,17 @@ impl SelectedLines {
     }
 }
 
+/// ideae patch: a file's place on the scrollbar (`DiffState::file_marks`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FileMark {
+    /// Where its rows begin and end, as shares of all the rows.
+    pub start: f32,
+    pub end: f32,
+    pub folded: bool,
+    /// Marked by the application: viewed.
+    pub marked: bool,
+}
+
 /// Retained focus, viewport, context expansion and selection for a
 /// [`super::Diff`] showing one or more files of a patch.
 ///
@@ -209,6 +276,16 @@ pub struct DiffState {
     mode: DiffMode,
     context_lines: Option<usize>,
     expansion_lines: usize,
+    // ideae patch: hunk rows offer the lines the patch does not have (`DiffEvent::MoreContext`).
+    more_context: bool,
+    // ideae patch: each file's start marked on the vertical scrollbar.
+    file_marks: bool,
+    /// ideae patch: each file in a frame of its own (`FileFrame`).
+    file_frames: bool,
+    frames: Rc<Vec<FileFrame>>,
+    /// ideae patch: files the application marks (viewed), their marks on the
+    /// scrollbar of their own color.
+    marked_files: HashSet<SharedString>,
     min_collapsed_lines: usize,
     expanded: Vec<Vec<Range<usize>>>,
     collapsed: HashSet<SharedString>,
@@ -226,11 +303,17 @@ pub struct DiffState {
     /// ideae patch: the change a review by keys is at, marked apart from
     /// the selection.
     current_lines: Option<DiffLineRange>,
+    /// ideae patch: the file of the reader's cursor: the one last clicked
+    /// in (a line's number or its text) or moved to by keys. A file gone to
+    /// from a list of files clears it.
+    hand: Option<SharedString>,
     selection_anchor: Option<DiffLinePosition>,
     selection_cursor: Option<DiffLinePosition>,
     selecting: bool,
     presentation_options: PresentationOptions,
     syntax_highlighter: Option<DiffSyntaxHighlighter>,
+    /// ideae patch: where a file's declarations come from.
+    structure_source: Option<super::DiffStructureSource>,
     presentations: Vec<Option<Arc<FilePresentation>>>,
     /// ideae patch: what each file was given as by `update_files`, 0 for none.
     keys: Vec<u64>,
@@ -313,6 +396,17 @@ impl DiffState {
                     if !state.selection.has_local_selection(cx) {
                         match event {
                             TextSelectionEvent::SelectionChanged(Some(_)) => {
+                                // ideae patch: the file of the text clicked in is the one at hand.
+                                let entity = Some(state.selection.entity_id());
+                                let file = state
+                                    .selection
+                                    .snapshot(cx)
+                                    .filter(|snapshot| snapshot.cursor().entity_id() == entity)
+                                    .and_then(|snapshot| snapshot.cursor().content_key())
+                                    .map(|key| decode_key(key.value()).0);
+                                if let Some(path) = file.and_then(|file| state.files.get(file)).map(|file| file.path().clone()) {
+                                    state.hand = Some(path);
+                                }
                                 let changed = state.selected_lines.take().is_some();
                                 // A new text gesture ends the previous gutter anchor.
                                 state.selection_anchor = None;
@@ -347,6 +441,11 @@ impl DiffState {
             mode: DiffMode::Unified,
             context_lines: Some(3),
             expansion_lines: 20,
+            more_context: false,
+            file_marks: false,
+            file_frames: false,
+            frames: Rc::default(),
+            marked_files: HashSet::new(),
             min_collapsed_lines: 2,
             collapsed: HashSet::new(),
             resolutions: HashMap::new(),
@@ -361,6 +460,7 @@ impl DiffState {
             geometry,
             selected_lines: None,
             current_lines: None,
+            hand: None,
             selection_anchor: None,
             selection_cursor: None,
             selecting: false,
@@ -370,6 +470,7 @@ impl DiffState {
                 syntax_max_line_length: 1000,
             },
             syntax_highlighter: None,
+            structure_source: None,
             viewport: Size::default(),
             layout: None,
             content_width: px(0.),
@@ -548,6 +649,146 @@ impl DiffState {
     pub fn expansion_lines(&self) -> usize {
         self.expansion_lines
     }
+    /// ideae patch: the lines a disclosure reveals: the application's for
+    /// every diff (`DiffExpansionLines`), else this one's own.
+    pub(crate) fn expansion_lines_in(&self, cx: &App) -> usize {
+        cx.try_global::<DiffExpansionLines>().map_or(self.expansion_lines, |lines| lines.0.max(1))
+    }
+    /// ideae patch: hunk rows offer the unchanged lines above them that the
+    /// patch does not have, asked for with [`DiffEvent::MoreContext`].
+    pub fn with_more_context(mut self, offered: bool) -> Self {
+        self.more_context = offered;
+        self
+    }
+    /// ideae patch: the declarations of each file, asked of `source` on a
+    /// background thread with its colours: each gap between its pieces tells
+    /// where the next one is (`Class > method()`).
+    pub fn with_structure_source(mut self, source: super::DiffStructureSource) -> Self {
+        self.structure_source = Some(source);
+        self
+    }
+    /// ideae patch: the declarations holding the one-based `line` of the
+    /// newer side of `path`, outermost first, once they are known.
+    pub fn breadcrumb(&self, path: &str, line: usize) -> Option<String> {
+        let file = self.file_ix(path)?;
+        self.presentations.get(file)?.as_ref()?.breadcrumb(line.checked_sub(1)? as u32)
+    }
+    /// ideae patch: whether the colours of `path` are ready.
+    pub fn is_presented(&self, path: &str) -> bool {
+        self.file_ix(path).and_then(|file| self.presentations.get(file)).is_some_and(Option::is_some)
+    }
+    /// ideae patch: whether `path` offers the lines below its last change.
+    pub fn offers_more_below(&self, path: &str) -> bool {
+        let Some(file) = self.file_ix(path) else { return false };
+        self.rows.iter().any(|row| matches!(row, DisplayRow::Tail { file: of } if *of == file))
+    }
+    pub(crate) fn more_context(&self) -> bool {
+        self.more_context
+    }
+
+    /// ideae patch: each file's start marked on the vertical scrollbar, a
+    /// folded one fainter: how many are above and below, and how long each is.
+    pub fn with_file_marks(mut self, shown: bool) -> Self {
+        self.file_marks = shown;
+        self
+    }
+
+    /// ideae patch: where each file's rows begin and end, as shares of all
+    /// the rows, whether it is folded and whether the application marks it
+    /// (viewed); none when not asked for or one file alone.
+    pub fn file_marks(&self) -> Vec<FileMark> {
+        if !self.file_marks || self.header_rows.len() < 2 || self.rows.is_empty() {
+            return Vec::new();
+        }
+        let all = self.rows.len() as f32;
+        let ends = self.header_rows.iter().skip(1).copied().chain([self.rows.len()]);
+        self.header_rows
+            .iter()
+            .zip(ends)
+            .zip(&self.files)
+            .map(|((&start, end), file)| FileMark {
+                start: start as f32 / all,
+                end: end as f32 / all,
+                folded: self.collapsed.contains(file.path()),
+                marked: self.marked_files.contains(file.path()),
+            })
+            .collect()
+    }
+
+    /// ideae patch: whether the application marks (viewed) every file.
+    pub fn all_marked(&self) -> bool {
+        !self.files.is_empty() && self.files.iter().all(|file| self.marked_files.contains(file.path()))
+    }
+
+    /// ideae patch: the files the application marks (viewed): theirs are
+    /// drawn of the accent's color on the scrollbar.
+    pub fn set_marked_files(&mut self, paths: HashSet<SharedString>, cx: &mut Context<Self>) {
+        if paths != self.marked_files {
+            self.marked_files = paths;
+            cx.notify();
+        }
+    }
+
+    /// ideae patch: how many rows of source lines `path` shows now, its
+    /// folds closed or opened.
+    pub fn shown_code_rows(&self, path: &str) -> usize {
+        let Some(file) = self.files.iter().position(|shown| shown.path().as_ref() == path) else { return 0 };
+        self.rows.iter().filter(|row| matches!(row, DisplayRow::Code { file: of, .. } if *of == file)).count()
+    }
+
+    /// ideae patch: the key `update_files` gave the file at `path`, while it is shown.
+    pub fn file_key(&self, path: &str) -> Option<u64> {
+        let ix = self.files.iter().position(|shown| shown.path().as_ref() == path)?;
+        self.keys.get(ix).copied()
+    }
+
+    /// ideae patch: `file` in place of the one at its path, its key kept (an
+    /// `update_files` with that key keeps it): the same file with more of its
+    /// unchanged lines, folded as the context says. False when it is not shown,
+    /// or no longer as it was when `file` was read (its key not `key` any more).
+    pub fn replace_file(&mut self, file: DiffFile, key: u64, cx: &mut Context<Self>) -> bool {
+        let Some(ix) = self.files.iter().position(|shown| shown.path() == file.path()) else { return false };
+        if self.keys.get(ix) != Some(&key) {
+            return false;
+        }
+        self.files[ix] = file.into_whole();
+        self.presentations[ix] = None;
+        // A round of colours of its own: the one that coloured the files
+        // before is done, and would not come back to this one.
+        self.presentation_generation += 1;
+        self.preparing = None;
+        self.expanded[ix] = Vec::new();
+        self.file_ixs = file_ixs(&self.files);
+        self.rebuild_at_anchor();
+        cx.notify();
+        true
+    }
+
+    /// ideae patch: opens the fold of `path` that ends just above its
+    /// one-based original `line`: its last lines, its first, or all of it.
+    pub fn expand_context_above(&mut self, path: &str, line: usize, how: MoreContext, cx: &mut Context<Self>) {
+        let Some(file) = self.files.iter().position(|shown| shown.path().as_ref() == path) else { return };
+        let document = &self.files[file];
+        let originals = document.lines(DiffSide::Original);
+        let Some(at) = document.pairs().iter().position(|pair| pair.original().and_then(|ix| originals.get(ix)).is_some_and(|source| source.line_number() == line)) else {
+            return;
+        };
+        // The fold ending above `line`, or, past the last change, the one
+        // that begins at it.
+        let fold = self.rows.iter().find_map(|row| match row {
+            DisplayRow::Fold { file: of, pairs } if *of == file && pairs.end == at => Some(pairs.clone()),
+            _ => None,
+        });
+        let fold = fold.or_else(|| {
+            self.rows.iter().find_map(|row| match row {
+                DisplayRow::Fold { file: of, pairs } if *of == file && pairs.start == at => Some(pairs.clone()),
+                _ => None,
+            })
+        });
+        if let Some(pairs) = fold {
+            self.expand_fold(file, pairs, how.into(), cx);
+        }
+    }
     pub fn min_collapsed_lines(&self) -> usize {
         self.min_collapsed_lines
     }
@@ -566,6 +807,9 @@ impl DiffState {
     /// ideae patch: the lines marked as the change at hand: a bar beside
     /// them, the selection left as it is.
     pub fn set_current_lines(&mut self, range: Option<DiffLineRange>, cx: &mut Context<Self>) {
+        if let Some(range) = &range {
+            self.hand = Some(range.path().clone());
+        }
         if self.current_lines != range {
             self.current_lines = range;
             cx.notify();
@@ -579,6 +823,53 @@ impl DiffState {
         self.collapsed.contains(path)
     }
 
+    /// ideae patch: the row of the header of the file `file`.
+    pub(crate) fn header_row(&self, file: usize) -> Option<usize> {
+        self.header_rows.get(file).copied()
+    }
+
+    /// ideae patch: each file in a frame of its own, a folded one's header
+    /// smaller and close to the next folded one.
+    pub fn with_file_frames(mut self, framed: bool) -> Self {
+        self.file_frames = framed;
+        self.rebuild(true);
+        self
+    }
+    /// ideae patch: as `with_file_frames`, on a diff already shown.
+    pub fn set_file_frames(&mut self, framed: bool, cx: &mut Context<Self>) {
+        if self.file_frames != framed {
+            self.file_frames = framed;
+            self.rebuild(true);
+            cx.notify();
+        }
+    }
+    pub(crate) fn file_frames(&self) -> bool {
+        self.file_frames
+    }
+    pub(crate) fn frames(&self) -> &Rc<Vec<FileFrame>> {
+        &self.frames
+    }
+    /// The frames of the files of rows just projected (`rows` of them).
+    fn frames_of(&self, rows: usize) -> Vec<FileFrame> {
+        if !self.file_frames {
+            return Vec::new();
+        }
+        let folded = |file: usize| self.files.get(file).is_some_and(|f| self.collapsed.contains(f.path()));
+        self.header_rows
+            .iter()
+            .enumerate()
+            .map(|(file, &header)| FileFrame {
+                header,
+                last: self.header_rows.get(file + 1).map_or(rows, |next| *next).saturating_sub(1),
+                gap: match file {
+                    0 => FRAME_GAP_FIRST,
+                    _ if folded(file) && folded(file - 1) => FRAME_GAP_FOLDED,
+                    _ => FRAME_GAP,
+                },
+                collapsed: folded(file),
+            })
+            .collect()
+    }
     pub(crate) fn rows(&self) -> &Rc<Vec<DisplayRow>> {
         &self.rows
     }
@@ -868,6 +1159,9 @@ impl DiffState {
         }
         self.selection_anchor = range.as_ref().map(DiffLineRange::start_position);
         self.selection_cursor = range.as_ref().map(DiffLineRange::end_position);
+        if let Some(range) = &range {
+            self.hand = Some(range.path().clone());
+        }
         self.selection.set_local_selection(range.is_some(), cx);
         self.selected_lines = range;
         cx.notify();
@@ -942,6 +1236,17 @@ impl DiffState {
         self.list.scroll_by(-(self.viewport.height / 3.).round());
     }
 
+    /// ideae patch: whether the line at `position` is among the lines shown (folded or not).
+    pub fn has_line(&self, position: &DiffLinePosition) -> bool {
+        self.line_index(position).is_some()
+    }
+
+    /// ideae patch: scrolls the view by `distance`, down when positive.
+    pub fn scroll_by(&mut self, distance: Pixels, cx: &mut Context<Self>) {
+        self.list.scroll_by(distance);
+        cx.notify();
+    }
+
     /// Scrolls to the header of the file at `path`, a [`DiffFile::path`].
     /// ideae patch: the file whose rows are at the top of the view.
     pub fn top_file(&self) -> Option<SharedString> {
@@ -949,7 +1254,31 @@ impl DiffState {
         self.files.get(row.file()).map(|file| file.path().clone())
     }
 
+    /// ideae patch: the file being read: the one of the cursor (see `hand`)
+    /// while any of it is in view, else the one at the top of the view.
+    pub fn file_at_hand(&self) -> Option<SharedString> {
+        self.hand.clone().filter(|path| self.file_in_view(path)).or_else(|| self.top_file())
+    }
+
+    /// ideae patch: whether a row of the file at `path` is in view.
+    fn file_in_view(&self, path: &str) -> bool {
+        let Some(file) = self.file_ix(path) else {
+            return false;
+        };
+        let Some(start) = self.header_rows.get(file).copied() else {
+            return false;
+        };
+        let end = self.header_rows.get(file + 1).copied().unwrap_or(self.rows.len());
+        let top = self.list.logical_scroll_top().item_ix;
+        if start <= top {
+            return top < end;
+        }
+        let view = self.list.viewport_bounds();
+        self.list.bounds_for_item(start).is_some_and(|row| row.top() < view.bottom())
+    }
+
     pub fn scroll_to_file(&mut self, path: &str, cx: &mut Context<Self>) {
+        self.hand = None;
         let Some(item_ix) = self
             .file_ix(path)
             .and_then(|file| self.header_rows.get(file).copied())
@@ -981,7 +1310,7 @@ impl DiffState {
         expansion: FoldExpansion,
         cx: &mut Context<Self>,
     ) {
-        let lines = self.expansion_lines;
+        let lines = self.expansion_lines_in(cx);
         let revealed = match expansion {
             FoldExpansion::All => pairs,
             FoldExpansion::Up => pairs.end.saturating_sub(lines).max(pairs.start)..pairs.end,
@@ -1336,6 +1665,7 @@ impl DiffState {
         cx: &mut Context<Self>,
     ) -> DiffLineRange {
         let range = range_between(&anchor, &cursor);
+        self.hand = Some(cursor.path().clone());
         let changed = self.selected_lines.as_ref() != Some(&range);
         self.selected_lines = Some(range.clone());
         self.selection_anchor = Some(anchor);
@@ -1404,6 +1734,7 @@ impl DiffState {
             DisplayRow::File(_)
             | DisplayRow::Notice(_)
             | DisplayRow::Hunk { .. }
+            | DisplayRow::Tail { .. }
             | DisplayRow::Conflict { .. } => self
                 .rows
                 .get(ix + 1)
@@ -1450,6 +1781,14 @@ impl DiffState {
             .enumerate()
             .filter_map(|(ix, row)| matches!(row, DisplayRow::File(_)).then_some(ix))
             .collect();
+        let frames = self.frames_of(rows.len());
+        // A header whose room above it changed (the file before folded or
+        // opened) is laid out again, though its row is the same.
+        let moved: Vec<usize> = match reset {
+            true => Vec::new(),
+            false => frames.iter().zip(self.frames.iter()).filter(|(now, was)| now.header == was.header && now.gap != was.gap).map(|(now, _)| now.header).collect(),
+        };
+        self.frames = Rc::new(frames);
         if reset {
             self.list.reset(rows.len());
         } else {
@@ -1466,6 +1805,9 @@ impl DiffState {
                 .splice(prefix..old.len() - suffix, rows.len() - prefix - suffix);
         }
         self.rows = Rc::new(rows);
+        for row in moved {
+            self.list.remeasure_items(row..row + 1);
+        }
         self.apply_row_height_hint();
     }
 
@@ -1510,6 +1852,10 @@ impl DiffState {
                     self.min_collapsed_lines,
                     &self.expanded[ix],
                 );
+                // ideae patch: lines may follow the last change: asked for below it.
+                if self.more_context && file.may_go_on(PATCH_CONTEXT) {
+                    rows.push(DisplayRow::Tail { file: ix });
+                }
             }
         }
         rows
@@ -1569,12 +1915,14 @@ impl DiffState {
         }
         let options = self.presentation_options;
         let custom = self.syntax_highlighter.clone();
+        let source = self.structure_source.clone();
         self.preparing = Some(generation);
         self._presentation = cx.spawn(async move |this, cx| {
             let mut highlighters = Some(SyntaxHighlighters::default());
             for (ix, file) in pending {
                 let mut moved = highlighters.take();
                 let custom = custom.clone();
+                let source = source.clone();
                 let (presentation, returned) = cx
                     .background_spawn(async move {
                         let presentation = FilePresentation::prepare(
@@ -1583,6 +1931,10 @@ impl DiffState {
                             moved.get_or_insert_default(),
                             custom.as_ref(),
                         );
+                        let presentation = match &source {
+                            Some(source) => presentation.with_structure(source(&file)),
+                            None => presentation,
+                        };
                         (presentation, moved)
                     })
                     .await;
@@ -1668,6 +2020,7 @@ fn source_rows(files: &[DiffFile], rows: &[DisplayRow]) -> Vec<FileRows> {
             DisplayRow::File(_)
             | DisplayRow::Notice(_)
             | DisplayRow::Hunk { .. }
+            | DisplayRow::Tail { .. }
             | DisplayRow::Conflict { .. } => {}
         }
     }

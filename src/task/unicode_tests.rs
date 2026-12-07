@@ -219,3 +219,12 @@ fn a_language_server_s_log_cuts_long_lines_at_a_character() {
         }
     }
 }
+
+#[test]
+fn a_review_thread_s_first_words_at_its_line_s_end() {
+    for at in places(TEXT) {
+        let thread = crate::pr::Thread { comments: vec![("ревьюер".into(), TEXT[at..].to_string())], ..Default::default() };
+        let shown = super::pr::thread_summary(&thread);
+        assert!(shown.chars().count() <= "💬 ревьюер: ".chars().count() + 61, "{shown}");
+    }
+}

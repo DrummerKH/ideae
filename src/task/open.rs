@@ -160,8 +160,8 @@ impl TaskView {
                         editor.update(cx, |state, cx| state.clear_hover_state(cx));
                     }
                 }
-                // The popup of a change follows its line as the editor scrolls.
-                if line != this.cursor_line || this.change_popup.is_some() {
+                // The popup of a change or a thread follows its line as the editor scrolls.
+                if line != this.cursor_line || this.change_popup.is_some() || this.thread_popup.is_some() {
                     let moved = line != this.cursor_line;
                     this.cursor_line = line;
                     if moved {
@@ -239,6 +239,8 @@ impl TaskView {
             _marks: Task::ready(()),
             change_runs: Rc::default(),
             change_popup: None,
+            pr_threads: self.pr_threads.shown.clone(),
+            thread_popup: None,
             doc_shown: None,
             problems_seen: 0,
             signature: None,
@@ -315,11 +317,18 @@ impl TaskView {
         // A click on the blame at the end of the cursor's line opens its commit.
         // Typed into, not reloaded from disk: a place for Last edit location.
         let edited = path.clone();
+        let thread_file = file.downgrade();
         cx.subscribe_in(&editor, window, move |this, editor, event: &InputEvent, window, cx| {
             if let InputEvent::InlayClick { id } = event
                 && let Some(hash) = id.strip_prefix(super::annotate::LINE_BLAME_ID)
             {
                 this.show_commit(hash, window, cx);
+            }
+            // A review thread at its line's end opens under the line.
+            if let InputEvent::InlayClick { id } = event
+                && let Some(thread) = id.strip_prefix(super::pr::PR_THREAD_ID)
+            {
+                let _ = thread_file.update(cx, |f, cx| f.open_thread_popup(thread, cx));
             }
             if let InputEvent::Change = event
                 && editor.read(cx).focus_handle(cx).is_focused(window)
@@ -340,6 +349,7 @@ impl TaskView {
         file.update(cx, |f, cx| {
             f.load_blame(cx);
             f.read_scopes(Duration::ZERO, cx);
+            f.show_pr_threads(cx);
         });
         let text = editor.read(cx).text().clone();
         self.attach_lsp(&path, text, &editor, &file, cx);

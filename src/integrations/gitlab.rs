@@ -138,7 +138,16 @@ impl CodeHost for GitLab {
 
     fn feedback(&self, _root: &Path, pr: &Pr) -> Result<Feedback, IntError> {
         let v = self.get(&format!("{}/merge_requests/{}/discussions?per_page=100", self.project(), pr.number))?;
-        Ok(parse_discussions(&v))
+        let head = self.get(&format!("{}/merge_requests/{}", self.project(), pr.number))?["sha"].as_str().unwrap_or_default().to_string();
+        Ok(parse_discussions(&v, &head, &pr.url))
+    }
+
+    fn reply(&self, _root: &Path, pr: &Pr, thread: &str, text: &str) -> Result<(), IntError> {
+        self.api("POST", &format!("{}/merge_requests/{}/discussions/{thread}/notes", self.project(), pr.number), &[("body", text)]).map(|_| ())
+    }
+
+    fn resolve(&self, _root: &Path, pr: &Pr, thread: &str) -> Result<(), IntError> {
+        self.api("PUT", &format!("{}/merge_requests/{}/discussions/{thread}", self.project(), pr.number), &[("resolved", "true")]).map(|_| ())
     }
 
     fn failed_ci_log(&self, _root: &Path, branch: &str) -> Result<(String, String), IntError> {
@@ -321,8 +330,8 @@ fn parse_listed_rest(v: &Value) -> Vec<ListedPr> {
 
 /// The discussions not resolved: on a line of the diff, a thread; on the
 /// request as a whole, a review's words.
-fn parse_discussions(v: &Value) -> Feedback {
-    let mut feedback = Feedback::default();
+fn parse_discussions(v: &Value, head: &str, url: &str) -> Feedback {
+    let mut feedback = Feedback { head: head.to_string(), ..Feedback::default() };
     for d in v.as_array().into_iter().flatten() {
         let notes: Vec<&Value> = d["notes"].as_array().into_iter().flatten().filter(|n| n["system"].as_bool() != Some(true)).collect();
         let Some(first) = notes.first() else { continue };
@@ -333,10 +342,16 @@ fn parse_discussions(v: &Value) -> Feedback {
         let position = &first["position"];
         match position["new_path"].as_str().or(position["old_path"].as_str()) {
             Some(path) => feedback.threads.push(Thread {
+                id: d["id"].as_str().unwrap_or_default().to_string(),
                 path: path.to_string(),
                 line: position["new_line"].as_u64().or(position["old_line"].as_u64()),
-                // GitLab tells it of the position, not of the thread: a diff since is not known here.
-                outdated: false,
+                left: position["new_line"].is_null() && !position["old_line"].is_null(),
+                // GitLab carries a position on to each new version while its line is there; one left
+                // at an older version is outdated.
+                outdated: position["head_sha"].as_str().is_some_and(|sha| !head.is_empty() && sha != head),
+                can_reply: true,
+                can_resolve: true,
+                url: first["id"].as_u64().map(|id| format!("{url}#note_{id}")).unwrap_or_default(),
                 hunk: String::new(),
                 comments: notes.iter().map(|n| (author(n), n["body"].as_str().unwrap_or_default().to_string())).collect(),
             }),
@@ -426,16 +441,23 @@ mod tests {
         let v: Value = serde_json::from_str(
             r#"[
             {"notes":[{"system":true,"body":"added 1 commit","resolvable":false}]},
-            {"notes":[{"resolvable":true,"resolved":false,"body":"rename this","author":{"username":"rev"},"position":{"new_path":"src/a.rs","new_line":7,"old_path":"src/a.rs","old_line":null}},
+            {"id":"d1","notes":[{"id":11,"resolvable":true,"resolved":false,"body":"rename this","author":{"username":"rev"},"position":{"new_path":"src/a.rs","new_line":7,"old_path":"src/a.rs","old_line":null,"head_sha":"c0ffee"}},
                       {"resolvable":true,"resolved":false,"body":"agreed","author":{"username":"me"}}]},
             {"notes":[{"resolvable":true,"resolved":true,"body":"done","author":{"username":"rev"},"position":{"new_path":"b.rs","new_line":1}}]},
-            {"notes":[{"resolvable":true,"resolved":false,"body":"Needs tests","author":{"username":"lead"}}]}
+            {"notes":[{"resolvable":true,"resolved":false,"body":"Needs tests","author":{"username":"lead"}}]},
+            {"id":"d2","notes":[{"id":12,"resolvable":true,"resolved":false,"body":"why gone?","author":{"username":"rev"},"position":{"new_path":"c.rs","new_line":null,"old_path":"c.rs","old_line":3,"head_sha":"c0ffee"}}]},
+            {"id":"d3","notes":[{"id":13,"resolvable":true,"resolved":false,"body":"old","author":{"username":"rev"},"position":{"new_path":"c.rs","new_line":9,"head_sha":"0ld"}}]}
         ]"#,
         )
         .unwrap();
-        let f = parse_discussions(&v);
-        assert_eq!(f.len(), 2);
+        let f = parse_discussions(&v, "c0ffee", "https://gitlab.example.com/g/s/a/-/merge_requests/9");
+        assert_eq!(f.len(), 4);
         assert_eq!((f.threads[0].path.as_str(), f.threads[0].line, f.threads[0].comments.len()), ("src/a.rs", Some(7), 2));
+        assert_eq!((f.threads[0].id.as_str(), f.threads[0].line_in_head(), f.head.as_str()), ("d1", Some(7), "c0ffee"));
+        assert_eq!(f.threads[0].url, "https://gitlab.example.com/g/s/a/-/merge_requests/9#note_11");
+        // A removed line's, and one left at an older version: not in the code.
+        assert_eq!((f.threads[1].left, f.threads[1].line_in_head()), (true, None));
+        assert_eq!((f.threads[2].outdated, f.threads[2].line_in_head()), (true, None));
         assert_eq!(f.reviews, vec![("lead".to_string(), "Needs tests".to_string())]);
     }
 

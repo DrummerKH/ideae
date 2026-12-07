@@ -425,6 +425,9 @@ impl TaskView {
         };
         // With the tabs listed in the side, a label over the pane instead of its row.
         let rowless = self.rowless();
+        if matches!(shown.and_then(|id| self.ix_of(id)).map(|ix| &self.tabs[ix].kind), Some(TabKind::Changes)) {
+            self.changes.read(cx).insets.set(self.pane_insets(pane));
+        }
         if !rowless {
             if let Some(TabKind::File(file)) = shown.and_then(|id| self.ix_of(id)).map(|ix| &self.tabs[ix].kind) {
                 file.read(cx).label_room.set(px(0.));

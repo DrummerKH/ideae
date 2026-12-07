@@ -13,8 +13,8 @@ mod state;
 pub use conflict::{DiffConflict, DiffConflictResolution};
 pub use document::{DiffFile, DiffFileStatus, DiffLinePosition, DiffLineRange, DiffSide};
 pub use parser::{DiffParseError, DiffParseOptions};
-pub use presentation::DiffInlineUnit;
-pub use state::{DiffEvent, DiffState};
+pub use presentation::{DiffDeclaration, DiffInlineUnit, DiffStructureSource};
+pub use state::{DiffEvent, DiffExpansionLines, DiffState, FileMark, MoreContext};
 
 use std::{collections::HashMap, rc::Rc, sync::Arc};
 
@@ -40,7 +40,7 @@ use actions::*;
 use conflict::ConflictPart;
 use presentation::FilePresentation;
 use selection::{CodeText, SelectionLayer};
-use state::{DisplayRow, FoldExpansion, LayoutKey, SelectedLines};
+use state::{DisplayRow, FileFrame, FoldExpansion, LayoutKey, SelectedLines};
 
 // Private: bindings serve the focused code body only.
 mod actions {
@@ -238,6 +238,9 @@ pub struct Diff {
     hunk_separator: DiffHunkSeparator,
     change_indicator: DiffChangeIndicator,
     change_background: bool,
+    change_tint: f32,
+    change_colors: Option<(Hsla, Hsla)>,
+    change_fills: Option<(Hsla, Hsla)>,
     soft_wrap: bool,
     code_font_size: Option<Pixels>,
     header: HeaderSlots,
@@ -269,6 +272,9 @@ impl Diff {
             hunk_separator: DiffHunkSeparator::default(),
             change_indicator: DiffChangeIndicator::default(),
             change_background: true,
+            change_tint: 0.12,
+            change_colors: None,
+            change_fills: None,
             soft_wrap: false,
             code_font_size: None,
             header: HeaderSlots::default(),
@@ -313,6 +319,24 @@ impl Diff {
     /// Tints changed lines. Default is true. Inline changes stay emphasized.
     pub fn change_background(mut self, value: bool) -> Self {
         self.change_background = value;
+        self
+    }
+    /// ideae patch: how strongly changed lines are tinted, as the opacity of
+    /// their color; 0.12 by default.
+    pub fn change_tint(mut self, opacity: f32) -> Self {
+        self.change_tint = opacity;
+        self
+    }
+    /// ideae patch: the colors of lines added and removed, for their bars,
+    /// tint and changed words; the theme's success and danger by default.
+    pub fn change_colors(mut self, added: Hsla, removed: Hsla) -> Self {
+        self.change_colors = Some((added, removed));
+        self
+    }
+    /// ideae patch: the colors the lines added and removed and their changed
+    /// words are tinted in, where not those of their bars.
+    pub fn change_fills(mut self, added: Hsla, removed: Hsla) -> Self {
+        self.change_fills = Some((added, removed));
         self
     }
     /// Wraps long lines at the column width instead of scrolling horizontally.
@@ -584,7 +608,8 @@ fn render_diff(
         row_height,
         gutter_width,
         rem,
-        expansion_lines: state.expansion_lines(),
+        expansion_lines: state.expansion_lines_in(cx),
+        more_context: state.more_context(),
         line_number: props.line_number,
         syntax_highlight: props.syntax_highlight,
         header_visible: props.header_visible,
@@ -592,6 +617,9 @@ fn render_diff(
         hunk_separator: props.hunk_separator,
         change_indicator: props.change_indicator,
         change_background: props.change_background,
+        change_tint: props.change_tint,
+        change_colors: props.change_colors,
+        change_fills: props.change_fills,
         soft_wrap,
         header: props.header,
         annotations: props.annotations.clone(),
@@ -606,9 +634,14 @@ fn render_diff(
         current: state.current_span(),
         geometry: state.geometry().clone(),
         state: cx.entity(),
+        frames: state.frames().clone(),
+        framed: state.file_frames(),
+        scrolled: (-state.horizontal_scroll().offset().x).max(px(0.)),
     });
     let rows = state.rows().clone();
     let scrollbar = state.list().clone();
+    // ideae patch: each file's start on the scrollbar.
+    let file_marks = state.file_marks();
     // ideae patch: room past the end, so the last file's header can come up
     // to the top, where scroll_to_file puts it. Less than the whole view: a
     // list padded all the way down draws no rows.
@@ -618,28 +651,68 @@ fn render_diff(
     // ideae patch: the header of the file under the top edge stays there
     // while its changes scroll past.
     let top = scrollbar.logical_scroll_top();
-    let sticky = rows
+    // ideae patch: once the next file's header has come up under it, that
+    // header shows itself instead: a file going out of view, a folded one
+    // above all, no longer hides the next one's.
+    let next_header_under = |file: usize| {
+        let next = state.header_row(file + 1)?;
+        Some(match (scrollbar.bounds_for_item(next), scrollbar.bounds_for_item(top.item_ix)) {
+            // A header's own height: its row may hold a picture too.
+            (Some(header), Some(first)) => header.top() - (first.top() + top.offset_in_item) < header.size.height.min(window.rem_size() * 2.5),
+            // Not measured yet, a file just folded: the next header right
+            // after the row at the top is that close.
+            _ => next == top.item_ix + 1,
+        })
+    };
+    // ideae patch: the room in a header's row above its band (the room between
+    // files): the header sticks once its band has reached the top, not while
+    // that band still shows under the one that sticks, the two overlapping.
+    let above_band = |file: usize| match state.file_frames() {
+        true => state.frames().get(file).map_or(px(0.), |frame| frame.gap),
+        false if file > 0 => window.rem_size(),
+        false => px(0.),
+    };
+    let sticky_file = rows
         .get(top.item_ix)
         .filter(|row| {
             props.header_visible
-                && !(matches!(row, DisplayRow::File(_)) && top.offset_in_item <= px(0.))
+                && !(matches!(row, DisplayRow::File(_)) && top.offset_in_item <= above_band(row.file()))
+                && next_header_under(row.file()) != Some(true)
         })
-        .map(|row| {
-            // This runs inside the state's own update, where the header
-            // cannot read the state for itself.
-            let collapsed = state.is_file_collapsed(state.files()[row.file()].path());
-            render_file_header(row.file(), Some(collapsed), &code, window, cx)
-        });
+        .map(|row| row.file());
+    let sticky = sticky_file.map(|file| {
+        // This runs inside the state's own update, where the header
+        // cannot read the state for itself.
+        let collapsed = state.is_file_collapsed(state.files()[file].path());
+        render_file_header(file, Some(collapsed), &code, window, cx)
+    });
+    // ideae patch: the files' frames, drawn over the list where its rows are.
+    let framed = state.file_frames() && has_rows;
+    let frames = state.frames().clone();
+    let framed_rows = rows.clone();
     let label = match state.files() {
         [file] => t!("Diff.Viewer", name = file.path().as_str()).to_string(),
         files => t!("Diff.ViewerFiles", count = files.len()).to_string(),
     };
+    let underlay = framed.then(|| {
+        let (list, rows, frames) = (scrollbar.clone(), framed_rows.clone(), frames.clone());
+        let theme = cx.theme();
+        let (ground, inside) = (theme.muted, theme.background);
+        gpui::canvas(|_, _, _| (), move |bounds, _, window, _| paint_grounds(&frame_boxes(&list, &rows, &frames, sticky_file, bounds), bounds, ground, inside, window))
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .left_0()
+            .right_0()
+    });
     let body = div()
         .id("diff-body")
         .relative()
         .min_h_0()
         .min_w_0()
         .flex_1()
+        // ideae patch: framed, the files' boxes on a darker ground, under the rows.
+        .children(underlay)
         .child(SelectionLayer::new(
             div()
                 .id("diff-horizontal")
@@ -681,14 +754,61 @@ fn render_diff(
                     .absolute()
                     .top_0()
                     .left_0()
-                    .right_0()
-                    .bg(cx.theme().background)
+                    // ideae patch: in a frame, short of the scrollbar's lane.
+                    .map(|this| if framed { this.right(SCROLLBAR_LANE) } else { this.right_0() })
+                    .bg(if framed { cx.theme().muted } else { cx.theme().background })
                     .block_mouse_except_scroll()
-                    .child(header),
+                    .child(header)
+                    .test_support(),
+            )
+        })
+        // ideae patch: each file in a frame of its own, its sides where the
+        // view's are whatever the code's width, the scrollbar's lane past it.
+        .when(framed, |this| {
+            let list = scrollbar.clone();
+            let rows = framed_rows.clone();
+            let frames = frames.clone();
+            let theme = cx.theme();
+            // The sidebar's blocks' line (`air_frame`): every frame of Air one.
+            let (line, ground) = (theme.foreground.opacity(0.14), theme.muted);
+            this.child(
+                gpui::canvas(|_, _, _| (), move |bounds, _, window, _| paint_frames(&frame_boxes(&list, &rows, &frames, sticky_file, bounds), bounds, line, ground, window))
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left_0()
+                    .right_0(),
+            )
+        })
+        // ideae patch: in the thumb's column under it, as an editor marks its
+        // changes, a pixel wider each side so as to show beside the thumb too,
+        // taking no clicks: a viewed file a bar of the accent's color as long
+        // as its rows (viewed ones in a row are one bar), any other a dash
+        // where it starts. The thumb is then always shown, for where you are
+        // among them.
+        .when(!file_marks.is_empty(), |this| {
+            let (ink, accent) = (cx.theme().muted_foreground, cx.theme().primary);
+            this.child(
+                div().absolute().top_0().bottom_0().right(px(3.)).w(px(8.)).children(file_marks.iter().map(|mark| {
+                    let place = div().absolute().left_0().right_0().top(gpui::relative(mark.start));
+                    match mark.marked {
+                        true => place.h(gpui::relative(mark.end - mark.start)).min_h(px(3.)).bg(accent),
+                        false => place.h(px(3.)).bg(ink.opacity(if mark.folded { 0.5 } else { 0.9 })),
+                    }
+                })),
             )
         })
         .when(has_rows, |this| {
-            this.child(Scrollbar::vertical(&scrollbar))
+            let mode = (!file_marks.is_empty()).then_some(crate::scroll::ScrollbarMode::Always);
+            // ideae patch: at the view's right edge, in a layer as large as
+            // the view. The list is as wide as the longest line when lines do
+            // not wrap, and the scrollbar, at the list's edge, was out of sight.
+            this.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .child(Scrollbar::vertical(&scrollbar).viewport_from_layout().when_some(mode, |bar, mode| bar.mode(mode))),
+            )
                 .when(!soft_wrap, |this| {
                     this.child(Scrollbar::horizontal(&horizontal))
                 })
@@ -836,8 +956,8 @@ fn render_diff(
         .bg(cx.theme().background)
         .text_color(cx.theme().foreground)
         .text_sm()
-        .border_1()
-        .border_color(cx.theme().border)
+        // ideae patch: framed, no line round the whole: each file has its frame.
+        .when(!state.file_frames(), |this| this.border_1().border_color(cx.theme().border))
         .child(body)
         .refine_style(&props.style)
         .into_any_element()
@@ -855,6 +975,12 @@ fn body_focused(state: &DiffState, window: &Window, cx: &mut Context<DiffState>)
 struct CodePresentation {
     files: Vec<DiffFile>,
     presentations: Vec<Option<Arc<FilePresentation>>>,
+    /// ideae patch: each file's frame, when files are framed.
+    frames: Rc<Vec<FileFrame>>,
+    framed: bool,
+    /// ideae patch: how far the code is scrolled to the left: a framed
+    /// file's header and gaps are moved back by it, to stay in its frame.
+    scrolled: Pixels,
     mode: DiffMode,
     content_width: Pixels,
     column_width: Pixels,
@@ -864,6 +990,8 @@ struct CodePresentation {
     gutter_width: Pixels,
     rem: Pixels,
     expansion_lines: usize,
+    // ideae patch: hunk rows offer the unchanged lines above them.
+    more_context: bool,
     line_number: bool,
     syntax_highlight: bool,
     header_visible: bool,
@@ -871,6 +999,9 @@ struct CodePresentation {
     hunk_separator: DiffHunkSeparator,
     change_indicator: DiffChangeIndicator,
     change_background: bool,
+    change_tint: f32,
+    change_colors: Option<(Hsla, Hsla)>,
+    change_fills: Option<(Hsla, Hsla)>,
     soft_wrap: bool,
     header: HeaderSlots,
     annotations: Rc<Annotations>,
@@ -995,6 +1126,7 @@ fn render_row(
         }
         DisplayRow::Hunk { file, hunk } => render_hunk_separator(*file, *hunk, &code, window, cx),
         DisplayRow::Fold { file, pairs } => render_fold(*file, pairs.clone(), &code, cx),
+        DisplayRow::Tail { file } => render_tail(*file, &code, cx),
         DisplayRow::Conflict {
             file,
             conflict,
@@ -1081,11 +1213,33 @@ fn render_hunk_separator(
                 let (original, modified) = (lines(DiffSide::Original), lines(DiffSide::Modified));
                 render(document, original, modified, window, cx)
             });
-            row.h_6()
-                .gap_2()
-                .child(div().flex_1().min_w_0().truncate().child(hunks[hunk].label().clone()))
-                .children(suffix)
-                .into_any_element()
+            // ideae patch: the unchanged lines above the hunk the patch does
+            // not have, asked for: the lines below the change before, those
+            // above this one, all of them when they are few.
+            let hidden = hunks[hunk].hidden_lines_before(hunk.checked_sub(1).map(|ix| &hunks[ix]));
+            let offered = code.more_context && hidden > 0;
+            let lines = code.expansion_lines;
+            let (path, line) = (document.path().clone(), hunks[hunk].original_start());
+            let ask = |how: MoreContext| -> Rc<dyn Fn(&mut App)> {
+                let (state, path) = (code.state.clone(), path.clone());
+                Rc::new(move |cx: &mut App| state.update(cx, |_, cx| cx.emit(DiffEvent::MoreContext { path: path.clone(), line, how })))
+            };
+            let mut arrows = Vec::new();
+            if offered && hidden > lines {
+                let upper = (hunk > 0).then(|| (ElementId::from(("more-context-down", hunk)), format!("{lines} more lines below the change before"), ask(MoreContext::Down)));
+                let lower = Some((ElementId::from(("more-context-up", hunk)), format!("{lines} more lines above this change"), ask(MoreContext::Up)));
+                arrows = gap_arrows(upper, lower, code.framed);
+            } else if offered {
+                arrows.push(GapArrow { id: ("more-context-all", hunk).into(), icon: IconName::ChevronsUpDown, told: format!("The {hidden} lines between the changes"), open: ask(MoreContext::All) });
+            }
+            let first = hunks[hunk].lines(DiffSide::Modified);
+            let place = (!first.is_empty())
+                .then(|| document.line_number(DiffSide::Modified, first.start))
+                .and_then(|line| breadcrumb(code, file, line))
+                .or_else(|| git_context(hunks[hunk].label()));
+            let all = (offered && hidden > lines).then(|| (ElementId::from(("more-context-every", hunk)), ask(MoreContext::All)));
+            let whole = offered.then(|| ask(MoreContext::All));
+            render_gap(("gap-hunk", hunk).into(), arrows, GapText { place, hidden: (hidden > 0).then_some(hidden), all, whole }, hidden > 0, suffix, code, cx)
         }
         DiffHunkSeparator::LineInfo => {
             let hidden = hunks[hunk].hidden_lines_before(hunk.checked_sub(1).map(|ix| &hunks[ix]));
@@ -1116,51 +1270,295 @@ fn render_fold(
         .map_or(0..document.pairs().len(), |hunk| hunk.pairs());
     let lines = code.expansion_lines;
     let partial = pairs.len() > lines;
-    let expand = |id: (&'static str, usize), expansion: FoldExpansion| {
-        let state = code.state.clone();
-        let pairs = pairs.clone();
-        Button::new(id)
-            .ghost()
-            .xsmall()
-            .w_auto()
-            .text_color(cx.theme().muted_foreground)
-            .on_click(move |_, _, cx| {
-                state.update(cx, |state, cx| {
-                    state.expand_fold(file, pairs.clone(), expansion, cx)
-                })
-            })
+    let expand = |expansion: FoldExpansion| -> Rc<dyn Fn(&mut App)> {
+        let (state, pairs) = (code.state.clone(), pairs.clone());
+        Rc::new(move |cx: &mut App| state.update(cx, |state, cx| state.expand_fold(file, pairs.clone(), expansion, cx)))
     };
-    h_flex()
-        .w_full()
-        .h_6()
-        .px_2()
-        .gap_1()
-        .bg(cx.theme().muted.opacity(0.35))
-        .when(partial && pairs.start > hunk.start, |this| {
-            this.child(
-                expand(("expand-down", pairs.start), FoldExpansion::Down)
-                    .icon(IconName::ArrowDown)
-                    .accessibility_label(t!("Diff.ExpandBelow", count = lines).to_string()),
-            )
+    // ideae patch: as a gap between changes: its arrows one over another,
+    // where the source below it is, how many lines it holds (all of them at
+    // a click on that).
+    let (down, up) = (partial && pairs.start > hunk.start, partial && pairs.end < hunk.end);
+    let upper = down.then(|| (ElementId::from(("expand-down", pairs.start)), t!("Diff.ExpandBelow", count = lines).to_string(), expand(FoldExpansion::Down)));
+    let lower = up.then(|| (ElementId::from(("expand-up", pairs.start)), t!("Diff.ExpandAbove", count = lines).to_string(), expand(FoldExpansion::Up)));
+    let mut arrows = gap_arrows(upper, lower, code.framed);
+    if !down && !up {
+        arrows.push(GapArrow { id: ("expand", pairs.start).into(), icon: IconName::ChevronsUpDown, told: t!("Diff.ExpandLines", count = pairs.len()).to_string(), open: expand(FoldExpansion::All) });
+    }
+    let below = document.pairs().get(pairs.end..).into_iter().flatten().take(lines.max(1)).find_map(|pair| pair.modified());
+    let place = below.map(|ix| document.line_number(DiffSide::Modified, ix)).and_then(|line| breadcrumb(code, file, line));
+    let all = (down || up).then(|| (ElementId::from(("expand", pairs.start)), expand(FoldExpansion::All)));
+    let whole = Some(expand(FoldExpansion::All));
+    render_gap(("gap-fold", pairs.start).into(), arrows, GapText { place, hidden: Some(pairs.len()), all, whole }, true, None, code, cx)
+}
+
+/// ideae patch: past the last change, where lines may follow that the patch
+/// does not have: an arrow for those below it.
+fn render_tail(file: usize, code: &CodePresentation, cx: &App) -> AnyElement {
+    let document = &code.files[file];
+    let Some(last) = document.hunks().last() else { return div().into_any_element() };
+    let (state, path, line) = (code.state.clone(), document.path().clone(), last.original_end());
+    let ask = |how: MoreContext| -> Rc<dyn Fn(&mut App)> {
+        let (state, path) = (state.clone(), path.clone());
+        Rc::new(move |cx: &mut App| state.update(cx, |_, cx| cx.emit(DiffEvent::MoreContext { path: path.clone(), line, how })))
+    };
+    let told = format!("{} more lines below the last change", code.expansion_lines);
+    let arrows = gap_arrows(Some((ElementId::from(("more-context-below", file)), told, ask(MoreContext::Down))), None, code.framed);
+    render_gap(("gap-tail", file).into(), arrows, GapText { place: None, hidden: None, all: None, whole: Some(ask(MoreContext::All)) }, true, None, code, cx)
+}
+
+/// ideae patch: the width of a file's frame.
+const FRAME_LINE: Pixels = px(1.);
+/// ideae patch: the corners of a frame's boxes and of its header's surface.
+const FRAME_RADIUS: Pixels = px(5.);
+/// ideae patch: a framed file's header, open and folded alike: as high as the
+/// application's bars.
+const HEAD_HEIGHT: Pixels = px(32.);
+/// ideae patch: the scrollbar's lane right of the frames, the view's ground: code scrolled under it is not seen.
+const SCROLLBAR_LANE: Pixels = px(16.);
+
+/// ideae patch: where each framed file's box is in the view, as the list laid them out this frame, top and
+/// bottom: from its header (or the top of the view, its header stuck there) to its last row.
+fn frame_boxes(list: &gpui::ListState, rows: &[DisplayRow], frames: &[FileFrame], sticky: Option<usize>, view: gpui::Bounds<Pixels>) -> Vec<(Pixels, Pixels)> {
+    let mut boxes = Vec::new();
+    let top = list.logical_scroll_top();
+    let Some(first) = rows.get(top.item_ix).map(DisplayRow::file) else { return boxes };
+    for (file, frame) in frames.iter().enumerate().skip(first) {
+        let stuck = sticky == Some(file);
+        let listed = list.bounds_for_item(frame.header).map(|header| header.top() + frame.gap);
+        let begins = match listed {
+            Some(at) if !stuck || at >= view.top() => at,
+            _ if stuck => view.top(),
+            Some(at) => at,
+            None if frame.header <= top.item_ix => view.top() - FRAME_RADIUS - FRAME_LINE,
+            None => break,
+        };
+        if begins >= view.bottom() {
+            break;
+        }
+        let ends = match list.bounds_for_item(frame.last) {
+            Some(last) => last.bottom(),
+            None if frame.last < top.item_ix => continue,
+            None => view.bottom() + FRAME_RADIUS + FRAME_LINE,
+        };
+        if ends > begins {
+            boxes.push((begins, ends));
+        }
+    }
+    boxes
+}
+
+/// ideae patch: under the rows, the view's ground and each file's box on it, round.
+fn paint_grounds(boxes: &[(Pixels, Pixels)], view: gpui::Bounds<Pixels>, ground: Hsla, inside: Hsla, window: &mut Window) {
+    window.paint_quad(gpui::fill(view, ground));
+    let right = view.right() - SCROLLBAR_LANE;
+    let clip = gpui::ContentMask { bounds: gpui::Bounds::from_corners(view.origin, point(right, view.bottom())) };
+    window.with_content_mask(Some(clip), |window| {
+        for &(from, to) in boxes {
+            let bounds = gpui::Bounds::from_corners(point(view.left(), from), point(right, to));
+            window.paint_quad(gpui::quad(bounds, FRAME_RADIUS, inside, px(0.), gpui::transparent_black(), gpui::BorderStyle::Solid));
+        }
+    });
+}
+
+/// ideae patch: over the rows, each file's frame, round, cut where the view ends; the
+/// scrollbar's lane its ground.
+fn paint_frames(boxes: &[(Pixels, Pixels)], view: gpui::Bounds<Pixels>, line: Hsla, ground: Hsla, window: &mut Window) {
+    let right = view.right() - SCROLLBAR_LANE;
+    window.paint_quad(gpui::fill(gpui::Bounds::from_corners(point(right, view.top()), view.bottom_right()), ground));
+    let clip = gpui::ContentMask { bounds: gpui::Bounds::from_corners(view.origin, point(right, view.bottom())) };
+    window.with_content_mask(Some(clip), |window| {
+        for &(from, to) in boxes {
+            let bounds = gpui::Bounds::from_corners(point(view.left(), from), point(right, to));
+            window.paint_quad(gpui::quad(bounds, FRAME_RADIUS, gpui::transparent_black(), FRAME_LINE, line, gpui::BorderStyle::Solid));
+        }
+    });
+}
+
+/// ideae patch: a gap's arrows, top to bottom: `upper` gives the piece above the gap
+/// more of what follows it, `lower` the piece below more of what comes before it. In a
+/// frame each points at the piece it gives more to (↑ the upper, ↓ the lower); else
+/// where that piece grows (↓ the upper, over ↑ the lower).
+fn gap_arrows(upper: Option<(ElementId, String, Rc<dyn Fn(&mut App)>)>, lower: Option<(ElementId, String, Rc<dyn Fn(&mut App)>)>, framed: bool) -> Vec<GapArrow> {
+    let (up_icon, down_icon) = if framed { (IconName::ArrowUp, IconName::ArrowDown) } else { (IconName::ArrowDown, IconName::ArrowUp) };
+    [upper.map(|a| (a, up_icon)), lower.map(|a| (a, down_icon))]
+        .into_iter()
+        .flatten()
+        .map(|((id, told, open), icon)| GapArrow { id, icon, told, open })
+        .collect()
+}
+
+/// ideae patch: a way into a gap: an arrow in the line numbers' column.
+struct GapArrow {
+    id: ElementId,
+    icon: IconName,
+    told: String,
+    open: Rc<dyn Fn(&mut App)>,
+}
+
+/// ideae patch: what a gap says: where the source after it is, how many
+/// lines it holds, and a click on that count opening them all.
+struct GapText {
+    place: Option<String>,
+    hidden: Option<usize>,
+    all: Option<(ElementId, Rc<dyn Fn(&mut App)>)>,
+    /// A click on the gap itself, away from its arrows and actions: all of it.
+    whole: Option<Rc<dyn Fn(&mut App)>>,
+}
+
+/// ideae patch: a gap between the pieces of a file shown, or past the last
+/// one: its arrows one over another in the line numbers' column, a wavy line
+/// across the rest, broken by what it says, and the application's actions of
+/// the hunk below it at the end. `cut`: lines are left out there; two hunks
+/// that touch have a row of their actions without a wave.
+fn render_gap(id: ElementId, arrows: Vec<GapArrow>, text: GapText, cut: bool, suffix: Option<AnyElement>, code: &CodePresentation, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let (ink, background, hover, strong) = (theme.muted_foreground, theme.background, theme.list_hover, theme.foreground);
+    let numbers = if code.mode == DiffMode::Unified { code.gutter_width * 2. } else { code.gutter_width };
+    // Framed: a row of a hunk's actions alone, nothing left out above it,
+    // lower. Else as high as its arrows. Their order is `gap_arrows`'.
+    let framed = code.framed;
+    let height = match framed {
+        true if cut => px(34.),
+        true => px(26.),
+        false if arrows.len() > 1 => px(30.),
+        false => px(22.),
+    };
+    // ideae patch: one arrow alone takes the gap's whole height, a target as large as the row.
+    let alone = arrows.len() == 1;
+    let arrows = arrows.into_iter().map(|arrow| {
+        let GapArrow { id, icon, told, open } = arrow;
+        div()
+            .id(id)
+            .w_full()
+            .map(|arrow| if alone { arrow.h_full() } else { arrow.h(px(15.)) })
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .text_color(ink)
+            .hover(|this| this.bg(hover).text_color(strong))
+            .child(Icon::new(icon).xsmall())
+            .tooltip(move |window, cx| crate::tooltip::Tooltip::new(told.clone()).build(window, cx))
+            .on_click(move |_, _, cx| open(cx))
+    });
+    let wave = cut.then(|| {
+        let color = if framed { background.blend(strong.opacity(0.22)) } else { ink.opacity(0.6) };
+        gpui::canvas(|_, _, _| (), move |bounds, _, window, _| {
+            let mid = bounds.top() + bounds.size.height / 2.;
+            let (half, rise) = (px(3.), px(2.));
+            let mut path = gpui::PathBuilder::stroke(px(1.));
+            path.move_to(point(bounds.left(), mid));
+            let (mut x, mut up) = (bounds.left(), true);
+            while x < bounds.right() {
+                let next = x + half * 2.;
+                path.curve_to(point(next, mid), point(x + half, if up { mid - rise * 2. } else { mid + rise * 2. }));
+                (x, up) = (next, !up);
+            }
+            if let Ok(path) = path.build() {
+                window.paint_path(path, color);
+            }
         })
-        .when(partial && pairs.end < hunk.end, |this| {
-            this.child(
-                expand(("expand-up", pairs.start), FoldExpansion::Up)
-                    .icon(IconName::ArrowUp)
-                    .accessibility_label(t!("Diff.ExpandAbove", count = lines).to_string()),
-            )
-        })
-        .child(
-            expand(("expand", pairs.start), FoldExpansion::All)
-                .icon(if partial {
-                    IconName::ChevronsUpDown
-                } else {
-                    IconName::ChevronDown
-                })
-                .label(t!("Diff.UnchangedLines", count = pairs.len()).to_string())
-                .accessibility_label(t!("Diff.ExpandLines", count = pairs.len()).to_string()),
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .left_0()
+        .right_0()
+    });
+    let GapText { place, hidden, all, whole } = text;
+    // ideae patch: framed and split, what it says again at the start of the
+    // right half, over its own code: the place is the newer side's anyway.
+    let again = (framed && code.mode == DiffMode::Split).then(|| (place.clone(), hidden, whole.clone())).and_then(|(place, hidden, whole)| {
+        let place = place?;
+        Some(
+            h_flex()
+                .id("gap-again")
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(gpui::relative(0.5))
+                .right_0()
+                .pl(code.gutter_width + px(24.))
+                .min_w_0()
+                .items_center()
+                .child(div().min_w_0().truncate().px_1().bg(background).child(place))
+                .children(hidden.map(|hidden| div().flex_none().px_1().bg(background).text_color(strong.opacity(0.75)).child(format!("{hidden} lines"))))
+                .when_some(whole, |again, open| again.cursor_pointer().on_click(move |_, _, cx| open(cx))),
         )
+    });
+    let count = hidden.map(|hidden| {
+        let words = format!("{hidden} lines");
+        match all {
+            Some((id, open)) => div()
+                .id(id)
+                .flex_none()
+                .px_1()
+                .bg(background)
+                .when(framed, |this| this.text_color(strong.opacity(0.75)))
+                .cursor_pointer()
+                .hover(|this| this.text_color(strong))
+                .child(words)
+                .tooltip(move |window, cx| crate::tooltip::Tooltip::new(format!("All the {hidden} lines")).build(window, cx))
+                // Not again by the gap's own click, under it.
+                .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    open(cx)
+                })
+                .into_any_element(),
+            None => div().flex_none().px_1().bg(background).when(framed, |this| this.text_color(strong.opacity(0.75))).child(words).into_any_element(),
+        }
+    });
+    // Framed, the wave a little way before what it says, as after it.
+    let says = h_flex()
+        .relative()
+        .h_full()
+        .min_w_0()
+        .items_center()
+        .map(|row| if framed { row.pl(px(24.)) } else { row.pl_2() })
+        .when_some(place, |row, place| row.child(div().min_w_0().truncate().px_1().bg(background).child(place)))
+        .children(count);
+    h_flex()
+        .id(id)
+        .relative()
+        .w_full()
+        .when(code.framed && code.viewport_width > px(0.), |row| row.ml(code.scrolled).max_w(code.viewport_width - SCROLLBAR_LANE - FRAME_LINE))
+        .h(height)
+        .text_xs()
+        .text_color(ink)
+        .when(framed, |row| row.hover(|row| row.bg(hover.opacity(0.35))))
+        .child(v_flex().flex_none().w(numbers).h_full().justify_center().children(arrows))
+        .child(
+            div()
+                .id("gap-body")
+                .relative()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .children(wave)
+                .child(says)
+                // ideae patch: a click on the gap, not on an arrow, opens both ways: all of it.
+                .when_some(whole, |body, open| {
+                    body.cursor_pointer()
+                        .tooltip(|window, cx| crate::tooltip::Tooltip::new("Show the lines hidden here").build(window, cx))
+                        .on_click(move |_, _, cx| open(cx))
+                }),
+        )
+        // Under the hunk's actions, which keep their place at the end.
+        .children(again)
+        .when_some(suffix, |row, suffix| row.child(h_flex().flex_none().h_full().items_center().pl_1().pr_3().bg(background).child(suffix)))
         .into_any_element()
+}
+
+/// ideae patch: the declarations holding the one-based `line` of the newer
+/// side, once the file's are known.
+fn breadcrumb(code: &CodePresentation, file: usize, line: usize) -> Option<String> {
+    code.presentations.get(file)?.as_ref()?.breadcrumb(line.checked_sub(1)? as u32)
+}
+
+/// ideae patch: what git says after a hunk's `@@ … @@`: the line its
+/// heuristics take for the one holding it.
+fn git_context(label: &str) -> Option<String> {
+    let context = label.splitn(3, "@@").nth(2)?.trim();
+    (!context.is_empty()).then(|| context.to_string())
 }
 
 /// The heading of one part of a conflict, with the resolution commands on
@@ -1274,9 +1672,20 @@ fn render_file_header(
     let content = if let Some(render) = &code.header.content {
         render(document, window, cx)
     } else {
-        let name: SharedString = match (document.original_path(), document.modified_path()) {
-            (Some(old), Some(new)) if old != new => format!("{old} → {new}").into(),
-            _ => document.path().clone(),
+        let (name, renamed): (SharedString, bool) = match (document.original_path(), document.modified_path()) {
+            (Some(old), Some(new)) if old != new => (format!("{old} → {new}").into(), true),
+            _ => (document.path().clone(), false),
+        };
+        // ideae patch: framed, the file's name stands out of its folder: the folder muted, the name bright.
+        let title = match name.rfind('/') {
+            Some(slash) if code.framed && !renamed => {
+                let runs = vec![
+                    (0..slash + 1, HighlightStyle { color: Some(foreground), ..Default::default() }),
+                    (slash + 1..name.len(), HighlightStyle { color: Some(cx.theme().foreground), ..Default::default() }),
+                ];
+                div().min_w_0().truncate().font_medium().child(gpui::StyledText::new(name).with_highlights(runs))
+            }
+            _ => div().min_w_0().truncate().font_medium().child(name),
         };
         let slot = |render: &Option<FileRenderer>, window: &mut Window, cx: &mut App| {
             render.as_ref().map(|render| render(document, window, cx))
@@ -1305,7 +1714,7 @@ fn render_file_header(
                     .min_w_0()
                     .flex_1()
                     .gap_2()
-                    .child(div().min_w_0().truncate().font_medium().child(name))
+                    .child(title)
                     .when_some(title_suffix, |this, suffix| {
                         this.child(div().flex_shrink_0().child(suffix))
                     }),
@@ -1332,18 +1741,31 @@ fn render_file_header(
     let name = document.path().clone();
     v_flex()
         .id("file-header")
+        // ideae patch: in the list, as wide as the view, not as the widest
+        // line: its counts, status and the application's buttons stay in it.
         .w_full()
-        .when(file > 0 && !sticky, |this| this.border_t_1())
-        .border_b_1()
-        .border_color(border)
+        .when(!sticky && code.viewport_width > px(0.), |this| this.max_w(code.viewport_width - if code.framed { SCROLLBAR_LANE } else { px(0.) }))
+        // ideae patch: framed, the room its frame says above it (a folded file's lower), its header on a band of
+        // its own, the step of every head of Air: a project's, a card's; the line under it as faint as the frame's.
+        .map(|this| match code.frames.get(file).filter(|_| code.framed) {
+            Some(frame) => this.when(!sticky, |this| this.pt(frame.gap).ml(code.scrolled)),
+            None => this.when(file > 0 && !sticky, |this| this.border_t_1()).border_b_1().border_color(border),
+        })
         .child(
             h_flex()
                 .w_full()
                 .min_w_0()
-                .pl_1()
-                .pr_3()
-                .py_1()
                 .gap_1()
+                .map(|band| match code.framed {
+                    true => band
+                        .h(HEAD_HEIGHT)
+                        .px_3()
+                        .bg(cx.theme().background.blend(cx.theme().foreground.opacity(0.06)))
+                        .rounded_t(FRAME_RADIUS)
+                        .border_color(cx.theme().foreground.opacity(0.14))
+                        .map(|band| if collapsed { band.rounded_b(FRAME_RADIUS) } else { band.border_b_1() }),
+                    false => band.pl_1().pr_3().py_1(),
+                })
                 .child(
                     Button::new("collapse-file")
                         .ghost()
@@ -1373,6 +1795,7 @@ fn render_file_header(
             let shown = code.binary_content.clone().and_then(|render| render(document, code.mode == DiffMode::Split, window, cx));
             this.children(shown.map(|shown| div().w(code.viewport_width).child(shown)))
         })
+        .test_support()
         .into_any_element()
 }
 
@@ -1627,7 +2050,7 @@ fn line_highlights(
     ix: usize,
     changed: bool,
     selected: bool,
-    status: Hsla,
+    tint: Hsla,
     code: &CodePresentation,
     cx: &App,
 ) -> Vec<(std::ops::Range<usize>, HighlightStyle)> {
@@ -1644,7 +2067,7 @@ fn line_highlights(
             (
                 range,
                 HighlightStyle {
-                    background_color: Some(status.opacity(0.3)),
+                    background_color: Some(tint.opacity(0.3)),
                     ..Default::default()
                 },
             )
@@ -1739,9 +2162,15 @@ fn code_line(
     let status = if conflict_part.is_some() {
         conflict_tint(conflict_part, cx)
     } else if side == DiffSide::Original {
-        cx.theme().danger
+        code.change_colors.map_or(cx.theme().danger, |(_, removed)| removed)
     } else {
-        cx.theme().success
+        code.change_colors.map_or(cx.theme().success, |(added, _)| added)
+    };
+    // ideae patch: the line's tint and its changed words', of a color of its
+    // own where one is given.
+    let fill = match code.change_fills {
+        Some((added, removed)) if conflict_part.is_none() => if side == DiffSide::Original { removed } else { added },
+        _ => status,
     };
     let selected = code.is_selected(file, side, ix)
         || (code.mode == DiffMode::Unified
@@ -1750,7 +2179,7 @@ fn code_line(
                 .iter()
                 .flatten()
                 .any(|(side, ix)| ix.is_some_and(|ix| code.is_selected(file, *side, ix))));
-    let highlights = line_highlights(file, side, ix, changed, selected, status, &code, cx);
+    let highlights = line_highlights(file, side, ix, changed, selected, fill, &code, cx);
     // An unchanged Unified row shows one source line for both sides; follow
     // the side a text selection started on so its offsets stay consistent.
     let (text_side, text_ix) = if code.mode == DiffMode::Unified
@@ -1844,8 +2273,21 @@ fn code_line(
         .font_family(cx.theme().mono_font_family.clone())
         .text_size(code.font_size)
         .line_height(code.row_height)
-        .when(changed && code.change_background, |this| {
-            this.bg(status.opacity(0.12))
+        .when(changed && code.change_background && !code.framed, |this| {
+            this.bg(fill.opacity(code.change_tint))
+        })
+        // ideae patch: in a frame, the fill under the code alone, the line's
+        // number bare and its bar before it, short of the row's right end.
+        .when(changed && code.change_background && code.framed, |this| {
+            this.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left(px(8.) + gutters_width + px(6.))
+                    .right(px(8.))
+                    .bg(fill.opacity(code.change_tint)),
+            )
         })
         .when(selected, |this| this.bg(cx.theme().selection))
         // ideae patch: the change at hand, a bar at the row's left edge.

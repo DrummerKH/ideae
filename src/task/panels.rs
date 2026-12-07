@@ -461,11 +461,12 @@ impl TaskView {
     }
 
     /// Air: the head of the tab a pane shows, under its tabs: the agent's line, a question's, a file's path and
-    /// its language server. None for a tab that has no more to say than its name.
+    /// its language server, the Changes toolbar. None for a tab that has no more to say than its name.
     pub(super) fn render_head(&self, pane: Pane, cx: &mut Context<Self>) -> Option<AnyElement> {
         let ix = self.shown_in(pane).and_then(|id| self.ix_of(id))?;
         let tab = &self.tabs[ix];
         match (&tab.kind, tab.agent) {
+            (TabKind::Changes, _) => Some(self.changes.update(cx, |changes, cx| changes.render_head(cx))),
             (TabKind::File(file), _) => Some(file.update(cx, |file, cx| file.render_header(true, cx))),
             (TabKind::Binary(binary), _) => {
                 let binary = binary.read(cx);

@@ -77,15 +77,30 @@ impl PrState {
 }
 
 /// One review thread: where it is and what was said in it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Thread {
+    /// The host's id of it, what a reply or Resolve names.
+    pub id: String,
     pub path: String,
     pub line: Option<u64>,
+    /// On the old side of the diff: a line the request removes.
+    pub left: bool,
     /// The code moved on since; the comment may not apply any more.
     pub outdated: bool,
+    pub can_reply: bool,
+    pub can_resolve: bool,
+    /// Where it is on the host's page.
+    pub url: String,
     pub hunk: String,
     /// (author, text), oldest first.
     pub comments: Vec<(String, String)>,
+}
+
+impl Thread {
+    /// Its line in the request's last commit, when it is on one there.
+    pub fn line_in_head(&self) -> Option<u64> {
+        self.line.filter(|_| !self.outdated && !self.left)
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -94,6 +109,8 @@ pub struct Feedback {
     /// (author, text) of reviews with a body that asked for changes or
     /// commented.
     pub reviews: Vec<(String, String)>,
+    /// The request's last commit, which the threads' lines are of.
+    pub head: String,
 }
 
 impl Feedback {
@@ -164,6 +181,16 @@ pub fn by_number(root: &Path, number: u64) -> Option<(Pr, String)> {
 /// Its unresolved review threads and asking reviews. Off the UI thread.
 pub fn feedback(root: &Path, pr: &Pr) -> Option<Feedback> {
     code_host(root).and_then(|host| host.feedback(root, pr)).ok()
+}
+
+/// Answers thread `thread` of the request with `text`. Off the UI thread.
+pub fn reply(root: &Path, pr: &Pr, thread: &str, text: &str) -> Result<(), String> {
+    code_host(root).and_then(|host| host.reply(root, pr, thread, text)).map_err(|e: IntError| e.to_string())
+}
+
+/// Marks thread `thread` of the request resolved. Off the UI thread.
+pub fn resolve(root: &Path, pr: &Pr, thread: &str) -> Result<(), String> {
+    code_host(root).and_then(|host| host.resolve(root, pr, thread)).map_err(|e: IntError| e.to_string())
 }
 
 /// The latest failed CI run of `branch`: its address and its log's end.

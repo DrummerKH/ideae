@@ -118,7 +118,7 @@ fn air_head(label: impl IntoElement, count: Option<usize>, cx: &App) -> Div {
 }
 
 /// `spx` in pixels: as large as the sidebar draws it, its zoom and the window's text size in.
-fn sidebar_px(px_at_16: f32, cx: &App) -> Pixels {
+pub(crate) fn sidebar_px(px_at_16: f32, cx: &App) -> Pixels {
     cx.theme().font_size * (px_at_16 / 16. * crate::zoom::sidebar_factor(cx))
 }
 
@@ -133,13 +133,13 @@ pub(crate) fn air_inset(cx: &App) -> Pixels {
 const AIR_BAR: f32 = 32.;
 
 /// Air: a card's room above and below its two lines.
-const AIR_CARD_PAD: f32 = 2.;
+pub(crate) const AIR_CARD_PAD: f32 = 2.;
 /// Air: the room above a card, wider than between its own two lines; a head above the first takes it back
 /// (a margin below it less than nothing).
-const AIR_CARD_GAP: f32 = 6.;
+pub(crate) const AIR_CARD_GAP: f32 = 6.;
 
 /// Air: the corners of a project's block and of a card in it; of the search.
-const AIR_RADIUS: f32 = 5.;
+pub(crate) const AIR_RADIUS: f32 = 5.;
 const AIR_RADIUS_SMALL: f32 = 4.;
 
 
