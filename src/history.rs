@@ -118,7 +118,7 @@ impl HistoryView {
     }
 
     pub fn new(root: PathBuf, task: WeakEntity<TaskView>, cx: &mut Context<Self>) -> Self {
-        let diff = cx.new(|cx| DiffState::new([], cx).with_mode(DiffMode::Unified).with_file_frames(crate::state::air()));
+        let diff = cx.new(|cx| DiffState::new([], cx).with_mode(DiffMode::Unified).with_file_frames(crate::style::look().plates));
         cx.observe(&diff, |_, _, cx| cx.notify()).detach();
         // The commit shown, read again with whitespace left out or put back.
         let _whitespace = cx.observe_global::<crate::task::DiffWhitespace>(|this: &mut Self, cx| {
@@ -533,7 +533,7 @@ impl HistoryView {
         let graph = self.graph.as_ref().map(|g| (g.rows.clone(), g.lanes, g.filter.own_only));
         let found = self.graph.as_ref().and_then(|g| g.found.clone());
         let palette = palette(cx);
-        let air = crate::state::air();
+        let cards = crate::style::look().cards;
         v_flex()
             .map(|list| match graph {
                 // The graph is a table: it takes most of the width.
@@ -662,7 +662,7 @@ impl HistoryView {
                                         let dim = found.as_ref().is_some_and(|f| f.binary_search(&ix).is_err());
                                         return commit_menu(ix, commit, graph_row(ix, commit, row, *lanes, palette, selected == Some(ix), dim, jump, owner, cx));
                                     }
-                                    if air {
+                                    if cards {
                                         return commit_menu(ix, commit, air_card(ix, commit, selected == Some(ix), owner, cx));
                                     }
                                     let item = ListItem::new(ix)
@@ -897,7 +897,7 @@ impl Render for HistoryView {
                             .flex_1()
                             .min_h_0()
                             // Air: as Changes, the files' frames on the darker ground, off its edges.
-                            .when(crate::state::air(), |diff| diff.bg(cx.theme().muted).px(px(12.)).pt(px(8.)))
+                            .when(crate::style::look().plates, |diff| diff.bg(cx.theme().muted).px(px(12.)).pt(px(8.)))
                             .child(crate::task::with_file_list(
                             &self.diff,
                             "commit-file-list",

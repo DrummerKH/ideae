@@ -129,7 +129,7 @@ pub fn marked(diff: Diff) -> Diff {
     use gpui_kit::component::diff::DiffChangeIndicator;
     let fill = crate::state::with_settings(|s| s.diff_fill);
     let diff = diff.change_background(fill > 0).change_tint(fill as f32 / 100.);
-    match crate::state::air() {
+    match crate::style::look().change_bars {
         true => diff.change_indicator(DiffChangeIndicator::Bars).change_colors(CHANGE_ADDED, CHANGE_REMOVED).change_fills(CHANGE_ADDED_FILL, CHANGE_REMOVED_FILL),
         false => diff,
     }
@@ -360,8 +360,8 @@ impl DiffTab {
         // As the Changes tab shows diffs: in the mode chosen there.
         let mode = if crate::state::with_settings(|s| s.diff_unified) { DiffMode::Unified } else { DiffMode::Split };
         let _whitespace = cx.observe_global::<DiffWhitespace>(|this, cx| this.reload(cx));
-        let air = crate::state::air();
-        Self { what: what.into(), root, diff: cx.new(|cx| DiffState::new(files, cx).with_mode(mode).with_file_marks(true).with_file_frames(air)), source, _reload: None, _whitespace }
+        let plates = crate::style::look().plates;
+        Self { what: what.into(), root, diff: cx.new(|cx| DiffState::new(files, cx).with_mode(mode).with_file_marks(true).with_file_frames(plates)), source, _reload: None, _whitespace }
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
@@ -411,7 +411,7 @@ impl Render for DiffTab {
             )
             // Wrapped: unwrapped, the two sides share the longest line's width.
             // Air: as Changes, the files' frames on the darker ground, off its edges.
-            .child(div().flex_1().min_h_0().when(crate::state::air(), |diff| diff.bg(cx.theme().muted).px(px(16.)).pt(px(10.))).child(with_file_list(
+            .child(div().flex_1().min_h_0().when(crate::style::look().plates, |diff| diff.bg(cx.theme().muted).px(px(16.)).pt(px(10.))).child(with_file_list(
                 &self.diff,
                 "diff-file-list",
                 marked(Diff::new(&self.diff)).line_number(true).soft_wrap(true).code_font_size(crate::zoom::size(crate::zoom::Kind::Changes, cx)).binary_content({

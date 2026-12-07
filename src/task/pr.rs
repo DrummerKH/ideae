@@ -58,12 +58,12 @@ const THREADS_STALE: Duration = Duration::from_secs(300);
 /// The request's open review threads, read for this worktree.
 #[derive(Default)]
 pub(super) struct PrThreads {
-    /// What they were read for: the request, its count of open feedback,
+    /// What they were read for: the request, its count of open threads,
     /// and HEAD.
     read_for: Option<(u64, usize, String)>,
     read_at: Option<std::time::Instant>,
     reading: bool,
-    feedback: Option<Rc<crate::pr::Feedback>>,
+    read: Option<Rc<ReadThreads>>,
     /// What they were last placed by: the threads read, HEAD, and the
     /// uncommitted patch.
     placed_for: Option<(usize, String, u64)>,
@@ -71,12 +71,20 @@ pub(super) struct PrThreads {
     pub(super) shown: Rc<ShownThreads>,
 }
 
+/// The threads as read: the request's last commit, which their lines are of,
+/// and the threads, shared with what shows them.
+pub(super) struct ReadThreads {
+    head: String,
+    threads: Rc<[crate::pr::Thread]>,
+}
+
 /// The threads as this worktree shows them, handed to Changes and the open
 /// files.
 #[derive(Default, PartialEq)]
 pub(crate) struct ShownThreads {
     pub number: u64,
-    pub threads: Vec<crate::pr::Thread>,
+    /// As read; a file renamed since by its new name.
+    pub threads: Rc<[crate::pr::Thread]>,
     /// Each one's line in the worktree's file (from 1), and whether that
     /// line was changed since the last commit; None: not in the code.
     pub lines: Vec<Option<(u32, bool)>>,
@@ -117,15 +125,15 @@ impl TaskView {
     /// the uncommitted changes did. After every refresh: nothing asked
     /// when nothing changed.
     pub(super) fn sync_pr_threads(&mut self, cx: &mut Context<Self>) {
-        let pr = self.pr.clone().filter(|pr| matches!(pr.state, crate::pr::PrState::Open | crate::pr::PrState::Draft) && pr.open_feedback > 0);
+        let pr = self.pr.clone().filter(|pr| matches!(pr.state, crate::pr::PrState::Open | crate::pr::PrState::Draft) && pr.open_threads > 0);
         let Some(pr) = pr else {
-            if self.pr_threads.feedback.is_some() || !self.pr_threads.shown.threads.is_empty() {
+            if self.pr_threads.read.is_some() || !self.pr_threads.shown.threads.is_empty() {
                 self.pr_threads = PrThreads::default();
                 self.give_pr_threads(cx);
             }
             return;
         };
-        let key = (pr.number, pr.open_feedback, self.branch_info.oid.clone());
+        let key = (pr.number, pr.open_threads, self.branch_info.oid.clone());
         let stale = self.pr_threads.read_at.is_none_or(|at| at.elapsed() > THREADS_STALE);
         if self.visible && !self.pr_threads.reading && (self.pr_threads.read_for.as_ref() != Some(&key) || stale) {
             self.read_pr_threads(pr, key, cx);
@@ -145,7 +153,7 @@ impl TaskView {
                 threads.read_at = Some(std::time::Instant::now());
                 threads.read_for = Some(key.clone());
                 if let Some(feedback) = feedback {
-                    threads.feedback = Some(Rc::new(crate::pr::Feedback { reviews: Vec::new(), ..feedback }));
+                    threads.read = Some(Rc::new(ReadThreads { head: feedback.head, threads: feedback.threads.into() }));
                     threads.placed_for = None;
                     // Its number, for what is done with them.
                     let number = key.0;
@@ -165,15 +173,27 @@ impl TaskView {
     /// since are counted through the uncommitted diff; a file not changed
     /// asks git nothing.
     fn place_pr_threads(&mut self, cx: &mut Context<Self>) {
-        let Some(feedback) = self.pr_threads.feedback.clone() else { return };
+        let Some(feedback) = self.pr_threads.read.clone() else { return };
         let head = self.branch_info.oid.clone();
         let key = (Rc::as_ptr(&feedback) as usize, head.clone(), self.patch_gen);
         if self.pr_threads.placing || self.pr_threads.placed_for.as_ref() == Some(&key) {
             return;
         }
         let number = self.pr_threads.shown.number;
-        let of = feedback.clone();
-        let shown = move |lines: Vec<Option<(u32, bool)>>, elsewhere: Option<String>| Rc::new(ShownThreads { number, threads: of.threads.clone(), lines, elsewhere });
+        // Renamed since the request's last commit: a thread on the old name is on the new one.
+        let renamed: Rc<HashMap<String, String>> = Rc::new(
+            self.uncommitted_diff
+                .iter()
+                .filter_map(|f| f.original_path().filter(|old| *old != f.path()).map(|old| (old.to_string(), f.path().to_string())))
+                .filter(|(old, _)| feedback.threads.iter().any(|t| t.path == *old))
+                .collect(),
+        );
+        // The threads read, shared; copied only when one is on a file renamed since.
+        let threads = match renamed.is_empty() {
+            true => feedback.threads.clone(),
+            false => feedback.threads.iter().map(|t| crate::pr::Thread { path: renamed.get(&t.path).cloned().unwrap_or_else(|| t.path.clone()), ..t.clone() }).collect(),
+        };
+        let shown = move |lines: Vec<Option<(u32, bool)>>, elsewhere: Option<String>| Rc::new(ShownThreads { number, threads: threads.clone(), lines, elsewhere });
         if feedback.head.is_empty() || feedback.head != head {
             let short = |oid: &str| oid.chars().take(7).collect::<String>();
             let why = format!(
@@ -185,12 +205,17 @@ impl TaskView {
             self.set_shown_threads(shown(vec![None; feedback.threads.len()], Some(why)), cx);
             return;
         }
+        // A renamed file asked by both its names, for git to tell its lines' changes across the rename.
         let changed: Vec<String> = {
             let mut paths: Vec<String> = feedback
                 .threads
                 .iter()
-                .filter(|t| t.line_in_head().is_some() && self.changed_paths.contains(t.path.as_str()))
-                .map(|t| t.path.clone())
+                .filter(|t| t.line_in_head().is_some())
+                .flat_map(|t| match renamed.get(&t.path) {
+                    Some(new) => vec![t.path.clone(), new.clone()],
+                    None if self.changed_paths.contains(t.path.as_str()) => vec![t.path.clone()],
+                    None => Vec::new(),
+                })
                 .collect();
             paths.sort();
             paths.dedup();
@@ -203,7 +228,8 @@ impl TaskView {
                 .iter()
                 .map(|t| {
                     let line = u32::try_from(t.line_in_head()?).ok()?;
-                    Some(line_now(line, changes.get(&t.path).map_or(&[][..], Vec::as_slice)))
+                    let path = renamed.get(&t.path).unwrap_or(&t.path);
+                    Some(line_now(line, changes.get(path).map_or(&[][..], Vec::as_slice)))
                 })
                 .collect()
         };
@@ -295,9 +321,9 @@ impl TaskView {
                     Err(e) => (false, format!("Not resolved: {e}")),
                 });
                 if done.is_ok() {
-                    if !replied && let Some(feedback) = this.pr_threads.feedback.clone() {
-                        let threads = feedback.threads.iter().filter(|t| t.id != id).cloned().collect();
-                        this.pr_threads.feedback = Some(Rc::new(crate::pr::Feedback { threads, ..(*feedback).clone() }));
+                    if !replied && let Some(read) = this.pr_threads.read.clone() {
+                        let threads = read.threads.iter().filter(|t| t.id != id).cloned().collect();
+                        this.pr_threads.read = Some(Rc::new(ReadThreads { head: read.head.clone(), threads }));
                         this.place_pr_threads(cx);
                     }
                     this.pr_threads.read_at = None;

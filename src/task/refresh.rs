@@ -82,8 +82,9 @@ impl TaskView {
     /// A file of Changes with all of itself around its changes, for the
     /// lines its patch did not have: read off the UI thread, put in place of
     /// the one shown (its key kept), then the lines asked for opened. Not when
-    /// the file changed meanwhile: the lines read are of before.
-    pub(super) fn more_context(&mut self, asked: MoreAsked, cx: &mut Context<Self>) {
+    /// the file changed meanwhile: the lines read are of before; nor when it is
+    /// too large to open whole, which is said.
+    pub(super) fn more_context(&mut self, asked: MoreAsked, window: &mut Window, cx: &mut Context<Self>) {
         let MoreAsked { scope, base, diff, path, line, how } = asked;
         let Some(shown) = diff.read(cx).files().iter().find(|f| *f.path() == path).cloned() else { return };
         let Some(key) = diff.read(cx).file_key(&path) else { return };
@@ -93,7 +94,7 @@ impl TaskView {
             paths.insert(0, old.to_string());
         }
         let (root, wanted) = (self.root.clone(), path.clone());
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let whole = cx
                 .background_spawn(async move {
                     let rev = match scope {
@@ -101,11 +102,23 @@ impl TaskView {
                         DiffScope::Branch => git::fork_of(&root, base.as_deref()?)?,
                     };
                     let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
-                    let patch = git::whole_file_patch(&root, &rev, &paths)?;
-                    DiffFile::parse(&patch).ok()?.into_iter().find(|f| *f.path() == wanted)
+                    match git::whole_file_patch(&root, &rev, &paths)? {
+                        git::Whole::Patch(patch) => DiffFile::parse(&patch).ok()?.into_iter().find(|f| *f.path() == wanted).map(Ok),
+                        git::Whole::TooLarge(bytes) => Some(Err(bytes)),
+                    }
                 })
                 .await;
-            let Some(file) = whole else { return };
+            let file = match whole {
+                Some(Ok(file)) => file,
+                Some(Err(bytes)) => {
+                    let _ = this.update_in(cx, |_, window, cx| {
+                        let size = format!("{:.1} MB", bytes as f64 / (1024. * 1024.));
+                        window.push_notification(Notification::info(format!("{path} is too large to open whole here ({size}): the lines around its changes are what the diff shows.")), cx);
+                    });
+                    return;
+                }
+                None => return,
+            };
             let _ = this.update(cx, |this, cx| {
                 // Another scope turned to meanwhile shows other files.
                 if this.changes.read(cx).scope != scope {

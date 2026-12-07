@@ -150,9 +150,9 @@ impl ChangesView {
 
     pub(super) fn new(root: PathBuf, task: WeakEntity<TaskView>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mode = if crate::state::with_settings(|s| s.diff_unified) { DiffMode::Unified } else { DiffMode::Split };
-        let diff = cx.new(|cx| DiffState::new([], cx).with_mode(mode).with_more_context(true).with_file_marks(true).with_file_frames(crate::state::air()).with_structure_source(structure_of(root.clone())));
+        let diff = cx.new(|cx| DiffState::new([], cx).with_mode(mode).with_more_context(true).with_file_marks(true).with_file_frames(crate::style::look().plates).with_structure_source(structure_of(root.clone())));
         cx.observe(&diff, |_, _, cx| cx.notify()).detach();
-        cx.subscribe(&diff, |this, _, event: &DiffEvent, cx| match event {
+        cx.subscribe_in(&diff, window, |this, _, event: &DiffEvent, window, cx| match event {
             DiffEvent::SelectionEnded(range) => {
                 this.selection = Some(range.clone());
                 this.selected_code = this.diff.read(cx).selected_text(cx);
@@ -162,7 +162,7 @@ impl ChangesView {
             // Handed what it needs: this view is being updated, the task cannot read it.
             DiffEvent::MoreContext { path, line, how } => {
                 let asked = super::refresh::MoreAsked { scope: this.scope, base: this.base.clone(), diff: this.diff.clone(), path: path.clone(), line: *line, how: *how };
-                let _ = this.task.update(cx, |t, cx| t.more_context(asked, cx));
+                let _ = this.task.update(cx, |t, cx| t.more_context(asked, window, cx));
             }
             // Not cleared on SelectionChanged(None): pressing the Open button
             // clears the diff selection, which would remove the button mid-click.
@@ -355,7 +355,7 @@ impl ChangesView {
     /// Air: each group of controls on a ground of its own, the commands' words shorter, and
     /// what does not fit on a line of its own rather than cut off.
     fn render_toolbar(&self, mode: DiffMode, cx: &mut Context<Self>) -> AnyElement {
-        let air = crate::state::air();
+        let look = crate::style::look();
         let uncommitted = Button::new("scope-uncommitted")
             .small()
             .ghost()
@@ -382,22 +382,22 @@ impl ChangesView {
                 this.diff.update(cx, |d, cx| d.set_mode(to, cx));
             }))
         });
-        let (collapse, expand) = if air { ("Collapse", "Expand") } else { ("Collapse all", "Expand all") };
+        let (collapse, expand) = if look.tab_heads { ("Collapse", "Expand") } else { ("Collapse all", "Expand all") };
         let folds = [("fold-all", collapse, true, "Every file to its header"), ("unfold-all", expand, false, "Every file open, those viewed too")].map(|(id, label, folded, tip)| {
-            Button::new(id).small().ghost().label(label).tooltip(tip).when(air, |b| b.text_color(crate::theme::air_ink(cx))).on_click(cx.listener(move |this, _, _, cx| {
+            Button::new(id).small().ghost().label(label).tooltip(tip).when(look.tab_heads, |b| b.text_color(crate::theme::air_ink(cx))).on_click(cx.listener(move |this, _, _, cx| {
                 this.diff.update(cx, |d, cx| d.set_all_collapsed(folded, cx));
             }))
         });
         let all_viewed = {
             // Every file viewed at once, or, all viewed, none.
             let all = self.diff.read(cx).all_marked();
-            let (label, tip) = match (all, air) {
+            let (label, tip) = match (all, look.tab_heads) {
                 (false, false) => ("Mark all viewed", "Every file viewed and folded"),
                 (true, false) => ("Unmark all viewed", "No file viewed, each one open again"),
                 (false, true) => ("Mark viewed", "Every file viewed and folded"),
                 (true, true) => ("Unmark viewed", "No file viewed, each one open again"),
             };
-            Button::new("all-viewed").small().ghost().label(label).tooltip(tip).when(air, |b| b.text_color(crate::theme::air_ink(cx))).on_click(cx.listener(move |this, _, window, cx| {
+            Button::new("all-viewed").small().ghost().label(label).tooltip(tip).when(look.tab_heads, |b| b.text_color(crate::theme::air_ink(cx))).on_click(cx.listener(move |this, _, window, cx| {
                 let (task, scope) = (this.task.clone(), this.scope);
                 // The task folds this view's files as it marks them.
                 window.defer(cx, move |_, cx| {
@@ -446,7 +446,7 @@ impl ChangesView {
                 .label(format!("Open {}:{}", range.path(), range.start()))
                 .on_click(cx.listener(|this, _, window, cx| this.open_selection(window, cx)))
         });
-        if air {
+        if look.tab_heads {
             let ground = crate::theme::air_group(cx);
             // As high as the groups of the tabs and of the branch's line over it.
             let group = || h_flex().flex_none().h(px(30.)).px(px(2.)).gap(px(2.)).items_center().rounded(px(4.)).bg(ground);
@@ -491,12 +491,13 @@ impl ChangesView {
             .into_any_element()
     }
 
-    /// Classic: the review comments in a panel under the toolbar.
+    /// Classic: the review comments in a panel under the toolbar, each to its line at a click.
     pub(super) fn render_review(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.review.is_empty() {
             return None;
         }
         let muted = cx.theme().muted_foreground;
+        let view = cx.weak_entity();
         Some(
             v_flex()
                 .px_3()
@@ -548,9 +549,21 @@ impl ChangesView {
                         ),
                 )
                 .children(self.review.iter().enumerate().map(|(i, c)| {
+                    let side = if c.modified_side { DiffSide::Modified } else { DiffSide::Original };
+                    let at = DiffLinePosition::new(c.path.clone(), side, c.line);
+                    let view = view.clone();
                     h_flex()
+                        .id(("review-note-line", i))
                         .gap_2()
                         .text_sm()
+                        .rounded(px(3.))
+                        .cursor_pointer()
+                        .hover(|row| row.bg(cx.theme().list_hover))
+                        .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Its line in the diff").build(window, cx))
+                        .on_click(move |_, _, cx| {
+                            let at = at.clone();
+                            let _ = view.update(cx, |c, cx| c.diff.update(cx, |d, cx| d.scroll_to_line_in_view(at, cx)));
+                        })
                         .child(div().flex_none().font_family(cx.theme().mono_font_family.clone()).text_xs().text_color(muted).child(c.location.clone()))
                         .child(div().flex_1().min_w_0().truncate().child(c.text.clone()))
                         .children(note_state(c, cx).map(|(state, color)| div().flex_none().text_xs().text_color(color).child(state)))
@@ -560,6 +573,7 @@ impl ChangesView {
                                 .ghost()
                                 .label("×")
                                 .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
                                     if i < this.review.len() {
                                         this.review.remove(i);
                                     }
@@ -1041,18 +1055,18 @@ impl Render for ChangesView {
             self.diff.update(cx, |d, cx| d.set_mode(wanted, cx));
         }
         let mode = wanted;
-        let air = crate::state::air();
+        let look = crate::style::look();
         let empty = self.diff.read(cx).files().is_empty();
         v_flex()
             .size_full()
             // Air: the sidebar's darker ground, the toolbar and the files' frames lighter on it.
-            .when(air, |view| view.bg(cx.theme().muted))
+            .when(look.plates, |view| view.bg(cx.theme().muted))
             // Air: the toolbar is the head of its tab, in the pane's card (`render_head`).
-            .when(!air, |view| view.child(self.render_toolbar(mode, cx)).children(self.render_review(cx)))
+            .when(!look.tab_heads, |view| view.child(self.render_toolbar(mode, cx)).children(self.render_review(cx)))
             .child(div().id("changes-diff").key_context("Changes").relative().flex_1().min_h_0()
                 .when(self.outdated, |this| this.opacity(0.5))
                 // Air: the files' frames off the edges, as far as the pane's card is, as the sidebar's blocks are off its edge.
-                .when(air, |diff| diff.pl(self.insets.get().0).pr(self.insets.get().1))
+                .when(look.plates, |diff| diff.pl(self.insets.get().0).pr(self.insets.get().1))
                 .child(crate::zoom::wheel(crate::zoom::Kind::Changes))
                 .on_action(cx.listener(|this, _: &NextChange, _, cx| this.step_change(true, cx)))
                 .on_action(cx.listener(|this, _: &PrevChange, _, cx| this.step_change(false, cx)))
@@ -1128,9 +1142,9 @@ impl Render for ChangesView {
                                 let theme = cx.theme();
                                 // Air: a plate of its own in the file's frame, framed as the cards are, the
                                 // sidebar's stripe at its left and the mark of a note before the words.
-                                let air = crate::state::air();
+                                let look = crate::style::look();
                                 h_flex()
-                                    .map(|note| match air {
+                                    .map(|note| match look.plates {
                                         true => note
                                             .relative()
                                             .items_start()
@@ -1183,7 +1197,7 @@ impl Render for ChangesView {
                                     *notes.entry(note.path.clone()).or_default() += 1;
                                 }
                                 move |file, _, cx| {
-                                    let count = if air { notes.get(file.path().as_ref()).copied().unwrap_or(0) } else { 0 };
+                                    let count = notes.get(file.path().as_ref()).copied().unwrap_or(0);
                                     h_flex()
                                         .gap_2()
                                         .when(count > 0, |row| {

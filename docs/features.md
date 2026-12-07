@@ -607,17 +607,21 @@ requests to start from. While presenting, a request as it went is not shown.
   file: its code gone or changed, it says "changed: look again"; still there
   as it was, "still open": it moves to where the code is now and goes again
   with the next Send. Remove changed takes those you have looked at; × is
-  done with one.
+  done with one; a click on one goes to its line, and each file's header
+  says how many it has.
   A comment is added with Ctrl+Enter (Cmd+Enter on macOS too); Enter is a
   new line.
 - A request's open review threads are under their lines in Changes and at
   their line's end in the editor (a click opens the thread there), each with
   Reply, Resolve (through `gh` or `glab`) and Open. One that is not in the
   code (outdated, on a removed line) is in the list of `PR #N · K threads ▾`,
-  which opens its page.
+  which opens its page. A thread on a file renamed since is on its new name.
+  A GitLab thread is outdated as GitLab tells it: its position is of another
+  version of the request's diff than the newest.
 - In a diff, a gap between changes has arrows for more lines above or below
   (Settings → Git → Lines per arrow) and names where the code after it is,
-  `Class > method()`; the file read has its header at the top, and the file
+  `Class > method()`; a file larger than 1 MB on either side is not opened
+  whole, which is said; the file read has its header at the top, and the file
   list beside the diff follows it. Tint of changed lines sets how strongly
   they are colored.
 - Viewed folds a file and goes on to the next one not viewed; Branch keeps

@@ -330,14 +330,38 @@ fn diff_args() -> Vec<&'static str> {
 /// One file's patch with all of the file around its changes, for the diff of
 /// the worktree against `rev`: the lines a diff folds are there to open.
 /// `paths`: a renamed file's both.
-pub fn whole_file_patch(root: &Path, rev: &str, paths: &[&str]) -> Option<String> {
+/// None of it when one side is larger than `WHOLE_FILE_BYTES`; a new file git does not know yet, all of it as added.
+pub fn whole_file_patch(root: &Path, rev: &str, paths: &[&str]) -> Option<Whole> {
+    let now = *paths.last()?;
+    let here = crate::hostfs::stat(&root.join(now)).map_or(0, |stat| stat.len);
+    let there = paths.iter().filter_map(|path| git(root, &["cat-file", "-s", &format!("{rev}:{path}")])?.trim().parse::<u64>().ok()).max().unwrap_or(0);
+    if here.max(there) > WHOLE_FILE_BYTES {
+        return Some(Whole::TooLarge(here.max(there)));
+    }
+    let untracked = git(root, &["--literal-pathspecs", "ls-files", "--", now])?.trim().is_empty();
+    if untracked {
+        let mut patch = String::new();
+        new_file_patch(root, now, true, &mut patch);
+        return Some(Whole::Patch(patch));
+    }
     let mut args = vec!["--literal-pathspecs", "diff", rev];
     args.extend(diff_args());
     // After the usual three: the last one counts.
     args.push("--unified=100000000");
     args.push("--");
     args.extend_from_slice(paths);
-    git(root, &args)
+    git(root, &args).map(Whole::Patch)
+}
+
+/// The most of a file, on either side of its diff, Changes opens whole: past it (a generated file, a lock file, a
+/// bundle), a few lines more would read and draw all of it.
+pub const WHOLE_FILE_BYTES: u64 = 1024 * 1024;
+
+/// What `whole_file_patch` read.
+pub enum Whole {
+    Patch(String),
+    /// Too large to open whole: its bytes, the larger side's.
+    TooLarge(u64),
 }
 
 /// Uncommitted changes against HEAD, untracked files included, as one patch.
@@ -2732,7 +2756,33 @@ diff --git a/ünï code.rs b/ünï code.rs\n--- a/ünï code.rs\n+++ b/ünï cod
         assert_eq!(found["ünï code.rs"], vec![[0, 0, 1, 1]]);
     }
 
-    /// As git writes them: a name with a space, and one a glob would take for others.
+    /// A file is opened whole within a bound (a generated file past it is not read), and a new one git does not know
+    /// yet is all of it, added.
+    #[test]
+    fn a_whole_file_within_bounds_new_ones_too() {
+        let dir = std::env::temp_dir().join(format!("ideae-whole-file-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| assert!(std::process::Command::new("git").args(args).current_dir(&dir).output().unwrap().status.success(), "{args:?}");
+        git(&["init", "-q", "-b", "main"]);
+        let lines: String = (1..=40).map(|n| format!("{n}\n")).collect();
+        std::fs::write(dir.join("a.rs"), &lines).unwrap();
+        std::fs::write(dir.join("big.json"), "[\n".repeat(600 * 1024)).unwrap();
+        git(&["add", "."]);
+        git(&["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "base"]);
+        std::fs::write(dir.join("a.rs"), lines.replacen("\n20\n", "\ntwenty\n", 1)).unwrap();
+        std::fs::write(dir.join("big.json"), "]\n".repeat(600 * 1024)).unwrap();
+        std::fs::write(dir.join("new.rs"), "one\ntwo\n").unwrap();
+        let Some(super::Whole::Patch(patch)) = super::whole_file_patch(&dir, "HEAD", &["a.rs"]) else { panic!("a.rs whole") };
+        assert!(patch.contains("\n 1\n") && patch.contains("\n 40\n") && patch.contains("+twenty"), "{patch}");
+        assert!(matches!(super::whole_file_patch(&dir, "HEAD", &["big.json"]), Some(super::Whole::TooLarge(bytes)) if bytes > super::WHOLE_FILE_BYTES));
+        let Some(super::Whole::Patch(patch)) = super::whole_file_patch(&dir, "HEAD", &["new.rs"]) else { panic!("new.rs whole") };
+        assert!(patch.contains("+one\n+two\n"), "{patch}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// As git writes them: a name with a space, and one a glob would take for others; whatever the user's git is set
+    /// to show (no prefixes, mnemonic ones, a textconv driver); a renamed file by its new name.
     #[test]
     fn changes_are_read_as_git_writes_them() {
         let dir = std::env::temp_dir().join(format!("ideae-line-changes-{}", std::process::id()));
@@ -2753,6 +2803,19 @@ diff --git a/ünï code.rs b/ünï code.rs\n--- a/ünï code.rs\n+++ b/ünï cod
         let found = super::line_changes(&dir, &["a b.rs".into(), "[x].rs".into()]);
         assert_eq!(found.get("a b.rs"), Some(&vec![[5, 1, 5, 2]]), "{found:?}");
         assert!(!found.contains_key("x.rs"), "[x].rs is a name, not a glob: {found:?}");
+        // The user's own ways of showing a diff change nothing of it.
+        std::fs::write(dir.join(".gitattributes"), "*.rs diff=first-gone\n").unwrap();
+        git(&["config", "diff.first-gone.textconv", "sed 1d"]);
+        for (key, value) in [("diff.noprefix", "true"), ("diff.mnemonicPrefix", "true")] {
+            git(&["config", key, value]);
+            let found = super::line_changes(&dir, &["a b.rs".into()]);
+            assert_eq!(found.get("a b.rs"), Some(&vec![[5, 1, 5, 2]]), "{key}: {found:?}");
+            git(&["config", "--unset", key]);
+        }
+        // Renamed since the commit: by its new name, both names asked.
+        git(&["mv", "x.rs", "y.rs"]);
+        let found = super::line_changes(&dir, &["x.rs".into(), "y.rs".into()]);
+        assert_eq!(found.get("y.rs"), Some(&vec![[5, 1, 5, 2]]), "{found:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
@@ -2921,6 +2984,8 @@ mod pull_tests {
         assert!(super::is_commit(&b, "DEV-2"));
         sh(&b, "git worktree remove ../two; git branch -qD DEV-2");
         assert!(!super::is_commit(&b, "DEV-2"));
+        // Typed so, an option: nothing asked of git.
+        assert!(!super::is_commit(&b, "--all") && super::fork_of(&b, "--all").is_none() && super::fork_of(&b, "main").is_some());
         assert_eq!(super::bases(&base.join("one")).0, Vec::<String>::new());
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -3656,7 +3721,11 @@ pub fn work_of(root: &Path, rev: &str, file: Option<&str>) -> Option<(String, St
 /// change as `git diff -U0` heads it, [old start, old count, new start, new
 /// count]. A file not changed is not in it.
 pub fn line_changes(root: &Path, paths: &[String]) -> std::collections::HashMap<String, Vec<[u32; 4]>> {
-    let mut args = vec!["--literal-pathspecs", "diff", "--no-color", "--no-ext-diff", "-U0", "HEAD", "--"];
+    // The patch is parsed: its prefixes, its lines and its renames as asked, whatever the user's git shows; no
+    // whitespace left out, the lines counted are the file's. After DIFF_ARGS' three lines around: the last counts.
+    let mut args = vec!["--literal-pathspecs", "diff"];
+    args.extend_from_slice(DIFF_ARGS);
+    args.extend(["-U0", "HEAD", "--"]);
     args.extend(paths.iter().map(String::as_str));
     parse_line_changes(&git(root, &args).unwrap_or_default())
 }
@@ -3722,9 +3791,10 @@ pub fn bases(root: &Path) -> (Vec<String>, Vec<String>) {
     (tasks, rest)
 }
 
-/// Whether `rev` names a commit there is: a branch not deleted since.
+/// Whether `rev` names a commit there is: a branch not deleted since. One typed that starts with `-` would be
+/// taken for an option, and no branch or tag starts so (`--end-of-options` is of a newer git than is asked for).
 pub fn is_commit(root: &Path, rev: &str) -> bool {
-    git(root, &["rev-parse", "--verify", "-q", &format!("{rev}^{{commit}}")]).is_some_and(|hash| !hash.trim().is_empty())
+    !rev.starts_with('-') && git(root, &["rev-parse", "--verify", "-q", &format!("{rev}^{{commit}}")]).is_some_and(|hash| !hash.trim().is_empty())
 }
 
 pub(crate) fn git_status(root: &Path, args: &[&str]) -> Result<String, String> {
@@ -4304,8 +4374,12 @@ pub fn fork_point(root: &Path) -> Option<String> {
     fork_of(root, &base_ref(root)?)
 }
 
-/// Where HEAD left `base`, the one a diff of the branch is against.
+/// Where HEAD left `base`, the one a diff of the branch is against; none for one that starts with `-`, as for
+/// `is_commit`.
 pub fn fork_of(root: &Path, base: &str) -> Option<String> {
+    if base.starts_with('-') {
+        return None;
+    }
     git(root, &["merge-base", "HEAD", base]).map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
 }
 
