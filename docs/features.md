@@ -637,7 +637,8 @@ and function names opens them in the editor; a folder written as one
 agents keep running when the window restarts.
 
 Browser tabs are headless Chrome streamed into a tab, with as many pixels
-as the window's screen has. The dashed square in the toolbar picks for the
+as the window's screen has (the Chrome installed, else Chromium, Edge or
+Brave; another one named in `IDEAE_CHROME`). The dashed square in the toolbar picks for the
 agent: click elements (each with its selector, markup, text, React
 components, the styles it is made of and a picture), drag over an area, or
 take the whole page; say what to do with them and send them all in one prompt.

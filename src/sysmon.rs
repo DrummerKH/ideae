@@ -32,10 +32,10 @@ pub enum Kind {
 }
 
 /// A Chrome, by its program's name as each system has it: `chromium`,
-/// `chrome.exe`, `Google Chrome`, `Microsoft Edge`, `msedge`.
+/// `chrome.exe`, `Google Chrome`, `Microsoft Edge`, `msedge`, `Brave Browser`.
 fn is_browser(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
-    name.contains("chrom") || name.contains("edge")
+    name.contains("chrom") || name.contains("edge") || name.contains("brave")
 }
 
 impl Kind {
@@ -981,7 +981,7 @@ impl Render for SysTooltip {
 mod tests {
     #[test]
     fn a_chrome_is_a_browser_by_whatever_name_the_system_gives_it() {
-        for name in ["chromium", "chrome.exe", "Google Chrome", "Google Chrome Helper (Renderer)", "Microsoft Edge", "msedge.exe"] {
+        for name in ["chromium", "chrome.exe", "Google Chrome", "Google Chrome Helper (Renderer)", "Microsoft Edge", "msedge.exe", "Brave Browser Helper (GPU)"] {
             assert!(super::is_browser(name), "{name}");
         }
         assert!(!super::is_browser("rust-analyzer") && !super::is_browser("gopls"));
