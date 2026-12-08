@@ -888,7 +888,7 @@ impl Render for HistoryView {
                                                 })
                                         })
                                         .child(crate::task::whitespace_button("commit-whitespace").xsmall())
-                                        .children(crate::task::fold_buttons(&self.diff, "commit").map(|b| b.xsmall())),
+                                        .children(crate::task::fold_buttons(&self.diff, "commit", cx).map(|b| b.xsmall())),
                                 ),
                         )
                     })

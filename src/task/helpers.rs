@@ -326,13 +326,29 @@ pub fn with_file_list(diff: &Entity<DiffState>, id: &'static str, body: impl Int
 }
 
 /// Collapse all and Expand all, as the Changes tab has them.
-pub fn fold_buttons(diff: &Entity<DiffState>, prefix: &'static str) -> [Button; 2] {
-    [("collapse-all", "Collapse all", true, "Every file to its header"), ("expand-all", "Expand all", false, "Every file open")].map(|(id, label, folded, tip)| {
+pub fn fold_buttons(diff: &Entity<DiffState>, prefix: &'static str, cx: &App) -> [Button; 2] {
+    [("collapse-all", "Collapse all", FOLD_MARKS[0], true, "Every file to its header"), ("expand-all", "Expand all", FOLD_MARKS[1], false, "Every file open")].map(|(id, label, mark, folded, tip)| {
         let diff = diff.clone();
-        Button::new(SharedString::from(format!("{prefix}-{id}"))).small().ghost().label(label).tooltip(tip).on_click(move |_, _, cx| {
+        marked_button(Button::new(SharedString::from(format!("{prefix}-{id}"))).small().ghost(), label, mark, tip, cx).on_click(move |_, _, cx| {
             diff.update(cx, |d, cx| d.set_all_collapsed(folded, cx));
         })
     })
+}
+
+/// The marks of Collapse all and Expand all.
+pub const FOLD_MARKS: [&str; 2] = ["side-icons/chevrons-down-up.svg", "side-icons/chevrons-up-down.svg"];
+
+/// A button that has a mark: the mark where the style shows icons, its word in the tooltip; else the word.
+pub fn marked_button(button: Button, label: &str, mark: &'static str, tip: &str, cx: &App) -> Button {
+    match crate::style::look().icons {
+        true => button.child(svg().path(mark).size(px(14.)).text_color(crate::theme::air_ink(cx))).tooltip(format!("{label}: {}", lower_first(tip))),
+        false => button.label(label.to_string()).tooltip(tip.to_string()),
+    }
+}
+
+fn lower_first(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().map(|first| first.to_lowercase().chain(chars).collect()).unwrap_or_default()
 }
 
 /// What a diff tab shows, read again when whitespace is shown or left out:
@@ -406,7 +422,7 @@ impl Render for DiffTab {
                         })
                     }))
                     .child(whitespace_button("diff-whitespace"))
-                    .children(fold_buttons(&self.diff, "diff"))
+                    .children(fold_buttons(&self.diff, "diff", cx))
                     .child(div().pl_2().min_w_0().truncate().text_sm().text_color(cx.theme().muted_foreground).child(self.what.clone())),
             )
             // Wrapped: unwrapped, the two sides share the longest line's width.

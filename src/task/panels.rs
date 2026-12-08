@@ -122,7 +122,7 @@ impl TaskView {
                             .id("agent-usage")
                             .gap_1p5()
                             .when(asleep, |agent| agent.text_color(cx.theme().muted_foreground))
-                            .child(self.agent_tab_word())
+                            .child(label.clone())
                             .when(fill > 0. && context_on_tab, |agent| agent.child(crate::sidebar::context_dial(fill, px(12.), cx)))
                             .tooltip(move |_, cx| cx.new(|cx| crate::usage::UsageTooltip::new(root.clone(), who.clone(), cx)).into())
                             .into_any_element()
@@ -312,7 +312,13 @@ impl TaskView {
                             .child(content)
                             .children(underline(front))
                             .into_any_element(),
-                        false => content,
+                        // The one in front of the pane worked in underlined, as wide as the tab.
+                        false => h_flex()
+                            .relative()
+                            .h(px(30.))
+                            .child(content)
+                            .children((front && in_focus).then(|| div().absolute().left(px(-12.)).right(px(-12.)).bottom_0().h(px(2.)).bg(seg_line)))
+                            .into_any_element(),
                     }
                 };
                 // The agent's own: in Air, moved to another pane than the left one, a tab of that pane's.
@@ -382,10 +388,8 @@ impl TaskView {
                                 .into_any_element(),
                         ))
                         .when(tab.preview, |tab| tab.italic())
-                } else if look.tab_heads {
-                    Tab::new().child(wrap(div().child(label).into_any_element())).when(tab.preview, |tab| tab.italic())
                 } else {
-                    Tab::new().label(label).when(tab.preview, |tab| tab.italic())
+                    Tab::new().child(wrap(div().child(label).into_any_element())).when(tab.preview, |tab| tab.italic())
                 };
                 let id = tab.id;
                 let menu_tab = self.menu_tab.clone();
@@ -461,10 +465,15 @@ impl TaskView {
             .into_any_element()
     }
 
-    /// Air: the head of the tab a pane shows, under its tabs: the agent's line, a question's, a file's path and
-    /// its language server, the Changes toolbar. None for a tab that has no more to say than its name.
+    /// Air: the head of the tab a pane shows, under its tabs.
     pub(super) fn render_head(&self, pane: Pane, cx: &mut Context<Self>) -> Option<AnyElement> {
         let ix = self.shown_in(pane).and_then(|id| self.ix_of(id))?;
+        self.head_of(ix, cx)
+    }
+
+    /// The head of a tab: the agent's line, a question's, a picture's path, a file's path and its language server,
+    /// the Changes toolbar. None for a tab that has no more to say than its name.
+    pub(super) fn head_of(&self, ix: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
         let tab = &self.tabs[ix];
         match (&tab.kind, tab.agent) {
             (TabKind::Changes, _) => Some(self.changes.update(cx, |changes, cx| changes.render_head(cx))),
@@ -476,12 +485,12 @@ impl TaskView {
             }
             (TabKind::Asleep, Some(Who::Main)) => None,
             (_, Some(Who::Main)) => self.render_agent_head(ix, cx),
-            (_, Some(Who::Question(_))) => self.render_question_bar(ix, true, cx),
+            (_, Some(Who::Question(_))) => self.render_question_bar(ix, cx),
             _ => None,
         }
     }
 
-    /// Air: an image's head: its path, and where else to open it.
+    /// An image's head: its path, and where else to open it.
     fn render_picture_head(&self, path: &std::path::Path, cx: &mut Context<Self>) -> AnyElement {
         let (open, reveal) = (path.to_path_buf(), path.to_path_buf());
         super::agent_tab::head_line()
@@ -497,23 +506,12 @@ impl TaskView {
             .into_any_element()
     }
 
-    /// Air: the agent's tab, its status and letter and a word: the rest is said in its head.
-    fn agent_tab_word(&self) -> SharedString {
-        let mut label = "Agent".to_string();
-        if let Some(letter) = self.agent_letter() {
-            label = format!("[{letter}] {label}");
-        }
-        if let Some((glyph, _)) = status_glyph(&self.agent.status) {
-            label = format!("{glyph} {label}");
-        }
-        label.into()
-    }
-
-    /// What a tab is called in its row: the agent's status and letter, what a
-    /// terminal or a page shows, a file's unsaved edits, a pin.
+    /// What a tab is called in its row: the agent's status and letter and a word (the rest is said in its head),
+    /// what a terminal or a page shows, a file's unsaved edits, a pin.
     pub(super) fn tab_label(&self, tab: &TabItem) -> SharedString {
-        let mut label = tab.title.clone();
-        if matches!(tab.kind, TabKind::Terminal(_)) && !tab.shown.is_empty() {
+        let main = tab.agent == Some(Who::Main);
+        let mut label = if main { SharedString::from("Agent") } else { tab.title.clone() };
+        if matches!(tab.kind, TabKind::Terminal(_)) && !tab.shown.is_empty() && !main {
             label = format!("{}: {}", tab.title, short_title(title_text(&tab.shown))).into();
         }
         if tab.agent == Some(Who::Main) {

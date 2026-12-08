@@ -795,6 +795,18 @@ whose it is.
   follows the system.
 - Style (Settings → General → Look): Classic, dense, or Air, with more room;
   its colors are the theme's, a step lighter or darker for heads and groups.
+  In both a diff marks its changed lines with a bar by their numbers, as the
+  editor does, controls that go together (Uncommitted and Branch, Split and
+  Unified, Fetch and Pull) share a ground, and buttons show their marks, their
+  words in the tooltip. In Classic regions are parted by lines, the tab in
+  front of the pane worked in is underlined, and a tab's head is a line over
+  it: the agent's (its mark, the task's name with what the agent calls its
+  conversation under the pointer, what it does in the color of its status,
+  how full its context is; once it has ended, that and Restart; its tab is
+  Agent), a
+  question's, a file's (its folders quieter than its name), an image's; a
+  terminal's text keeps off the pane's edge, and a review's row in the
+  sidebar has its kind's mark.
   In Air the window's parts are plates on a darker ground with no lines
   between them: the sidebar's projects, the task's branch line, each pane's
   card and what it shows. Room beside a grip (4 at first) is between a plate

@@ -16,7 +16,6 @@ pub struct TermView {
     /// so the shell at its prompt means the agent ended.
     pub(super) agent: bool,
     pub(super) ran: bool,
-    pub(super) task: Option<WeakEntity<TaskView>>,
     /// The search bar (Ctrl+F), while open.
     pub(super) find: Option<Entity<gpui_kit::component::input::InputState>>,
     /// The `.ideae.toml` service it runs, if any.
@@ -29,7 +28,7 @@ impl TermView {
         state: Entity<TerminalState>,
         session: Option<String>,
         seq: usize,
-        task: Option<WeakEntity<TaskView>>,
+        agent: bool,
         service: Option<String>,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -57,9 +56,8 @@ impl TermView {
             _ => {}
         })
         .detach();
-        let agent = task.is_some();
         let ran = state.read(cx).foreground().is_some_and(|p| !p.is_shell());
-        Self { _zoom, id, state, session, seq, agent, ran, task, find: None, service }
+        Self { _zoom, id, state, session, seq, agent, ran, find: None, service }
     }
 
     pub(super) fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -178,32 +176,6 @@ impl TermView {
         state.is_closed() || matches!(state.status(), TerminalStatus::Exited(_) | TerminalStatus::Failed(_))
     }
 
-    pub(super) fn render_agent_ended(&self, cx: &mut Context<Self>) -> AnyElement {
-        let (task, state) = (self.task.clone(), self.state.clone());
-        h_flex()
-            .flex_none()
-            .gap_2()
-            .px_3()
-            .py_1()
-            .text_xs()
-            .bg(cx.theme().muted)
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .child(div().text_color(cx.theme().muted_foreground).child("The agent has ended"))
-            .child(
-                Button::new("restart-agent")
-                    .xsmall()
-                    .outline()
-                    .label("Restart")
-                    .tooltip("Start the agent again, continuing its last conversation")
-                    .on_click(move |_, window, cx| {
-                        if let Some(task) = task.as_ref().and_then(|t| t.upgrade()) {
-                            task.update(cx, |t, cx| t.restart_in(&state, window, cx));
-                        }
-                    }),
-            )            .into_any_element()
-    }
-
     /// Stops the terminal's program, and with it everything in its session.
     pub fn end(view: &Entity<TermView>, cx: &mut App) {
         let (state, session) = {
@@ -240,8 +212,6 @@ impl TermView {
 impl Render for TermView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let highlight = cx.theme().primary.opacity(0.15);
-        // Air: said in the head of its tab, with Restart there (`TaskView::render_agent_head`, a question's line).
-        let ended = if self.agent_ended(cx) && !crate::style::look().tab_heads { Some(self.render_agent_ended(cx)) } else { None };
         let find = match self.find.clone() {
             Some(input) => Some(self.render_find(input, cx)),
             None => None,
@@ -254,7 +224,6 @@ impl Render for TermView {
             .on_action(|_: &gpui_kit::component::input::Copy, window, cx| window.dispatch_action(Box::new(gpui_cn::terminal::actions::Copy), cx))
             .on_action(|_: &gpui_kit::component::input::Paste, window, cx| window.dispatch_action(Box::new(gpui_cn::terminal::actions::Paste), cx))
             .on_action(|_: &gpui_kit::component::input::SelectAll, window, cx| window.dispatch_action(Box::new(gpui_cn::terminal::actions::SelectAll), cx))
-            .children(ended)
             .children(find)
             .child(
         div()

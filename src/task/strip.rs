@@ -51,7 +51,7 @@ impl AssetSource for Assets {
             "pencil", "trash", "file-plus", "pin", "pin-off", "columns-2", "rows-2", "pause", "star", "star-off",
             "external-link", "rotate-ccw", "git-compare", "eye", "clock", "bot", "git-fork", "minus", "scissors", "clipboard-paste", "lightbulb", "send", "bookmark", "wand-sparkles", "database", "table", "layers", "notepad-text", "chevron-down", "chevron-right", "ellipsis", "search", "server", "check", "loader-circle", "file-x", "activity",
             "git-pull-request", "git-pull-request-draft", "git-pull-request-closed", "git-merge", "message-square", "git-branch",
-            "maximize-2", "minimize-2", "panel-right-close", "panel-bottom-close", "panel-right",
+            "maximize-2", "minimize-2", "panel-right-close", "panel-bottom-close", "panel-right", "chevrons-up-down", "check-check",
         );
         Ok(Some(ours.into()))
     }
@@ -600,6 +600,19 @@ mod tests {
         for name in ["house", "square-plus", "archive-restore", "archive", "git-branch-minus", "settings", "message-circle-question-mark"] {
             let path = format!("side-icons/{name}.svg");
             assert!(super::Assets.load(&path).ok().flatten().is_some(), "{path}");
+        }
+    }
+
+    #[test]
+    fn every_side_icon_is_served() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/side-icons");
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let name = entry.unwrap().file_name().to_string_lossy().into_owned();
+            if !name.ends_with(".svg") {
+                continue;
+            }
+            let served = super::Assets.load(&format!("side-icons/{name}")).ok().flatten();
+            assert_eq!(served.as_deref(), Some(std::fs::read(dir.join(&name)).unwrap().as_slice()), "{name} is not in Assets' list");
         }
     }
 }

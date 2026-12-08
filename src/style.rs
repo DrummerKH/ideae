@@ -11,8 +11,8 @@ pub struct Look {
     /// with the sidebar's zoom; the rail's rows are as large as the cards; History's commits are cards too.
     pub cards: bool,
     /// A pane's tabs are segments (the left pane's with the task's views first) over the head of the tab in front
-    /// (the agent's, a question's, a file's, an image's, Changes' toolbar), rather than tabs over views that carry
-    /// headers of their own.
+    /// (the agent's, a question's, a file's, an image's, Changes' toolbar), rather than tabs over the same heads as
+    /// lines, the one in front underlined.
     pub tab_heads: bool,
     /// Buttons that have an icon show it rather than their word.
     pub icons: bool,
@@ -39,9 +39,9 @@ pub const CLASSIC: Look = Look {
     plates: false,
     cards: false,
     tab_heads: false,
-    icons: false,
+    icons: true,
     roomy_rows: false,
-    change_bars: false,
+    change_bars: true,
     groups: false,
     title_bar: None,
     window_buttons_y: 5.,

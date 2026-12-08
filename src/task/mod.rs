@@ -245,24 +245,8 @@ impl Render for BinaryView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (path, reveal) = (self.path.clone(), self.path.clone());
         if let Some(picture) = &self.picture {
-            // Air: its buttons are in its tab's head (`TaskView::render_head`).
-            if crate::style::look().tab_heads {
-                return v_flex().size_full().child(div().flex_1().min_h_0().child(picture.clone()));
-            }
-            return v_flex()
-                .size_full()
-                .child(
-                    h_flex()
-                        .justify_end()
-                        .gap_1()
-                        .px_3()
-                        .py_1()
-                        .border_b_1()
-                        .border_color(cx.theme().border)
-                        .child(Button::new("open-system").xsmall().ghost().label("Open in the system app").on_click(move |_, _, cx| cx.open_with_system(&path)))
-                        .child(Button::new("reveal").xsmall().ghost().label("Reveal in file manager").on_click(move |_, _, cx| file_tree::reveal(reveal.clone(), false, cx))),
-                )
-                .child(div().flex_1().min_h_0().child(picture.clone()));
+            // Its buttons are in its tab's head (`TaskView::head_of`).
+            return v_flex().size_full().child(div().flex_1().min_h_0().child(picture.clone()));
         }
         v_flex()
             .size_full()
@@ -1429,9 +1413,8 @@ impl TaskView {
             Some(Who::Question(n)) => format!("{}-term-q{n}", root.display()),
             _ => format!("{}-term-{seq}", root.display()),
         });
-        let task = agent.is_some().then(|| cx.weak_entity());
         let shown = state.read(cx).title().clone();
-        let view = cx.new(|cx| TermView::new(id, state, session, seq, task, service_name.clone(), cx));
+        let view = cx.new(|cx| TermView::new(id, state, session, seq, agent.is_some(), service_name.clone(), cx));
         TabItem { shown, service: service_name, agent, ..TabItem::new(title, TabKind::Terminal(view)) }
     }
 
@@ -4192,6 +4175,59 @@ mod review_push_tests {
         assert_eq!(diff.read_with(cx, |d, _| d.breadcrumb("a.php", 6)).as_deref(), Some("Shop > one()"));
         task.update(cx, |t, cx| t.shut_down(cx));
         cx.update_window(handle.into(), |_, window, _| window.remove_window()).ok();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Show in Files from a changed file's menu: the Files panel takes the Changes panel's half, the Tabs panel
+    /// under it staying, and holds it.
+    #[gpui_kit::test]
+    fn show_in_files_brings_the_files_panel(cx: &mut TestAppContext) {
+        let _one = crate::workspace::variants::tests::ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
+        cx.executor().allow_parking();
+        let dir = std::env::temp_dir().join(format!("ideae-show-in-files-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sh = |script: &str| assert!(std::process::Command::new("bash").arg("-ec").arg(script).current_dir(&dir).status().unwrap().success(), "{script}");
+        sh("git init -q -b main repo; cd repo; git config user.email t@t; git config user.name t; mkdir src; echo a > src/a.txt; git add .; git commit -qm base; echo aa >> src/a.txt");
+        let repo = dir.join("repo").canonicalize().unwrap();
+        // SAFETY: set before anything of the app reads them, one window at a time.
+        unsafe {
+            std::env::set_var("IDEAE_STATE", dir.join("state.json"));
+            std::env::set_var("IDEAE_NO_DAEMON", "1");
+        }
+        let saved = State { projects: vec![ProjectState { path: repo.clone(), ..Default::default() }], ..Default::default() };
+        std::fs::write(dir.join("state.json"), serde_json::to_string(&saved).unwrap()).unwrap();
+        crate::state::set_settings(crate::state::Settings { notifications: false, pr_status: false, tabs_in_side: true, ..Default::default() });
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            gpui_cn::init(cx);
+            crate::theme::init(cx);
+        });
+        let (handle, workspace) = cx.update(|cx| {
+            let bounds = Bounds { origin: Point::default(), size: size(px(1700.), px(1000.)) };
+            let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
+            gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(Vec::new(), Some(None), None, window, cx))).expect("a test window")
+        });
+        cx.update_window(handle.into(), |_, window, cx| workspace.update(cx, |w, cx| w.open_main(0, window, cx))).unwrap();
+        cx.run_until_parked();
+        let task: Entity<TaskView> = workspace.update(cx, |w, _| w.active_view().expect("the checkout in view"));
+        cx.update(|cx| cx.set_global(super::SideLayout { below: super::SideLayout::with_tabs(1 << super::RightPane::Structure as u8 | 1 << super::RightPane::Run as u8, true), split: None }));
+        task.update(cx, |t, cx| {
+            t.open_panel(super::RightPane::Changes, cx);
+            t.tabs_to_side(cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(task.read_with(cx, |t, _| t.side), [Some(super::RightPane::Changes), Some(super::RightPane::Tabs)]);
+        task.update(cx, |t, cx| t.show_in_files(&repo.join("src/a.txt"), cx));
+        for _ in 0..20 {
+            cx.update_window(handle.into(), |_, window, _| window.refresh()).unwrap();
+            cx.run_until_parked();
+            cx.executor().advance_clock(std::time::Duration::from_millis(50));
+        }
+        assert_eq!(task.read_with(cx, |t, _| t.side), [Some(super::RightPane::Files), Some(super::RightPane::Tabs)], "Files in the Changes panel's place");
+        task.update(cx, |t, cx| t.shut_down(cx));
+        cx.update_window(handle.into(), |_, window, _| window.remove_window()).ok();
+        cx.run_until_parked();
         let _ = std::fs::remove_dir_all(&dir);
     }
 

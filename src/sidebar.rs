@@ -57,7 +57,7 @@ fn section_header(label: impl IntoElement, first: bool, cx: &App) -> Div {
         .child(label)
 }
 
-/// Air: what a row is, by how it was opened: a question asked aside, a task,
+/// What a row is, by how it was opened: a question asked aside, a task,
 /// a colleague's request to review.
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
@@ -93,9 +93,10 @@ struct PrMarks {
     conflicts: Option<AnyElement>,
 }
 
-/// Air: a row's kind, its mark in its color (no word: the marks tell them apart).
+/// A row's kind, its mark in its color (no word: the marks tell them apart); Classic's as large as its text.
 fn kind_mark(kind: Kind, cx: &App) -> impl IntoElement {
-    svg().path(kind.icon()).size(spx(15.)).flex_none().text_color(kind.tint(cx))
+    let size = if crate::style::look().cards { spx(15.) } else { spx(13.) };
+    svg().path(kind.icon()).size(size).flex_none().text_color(kind.tint(cx))
 }
 
 /// Air: where a row's second line starts, under its title (after its status and its kind's mark).
@@ -2795,10 +2796,6 @@ impl Workspace {
         if t.locked.is_some() {
             details.push("locked".into());
         }
-        // A colleague's request: to review, not yours (in Air its mark says so).
-        if t.review && !crate::style::look().cards {
-            details.push("review".into());
-        }
         // What an agent's own worktree holds beyond where it came from.
         if let Some(side) = &t.side {
             if side.ahead > 0 {
@@ -2845,8 +2842,9 @@ impl Workspace {
 
         let grouped = !t.group.is_empty();
         let menu = self.task_menu(pi, ti, cx);
-        // Air: its kind's mark before its title; the main checkout its house; a variant or an agent's worktree none.
-        let kind = (cards && !t.main && !listed && t.side.is_none()).then_some(if t.review { Kind::Review } else { Kind::Task });
+        // Its kind's mark before its title (Classic: a review's alone, a task is the most of the list); the main
+        // checkout its house; a variant or an agent's worktree none.
+        let kind = (!t.main && !listed && t.side.is_none() && (cards || t.review)).then_some(if t.review { Kind::Review } else { Kind::Task });
         let indented = listed || ((t.side.is_some() || t.spawned_by.is_some()) && place == Place::List);
         // Air: a question's or a kept tab's row in front, this one is lit only as its parent, without the bar.
         let parent_front = cards && in_view && !is_active;

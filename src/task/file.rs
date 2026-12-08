@@ -1155,22 +1155,17 @@ impl FileView {
 }
 
 impl FileView {
-    /// Its line over the text: the path, blame, the look, Open in, the language server. `card`: the head of its
-    /// tab, in its pane's card (Air), the whole path and no line of its own.
+    /// Its line over the text: the path (the folders quieter than the name), blame, the look, Open in, the language
+    /// server. `card`: the head of its tab, in its pane's card (Air), the whole path and no line of its own.
     pub(super) fn render_header(&mut self, card: bool, cx: &mut Context<Self>) -> AnyElement {
         let scratch = crate::db::scratch::is_scratch(&self.path);
         let within = self.path.strip_prefix(&self.root).unwrap_or(&self.path);
         let name = self.path.file_name().unwrap_or_default().to_string_lossy().to_string();
-        // Air, in its card: the whole path, the folders quieter than the name.
-        let folders = match (card, scratch, within.parent()) {
-            (true, false, Some(dir)) if !dir.as_os_str().is_empty() => Some(format!("{}/", dir.display())),
+        let folders = match (scratch, within.parent()) {
+            (false, Some(dir)) if !dir.as_os_str().is_empty() => Some(format!("{}/", dir.display())),
             _ => None,
         };
-        let path = match (card, scratch) {
-            (_, true) => format!("Scratch: {name}"),
-            (true, false) => name,
-            (false, false) => within.display().to_string(),
-        };
+        let path = if scratch { format!("Scratch: {name}") } else { name };
         let muted = cx.theme().muted_foreground;
         h_flex()
             .justify_between()
@@ -1199,11 +1194,10 @@ impl FileView {
                         div()
                             .min_w_0()
                             .truncate()
-                            // In the card the folders give way first; else the path, cut at its end.
-                            .map(|name| match card {
-                                true => name.flex_none().text_color(cx.theme().foreground).font_weight(FontWeight::MEDIUM),
-                                false => name.flex_shrink_1(),
-                            })
+                            // The folders give way first.
+                            .flex_none()
+                            .text_color(cx.theme().foreground)
+                            .font_weight(FontWeight::MEDIUM)
                             .child(crate::copying::text("file-path", path)),
                     ),
             )

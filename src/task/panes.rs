@@ -359,15 +359,27 @@ impl TaskView {
         }
     }
 
-    /// What a pane shows under its row: the tab's bars over its content. Air: the head of the tab is in the pane's
-    /// card over it (with no row of tabs, a card of its own here); a terminal, a file or a picture on a plate of
-    /// its own, framed as a changed file is.
+    /// What a pane shows under its row: the tab's bars over its content. Classic: an agent's, a question's or a
+    /// picture's head a line over it, a terminal's text off the pane's edges. Air: the head of the tab is in the
+    /// pane's card over it (with no row of tabs, a card of its own here); a terminal, a file or a picture on a plate
+    /// of its own, framed as a changed file is.
     fn render_shown(&self, pane: Pane, ix: Option<usize>, rowless: bool, cx: &mut Context<Self>) -> AnyElement {
         let looping = ix.and_then(|ix| self.render_loop_bar(ix, cx));
         let content = self.tab_content(ix, cx);
         if !crate::style::look().tab_heads {
-            let question = ix.and_then(|ix| self.render_question_bar(ix, false, cx));
-            return v_flex().flex_1().min_h_0().children(question).children(looping).child(div().flex_1().min_h_0().child(content)).into_any_element();
+            // A file's header and Changes' toolbar are their own.
+            let head = ix.filter(|&ix| !matches!(self.tabs[ix].kind, TabKind::File(_) | TabKind::Changes)).and_then(|ix| self.head_of(ix, cx));
+            // With the tabs in the side, the pane's label at the line's end, in the room it keeps.
+            let room = ix.filter(|_| rowless).map(|ix| super::side_tabs::label_width(&self.tab_label(&self.tabs[ix])) + super::side_tabs::LABEL_RIGHT);
+            let head = head.map(|head| super::agent_tab::head_row(head, cx).when_some(room, |row, room| row.pr(room)));
+            let terminal = ix.is_some_and(|ix| matches!(self.tabs[ix].kind, TabKind::Terminal(_)));
+            return v_flex()
+                .flex_1()
+                .min_h_0()
+                .children(head)
+                .children(looping)
+                .child(div().flex_1().min_h_0().when(terminal, |text| text.pl(px(8.)).pt(px(4.))).child(content))
+                .into_any_element();
         }
         let ground = crate::theme::air_ground(cx);
         let (left, right) = self.pane_insets(pane);
@@ -415,8 +427,6 @@ impl TaskView {
 
     /// One pane: its own tab bar over the tab it shows.
     pub(super) fn render_pane(&self, pane: Pane, cx: &mut Context<Self>) -> impl IntoElement {
-        let split = self.tabs.iter().any(|t| t.pane != Pane::MAIN);
-        let focused = split && self.current == pane;
         let shown = self.shown_in(pane);
         let highlight = cx.theme().primary.opacity(0.18);
         // While a tab is dragged, a transparent layer over the pane takes the
@@ -479,8 +489,6 @@ impl TaskView {
             .when(!rowless, |el| el.child(
                 div()
                     .relative()
-                    // Classic: the pane worked in, a line of the theme's color over its tabs; Air tells it by its row.
-                    .when(!crate::style::look().tab_heads, |bar| bar.border_t_2().border_color(if focused { cx.theme().primary } else { cx.theme().transparent }))
                     .child(self.render_tabs(pane, cx))
                     .when(drag == Drag::Files && over_terminal, |bar| {
                         bar.child(

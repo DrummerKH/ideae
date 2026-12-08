@@ -388,22 +388,19 @@ impl ChangesView {
                 this.diff.update(cx, |d, cx| d.set_mode(to, cx));
             }))
         });
-        let (collapse, expand) = if look.tab_heads { ("Collapse", "Expand") } else { ("Collapse all", "Expand all") };
-        let folds = [("fold-all", collapse, true, "Every file to its header"), ("unfold-all", expand, false, "Every file open, those viewed too")].map(|(id, label, folded, tip)| {
-            Button::new(id).small().ghost().label(label).tooltip(tip).when(look.tab_heads, |b| b.text_color(crate::theme::air_ink(cx))).on_click(cx.listener(move |this, _, _, cx| {
+        let folds = [("fold-all", "Collapse all", super::FOLD_MARKS[0], true, "Every file to its header"), ("unfold-all", "Expand all", super::FOLD_MARKS[1], false, "Every file open, those viewed too")].map(|(id, label, mark, folded, tip)| {
+            super::marked_button(Button::new(id).small().ghost(), label, mark, tip, cx).on_click(cx.listener(move |this, _, _, cx| {
                 this.diff.update(cx, |d, cx| d.set_all_collapsed(folded, cx));
             }))
         });
         let all_viewed = {
-            // Every file viewed at once, or, all viewed, none.
+            // Every file viewed at once, or, all viewed (the mark lit), none.
             let all = self.diff.read(cx).all_marked();
-            let (label, tip) = match (all, look.tab_heads) {
-                (false, false) => ("Mark all viewed", "Every file viewed and folded"),
-                (true, false) => ("Unmark all viewed", "No file viewed, each one open again"),
-                (false, true) => ("Mark viewed", "Every file viewed and folded"),
-                (true, true) => ("Unmark viewed", "No file viewed, each one open again"),
+            let (label, tip) = match all {
+                false => ("Mark all viewed", "Every file viewed and folded"),
+                true => ("Unmark all viewed", "No file viewed, each one open again"),
             };
-            Button::new("all-viewed").small().ghost().label(label).tooltip(tip).when(look.tab_heads, |b| b.text_color(crate::theme::air_ink(cx))).on_click(cx.listener(move |this, _, window, cx| {
+            super::marked_button(Button::new("all-viewed").small().ghost(), label, "side-icons/check-check.svg", tip, cx).selected(all).on_click(cx.listener(move |this, _, window, cx| {
                 let (task, scope) = (this.task.clone(), this.scope);
                 // The task folds this view's files as it marks them.
                 window.defer(cx, move |_, cx| {
@@ -473,27 +470,23 @@ impl ChangesView {
                 .child(h_flex().min_w_0().flex_wrap().justify_end().ml_auto().gap_1().items_center().children(folds).child(all_viewed).child(hint).children(threads).children(self.render_notes(cx)).children(open_at))
                 .into_any_element();
         }
+        // Each group of controls on a ground of its own, no higher than its buttons.
+        let ground = crate::theme::air_group(cx);
+        let group = || h_flex().flex_none().px(px(1.)).gap(px(1.)).items_center().rounded(px(4.)).bg(ground);
         h_flex()
             // What does not fit goes on a line of its own, the review's comments too, rather than out of sight.
             .flex_wrap()
             .gap_2()
             .px_3()
             .py_1()
+            .items_center()
             .border_b_1()
             .border_color(cx.theme().border)
             .child(files_button("changes-files"))
-            .child(uncommitted)
-            .child(branch)
-            .child(base_pick)
-            .child(div().w(px(1.)).h(px(16.)).bg(cx.theme().border))
-            .children(modes)
+            .child(group().child(uncommitted).child(branch).child(base_pick))
+            .child(group().children(modes))
             .child(whitespace_button("changes-whitespace"))
-            .child(div().w(px(1.)).h(px(16.)).bg(cx.theme().border))
-            .children(folds)
-            .child(all_viewed)
-            .child(hint.ml_auto())
-            .children(threads)
-            .children(open_at)
+            .child(h_flex().ml_auto().gap_1().items_center().children(folds).child(all_viewed).child(hint).children(threads).children(open_at))
             .into_any_element()
     }
 

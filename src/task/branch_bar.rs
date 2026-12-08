@@ -3,10 +3,14 @@ use super::*;
 impl TaskView {
     pub(super) fn render_branch(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let b = &self.branch_info;
-        // Air: a card of its own on the sidebar's ground, its actions in groups.
+        // Its actions in groups. Air: a card of its own on the sidebar's ground; Classic: the groups no higher than
+        // their buttons.
         let look = crate::style::look();
         let group_ground = crate::theme::air_group(cx);
-        let group = move || h_flex().flex_none().h(px(30.)).px(px(2.)).gap(px(2.)).items_center().rounded(px(4.)).bg(group_ground);
+        let group = move || match look.plates {
+            true => h_flex().flex_none().h(px(30.)).px(px(2.)).gap(px(2.)).items_center().rounded(px(4.)).bg(group_ground),
+            false => h_flex().flex_none().px(px(1.)).gap(px(1.)).items_center().rounded(px(4.)).bg(group_ground),
+        };
         let muted = cx.theme().muted_foreground;
         let (frame, card) = (crate::theme::air_frame(cx), crate::theme::air_head(cx));
         let row = h_flex()
@@ -127,10 +131,7 @@ impl TaskView {
                         .xsmall()
                         .ghost()
                         .disabled(busy)
-                        .label(match look.plates {
-                            true => format!("Rebase{}", if clash { " ⚠" } else { "" }),
-                            false => format!("{base} ↓{behind} · Rebase{}", if clash { " ⚠" } else { "" }),
-                        })
+                        .label(format!("Rebase{}", if clash { " ⚠" } else { "" }))
                         .when(clash, |button| button.text_color(gpui_kit::yellow()))
                         .tooltip(if clash {
                             format!("{base} has changed the same lines as this branch in {}: a rebase would stop there. A click asks the agent to do it and resolve them.", b.base_conflicts.join(", "))
@@ -144,11 +145,8 @@ impl TaskView {
                                 this.rebase_onto_base(base.clone(), window, cx)
                             })
                         });
-                match look.plates {
-                    // How far behind, and the action on it, as one group.
-                    true => this.child(group().child(div().pl(px(6.)).text_color(muted).child(format!("{base} ↓{behind}"))).child(rebase)),
-                    false => this.child(rebase),
-                }
+                // How far behind, and the action on it, as one group.
+                this.child(group().child(div().pl(px(6.)).text_color(muted).child(format!("{base} ↓{behind}"))).child(rebase))
             })
             .child(
                 div()
@@ -181,10 +179,7 @@ impl TaskView {
                 )
             })
             .children(self.render_auto_badges(cx))
-            .children(self.render_pr_feedback(cx).map(|feedback| match look.plates {
-                true => group().child(feedback).into_any_element(),
-                false => feedback,
-            }))
+            .children(self.render_pr_feedback(cx).map(|feedback| group().child(feedback)))
             // Air: the task's views are its first tabs; Changes and History are offered here once they are closed.
             .when(look.tab_heads && !b.plain && !self.has_tab(|k| matches!(k, TabKind::Changes)), |bar| {
                 bar.child(self.view_button("changes-again", "Changes", "What is not committed, and the branch against its base", "changes", |k| matches!(k, TabKind::Changes), cx))
@@ -238,10 +233,7 @@ impl TaskView {
                             this.git_command(GitCommand::Pull, window, cx);
                             crate::learn::used("pull", window, cx);
                         }));
-                match look.plates {
-                    true => bar.child(group().child(fetch).child(pull)),
-                    false => bar.child(fetch).child(pull),
-                }
+                bar.child(group().child(fetch).child(pull))
             })
             // The branch's last commit, in History.
             .on_click(cx.listener(|this, _, window, cx| {

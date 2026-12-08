@@ -608,12 +608,13 @@ impl TaskView {
         // The tree shows the folders.
         let name = file.path.rsplit_once('/').map_or(file.path.to_string(), |(_, name)| name.to_string());
         let untracked = self.file_states.get(file.path.as_ref()).is_some_and(|state| state.change == git::Change::Untracked);
-        let (status, status_tip) = match file.status {
-            _ if untracked => ("U", "Untracked (not added)"),
-            DiffFileStatus::Added => ("A", "Added"),
-            DiffFileStatus::Deleted => ("D", "Deleted"),
-            DiffFileStatus::Renamed => ("R", "Renamed"),
-            _ => ("M", "Modified"),
+        // Said by its name's color, in words under the pointer; a conflict, to be resolved, has a mark too.
+        let status_tip = match file.status {
+            _ if untracked => "Untracked (not added)",
+            DiffFileStatus::Added => "Added",
+            DiffFileStatus::Deleted => "Deleted",
+            DiffFileStatus::Renamed => "Renamed",
+            _ => "Modified",
         };
         // Colored as in the Files tree, and gray when gone.
         let mark = match (file.status, self.file_states.get(file.path.as_ref()).map(|state| state.change)) {
@@ -623,6 +624,8 @@ impl TaskView {
             (DiffFileStatus::Conflicted, None) => Mark::Conflict,
             _ => Mark::Modified,
         };
+        let conflict = matches!(mark, Mark::Conflict);
+        let status_tip = if conflict { "Conflict: both sides changed it, to be resolved" } else { status_tip };
         let id = if in_staged { ix * 2 + 1 } else { ix * 2 };
         let keyboard = self.side_has_focus.get() && self.keyed == RightPane::Changes && ix == self.side_selected;
         let viewed = self.is_viewed(ix);
@@ -643,16 +646,19 @@ impl TaskView {
             .text_sm()
             .cursor_pointer()
             .hover(|s| s.bg(cx.theme().accent))
+            // Where a folder has its arrow.
             .child(
                 div()
-                    .id(("file-status", id))
                     .w(px(12.))
-                    .text_color(cx.theme().muted_foreground)
-                    .child(status)
-                    .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(status_tip).build(window, cx)),
+                    .flex_none()
+                    .when(conflict, |column| {
+                        column.child(svg().path("side-icons/triangle-alert.svg").size(px(13.)).text_color(Mark::Conflict.color(cx)))
+                    }),
             )
             .child(
                 h_flex()
+                    .id(("file-status", id))
+                    .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(status_tip).build(window, cx))
                     .flex_1()
                     .min_w_0()
                     .gap_1p5()

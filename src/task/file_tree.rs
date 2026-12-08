@@ -21,7 +21,7 @@ pub(super) enum Mark {
 }
 
 impl Mark {
-    fn color(self, cx: &App) -> Hsla {
+    pub(super) fn color(self, cx: &App) -> Hsla {
         let theme = cx.theme();
         let dark = theme.mode.is_dark();
         // On a light background the themes' blue and green are pale for text.
