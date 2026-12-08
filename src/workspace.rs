@@ -1174,6 +1174,15 @@ impl Workspace {
             })
             .detach();
         }
+        // The daemon of a login that ended, replaced at this start: why its agents ended.
+        #[cfg(unix)]
+        if crate::daemon::client::REPLACED_ANOTHER_LOGIN.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            let note = "The terminals' daemon was left from a login that ended: no network there, and new terminals could not start. It was replaced and its terminals ended; agents go on with their conversations when started again.";
+            cx.spawn_in(window, async move |_, cx| {
+                let _ = cx.update(|window, cx| window.push_notification(Notification::info(note).title("Daemon of an earlier login"), cx));
+            })
+            .detach();
+        }
         // A panic of the run before, said once.
         cx.spawn_in(window, async move |_, cx| {
             let Some((said, log)) = cx.background_spawn(async { crate::crash::take_last() }).await else { return };

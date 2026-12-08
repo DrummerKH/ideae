@@ -26,6 +26,13 @@ installed before these were added gets them from `install.sh` run again,
 since an update from inside the app replaces the program, not the bundle
 around it.
 
+The terminals' daemon outlives the window, and a logout too: left from a
+login that ended, it has no network and its new terminals cannot log in. A
+window of the next login at the screen replaces it as it starts (its agents
+go on when started again) and says so when terminals ended with it. A daemon
+of the same login, or one started over ssh, stays; a window started over ssh,
+or from a program left from a login that ended, replaces none.
+
 Not there yet: clicks on notifications, the Kotlin language server install.
 
 ## Windows
