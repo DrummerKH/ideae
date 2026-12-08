@@ -1,11 +1,6 @@
 use super::*;
 use gpui_kit::component::menu::PopupMenuItem;
 
-/// Air: the ground of the task's bars above its content, the sidebar's.
-pub(super) fn bar_ground(cx: &App) -> Hsla {
-    cx.theme().muted
-}
-
 /// Air: a card over the task's content (the branch's, a pane's): a little lighter than the ground, framed as the
 /// sidebar's blocks are.
 pub(super) fn pane_card(cx: &App) -> Div {
@@ -451,7 +446,7 @@ impl TaskView {
         div()
             .id(id)
             .w_full()
-            .bg(bar_ground(cx))
+            .bg(crate::theme::air_ground(cx))
             .pl(left)
             .pr(right)
             .pt(self.over_pane(pane))

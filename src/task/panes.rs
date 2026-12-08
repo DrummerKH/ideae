@@ -340,7 +340,7 @@ impl TaskView {
             let question = ix.and_then(|ix| self.render_question_bar(ix, false, cx));
             return v_flex().flex_1().min_h_0().children(question).children(looping).child(div().flex_1().min_h_0().child(content)).into_any_element();
         }
-        let ground = super::panels::bar_ground(cx);
+        let ground = crate::theme::air_ground(cx);
         let (left, right) = self.pane_insets(pane);
         // With the tabs in the side, the head a card of its own, clear of the pane's label at its end.
         let head = rowless.then(|| self.render_head(pane, cx)).flatten().map(|head| {

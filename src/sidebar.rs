@@ -708,7 +708,7 @@ impl Workspace {
             .relative()
             .size_full()
             // Air: a darker ground, the projects' blocks lighter on it; its edge the handle's one faint line, not a second.
-            .map(|s| if crate::style::look().plates { s.bg(cx.theme().muted) } else { s.border_r_1().border_color(cx.theme().border) })
+            .map(|s| if crate::style::look().plates { s.bg(crate::theme::air_ground(cx)) } else { s.border_r_1().border_color(cx.theme().border) })
             .child(crate::zoom::wheel(crate::zoom::Kind::Sidebar))
             .child(
                 h_flex()

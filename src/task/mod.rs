@@ -2842,7 +2842,7 @@ impl Render for TaskView {
                                     true => div()
                                         .size_full()
                                         .pl(panes::beside())
-                                        .bg(panels::bar_ground(cx))
+                                        .bg(crate::theme::air_ground(cx))
                                         .child(div().size_full().bg(cx.theme().background).child(self.render_side(cx)))
                                         .into_any_element(),
                                     false => self.render_side(cx),

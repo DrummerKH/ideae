@@ -897,7 +897,7 @@ impl Render for HistoryView {
                             .flex_1()
                             .min_h_0()
                             // Air: as Changes, the files' frames on the darker ground, off its edges.
-                            .when(crate::style::look().plates, |diff| diff.bg(cx.theme().muted).px(px(12.)).pt(px(8.)))
+                            .when(crate::style::look().plates, |diff| diff.bg(crate::theme::air_ground(cx)).px(px(12.)).pt(px(8.)))
                             .child(crate::task::with_file_list(
                             &self.diff,
                             "commit-file-list",

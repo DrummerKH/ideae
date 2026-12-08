@@ -372,7 +372,8 @@ mod tests {
     use gpui_kit::component::{Theme, ThemeRegistry};
 
     /// Every family is in its file under the names it is asked for, has a
-    /// light and a dark side of its own, and colors for the terminals.
+    /// light and a dark side of its own, and colors for the terminals; Air's
+    /// ground is darker than its background on either.
     #[gpui_kit::test]
     fn every_theme_has_both_sides_and_a_terminal_palette(cx: &mut TestAppContext) {
         cx.update(|cx| {
@@ -391,6 +392,7 @@ mod tests {
                     let side = if appearance == Appearance::Dark { family.dark } else { family.light };
                     assert_eq!(theme.theme_name().as_ref(), side);
                     grounds.push(hex(theme.background));
+                    assert!(super::air_ground(cx).l < theme.background.l, "Air's plates are on a darker ground: {side}");
                     let palette = format!("background = {}\nforeground = {}\n", hex(theme.background), hex(theme.foreground));
                     assert!(TerminalColors::from_ghostty_theme(&palette).is_ok());
                     let _ = terminal_colors(cx);
@@ -455,6 +457,14 @@ pub fn air_group(cx: &App) -> Hsla {
 
 pub fn air_hover(cx: &App) -> Hsla {
     air_step(cx, 0.13)
+}
+
+/// Air: the ground under its plates (the sidebar's, the task's around its cards): the theme's background darkened, not
+/// its muted, which some themes have lighter (the dark sides of Catppuccin, Ayu, Gruvbox). A dark ground takes more
+/// black for a step that shows as much.
+pub fn air_ground(cx: &App) -> Hsla {
+    let theme = Theme::global(cx);
+    theme.background.blend(black().opacity(if theme.mode.is_dark() { 0.2 } else { 0.04 }))
 }
 
 /// Air: the frame of a plate (a project's block, a card, what a pane shows), a line lighter than its ground.

@@ -411,7 +411,7 @@ impl Render for DiffTab {
             )
             // Wrapped: unwrapped, the two sides share the longest line's width.
             // Air: as Changes, the files' frames on the darker ground, off its edges.
-            .child(div().flex_1().min_h_0().when(crate::style::look().plates, |diff| diff.bg(cx.theme().muted).px(px(16.)).pt(px(10.))).child(with_file_list(
+            .child(div().flex_1().min_h_0().when(crate::style::look().plates, |diff| diff.bg(crate::theme::air_ground(cx)).px(px(16.)).pt(px(10.))).child(with_file_list(
                 &self.diff,
                 "diff-file-list",
                 marked(Diff::new(&self.diff)).line_number(true).soft_wrap(true).code_font_size(crate::zoom::size(crate::zoom::Kind::Changes, cx)).binary_content({

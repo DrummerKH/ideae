@@ -1059,7 +1059,7 @@ impl Render for ChangesView {
         v_flex()
             .size_full()
             // Air: the sidebar's darker ground, the toolbar and the files' frames lighter on it.
-            .when(look.plates, |view| view.bg(cx.theme().muted))
+            .when(look.plates, |view| view.bg(crate::theme::air_ground(cx)))
             // Air: the toolbar is the head of its tab, in the pane's card (`render_head`).
             .when(!look.tab_heads, |view| view.child(self.render_toolbar(mode, cx)).children(self.render_review(cx)))
             .child(div().id("changes-diff").key_context("Changes").relative().flex_1().min_h_0()
