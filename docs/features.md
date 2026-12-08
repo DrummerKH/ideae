@@ -638,6 +638,11 @@ requests to start from. While presenting, a request as it went is not shown.
   changed the same lines as the task, its Rebase button turns yellow with the
   files, and the task's row says so (`⚠ conflicts with main`), before a PR would. Where a pull, rebase, pick or revert would conflict,
   nothing changes and the agent is asked to do it and resolve the conflicts.
+- A task's base branch is the one its request goes into (a fix for
+  `production` is compared with `production`, not with `main`), else its
+  project's New tasks from, else the remote's default branch, and is fetched
+  with it. Its conflicts, Rebase ↓N and Changes' Branch are of that one; the
+  main checkout's stays the default.
 - The working tree, or one file of it, compares with any branch, tag or
   commit.
 - Branches (a click on the branch name, Ctrl+Shift+\`): open one as a task,

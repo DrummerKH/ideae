@@ -38,6 +38,13 @@ impl Workspace {
             crate::git::set_project_worktrees(&p.path, &folder);
             crate::integrations::set_project(&p.path, crate::integrations::of_resolved(&p.resolved));
             crate::layers::set_project(&p.path, p.resolved.clone());
+            if before.values.base != now.base {
+                for t in p.tasks.iter().filter(|t| !t.main) {
+                    if let Some(view) = &t.view {
+                        view.read(cx).set_base_hint(super::base_hint(t.pr.as_ref(), &now.base));
+                    }
+                }
+            }
             if before.values.language_servers != now.language_servers {
                 let on = now.language_servers;
                 for view in p.tasks.iter().filter_map(|t| t.view.clone()) {

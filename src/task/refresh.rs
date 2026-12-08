@@ -259,6 +259,17 @@ impl TaskView {
         .detach();
     }
 
+    /// The task's base as the window knows it: the branch its request goes into, else the one its project's new
+    /// tasks start from; none for the remote's default. Read again at once when it changed.
+    pub fn set_base_hint(&self, hint: Option<String>) {
+        let mut now = self.base_hint.lock().unwrap();
+        if *now != hint {
+            *now = hint;
+            drop(now);
+            self.wake_refresh();
+        }
+    }
+
     /// The branch picked to compare with, for the task's session.
     pub(super) fn picked_base(&self) -> Option<String> {
         self.base_override.lock().unwrap().clone()

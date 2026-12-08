@@ -95,7 +95,7 @@ impl CodeHost for GitLab {
             }
             let query = |review: &str| {
                 format!(
-                    "query{{project(fullPath:{}){{mergeRequests(sourceBranches:{},first:100,sort:CREATED_DESC){{nodes{{iid webUrl state draft sourceBranch {review} headPipeline{{status}} discussions(first:100){{nodes{{resolvable resolved}}}}}}}}}}}}",
+                    "query{{project(fullPath:{}){{mergeRequests(sourceBranches:{},first:100,sort:CREATED_DESC){{nodes{{iid webUrl state draft sourceBranch targetBranch {review} headPipeline{{status}} discussions(first:100){{nodes{{resolvable resolved}}}}}}}}}}}}",
                     serde_json::to_string(&self.path).unwrap_or_default(),
                     serde_json::to_string(&asked).unwrap_or_default()
                 )
@@ -293,7 +293,7 @@ fn parse_listed(v: &Value) -> Option<Pr> {
         Review::Waiting
     };
     let conflicts = v["conflicts"].as_bool() == Some(true);
-    Some(Pr { number, url: v["webUrl"].as_str()?.to_string(), state, checks: checks(v["headPipeline"]["status"].as_str()), open_feedback, open_threads: open_feedback, review, conflicts })
+    Some(Pr { number, url: v["webUrl"].as_str()?.to_string(), state, checks: checks(v["headPipeline"]["status"].as_str()), open_feedback, open_threads: open_feedback, review, conflicts, target: v["targetBranch"].as_str().unwrap_or_default().to_string() })
 }
 
 /// One as the REST API tells of it.
@@ -307,6 +307,7 @@ fn parse_rest(v: &Value) -> Option<Pr> {
         open_threads: 0,
         review: if v["detailed_merge_status"].as_str() == Some("requested_changes") { Review::ChangesRequested } else { Review::Waiting },
         conflicts: v["has_conflicts"].as_bool() == Some(true),
+        target: v["target_branch"].as_str().unwrap_or_default().to_string(),
     })
 }
 
@@ -448,6 +449,8 @@ mod tests {
         assert_eq!(review(r#","approvedBy":{"nodes":[{"username":"a"}]}"#).review, crate::pr::Review::Waiting, "not told whether its rules are met");
         assert_eq!(review(r#","approved":true,"approvedBy":{"nodes":[{"username":"a"}]},"detailedMergeStatus":"REQUESTED_CHANGES""#).review, crate::pr::Review::ChangesRequested);
         assert!(review(r#","conflicts":true"#).conflicts && !review(r#","conflicts":false"#).conflicts);
+        // The branch it goes into.
+        assert_eq!(review(r#","targetBranch":"production""#).target, "production");
     }
 
     #[test]

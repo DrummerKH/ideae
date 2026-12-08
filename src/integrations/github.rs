@@ -31,12 +31,12 @@ impl CodeHost for GitHub {
     }
 
     fn pr(&self, root: &Path, number: u64) -> Result<(Pr, String), IntError> {
-        let v = json(&gh_run(root, &["pr", "view", &number.to_string(), "--json", "number,url,state,isDraft,headRefName"])?)?;
+        let v = json(&gh_run(root, &["pr", "view", &number.to_string(), "--json", "number,url,state,isDraft,headRefName,baseRefName"])?)?;
         Ok((parse(&v).ok_or_else(|| IntError::Parse("a pull request without its number".into()))?, v["headRefName"].as_str().unwrap_or_default().to_string()))
     }
 
     fn request_info(&self, root: &Path, number: u64) -> Result<super::RequestInfo, IntError> {
-        let v = json(&gh_run(root, &["pr", "view", &number.to_string(), "--json", "number,url,state,isDraft,headRefName,title,isCrossRepository"])?)?;
+        let v = json(&gh_run(root, &["pr", "view", &number.to_string(), "--json", "number,url,state,isDraft,headRefName,baseRefName,title,isCrossRepository"])?)?;
         Ok(super::RequestInfo {
             pr: parse(&v).ok_or_else(|| IntError::Parse("a pull request without its number".into()))?,
             head: v["headRefName"].as_str().unwrap_or_default().to_string(),
@@ -208,7 +208,7 @@ fn repo_of_url(url: &str) -> Option<String> {
 }
 
 /// What `lookup` tells of a PR, asked for many branches at once.
-const PR_FIELDS: &str = "nodes{number url state isDraft reviewDecision mergeable \
+const PR_FIELDS: &str = "nodes{number url state isDraft reviewDecision mergeable baseRefName \
 commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){nodes{__typename ... on CheckRun{status conclusion} ... on StatusContext{state}}}}}}} \
 reviewThreads(first:100){nodes{isResolved}} reviews(last:50){nodes{state body author{login}}}}";
 
@@ -343,6 +343,7 @@ fn parse(v: &Value) -> Option<Pr> {
         open_threads: 0,
         review: Review::Waiting,
         conflicts: false,
+        target: v["baseRefName"].as_str().unwrap_or_default().to_string(),
     })
 }
 
@@ -468,6 +469,9 @@ mod tests {
         assert_eq!(said(r#"{"state":"CHANGES_REQUESTED","author":{"login":"a"}},{"state":"DISMISSED","author":{"login":"a"}}"#), Review::Waiting, "taken back");
         assert!(pr(&open(r#","mergeable":"CONFLICTING""#)).conflicts);
         assert!(!pr(&open(r#","mergeable":"UNKNOWN""#)).conflicts, "not known yet: none told");
+        // The branch it goes into.
+        assert_eq!(pr(&open(r#","baseRefName":"production""#)).target, "production");
+        assert_eq!(pr(&open("")).target, "", "not told");
     }
 
     #[test]
@@ -510,7 +514,7 @@ mod tests {
     #[test]
     #[ignore]
     fn live_feedback() {
-        let pr = super::Pr { number: 13400, url: "https://github.com/cli/cli/pull/13400".into(), state: PrState::Open, checks: Checks::None, open_feedback: 0, open_threads: 0, review: Default::default(), conflicts: false };
+        let pr = super::Pr { number: 13400, url: "https://github.com/cli/cli/pull/13400".into(), state: PrState::Open, checks: Checks::None, open_feedback: 0, open_threads: 0, review: Default::default(), conflicts: false, target: String::new() };
         let f = super::CodeHost::feedback(&super::GitHub, std::path::Path::new("."), &pr).expect("gh answered");
         assert!(f.len() > 0);
         println!("{}", f.message(&pr));
@@ -540,7 +544,7 @@ mod tests {
         // On the file as a whole: no line, and not outdated.
         assert_eq!((f.threads[3].line, f.threads[3].outdated), (None, false));
         assert_eq!(f.reviews, vec![("rev".to_string(), "Needs tests".to_string())]);
-        let pr = super::Pr { number: 5, url: "https://github.com/o/r/pull/5".into(), state: PrState::Open, checks: Checks::None, open_feedback: 2, open_threads: 2, review: Default::default(), conflicts: false };
+        let pr = super::Pr { number: 5, url: "https://github.com/o/r/pull/5".into(), state: PrState::Open, checks: Checks::None, open_feedback: 2, open_threads: 2, review: Default::default(), conflicts: false, target: String::new() };
         let message = f.message(&pr);
         assert!(message.contains("b.rs:9 (outdated"), "{message}");
         assert!(message.contains("rev: rename this"));

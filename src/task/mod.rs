@@ -792,6 +792,9 @@ pub struct TaskView {
     /// The branch "Branch vs …" compares with, when picked by hand; shared
     /// with the refresh loop.
     base_override: Arc<std::sync::Mutex<Option<String>>>,
+    /// The branch its request goes into, or its project's new tasks start from: its base, shared with the refresh
+    /// loop (`git::Known::base_hint`).
+    base_hint: Arc<std::sync::Mutex<Option<String>>>,
     /// Kept for as long as the task: the refresh, off the UI thread, tells
     /// it what to watch.
     _watching: Arc<std::sync::Mutex<Watching>>,
@@ -961,6 +964,8 @@ impl TaskView {
         let poll_root = root.clone();
         let base_override: Arc<std::sync::Mutex<Option<String>>> = Arc::default();
         let poll_base = base_override.clone();
+        let base_hint: Arc<std::sync::Mutex<Option<String>>> = Arc::default();
+        let poll_hint = base_hint.clone();
         let poll = cx.spawn_in(window, async move |this, cx| {
             // The patches shown, by hash: only a new one is parsed.
             let mut seen = (text_hash(""), text_hash(""));
@@ -968,6 +973,7 @@ impl TaskView {
             loop {
                 let root = poll_root.clone();
                 let picked = poll_base.lock().unwrap().clone();
+                known.base_hint = poll_hint.lock().unwrap().clone();
                 let Ok((open, open_known)) = this.update(cx, |this, cx| this.open_files_known(cx)) else { break };
                 let Ok(light) = this.read_with(cx, |this, _| !this.visible) else { break };
                 // A remote project's main thread: when its team's file there was last changed.
@@ -1220,6 +1226,7 @@ impl TaskView {
             tabs_placed: false,
             refresh_tx,
             base_override,
+            base_hint,
             _watching: watching,
             lsp: Arc::default(),
             lsp_unused: HashMap::new(),
