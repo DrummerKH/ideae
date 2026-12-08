@@ -1512,6 +1512,7 @@ impl Workspace {
         let main = self.entry_mut(path).is_some_and(|entry| entry.main);
         let kept: Vec<String> = self.find(path).map(|(pi, _)| self.projects[pi].hints_off.iter().filter_map(|key| key.strip_prefix(automation::KEPT_BRANCH)).map(str::to_string).collect()).unwrap_or_default();
         let lsp_off = self.find(path).is_some_and(|(pi, _)| !self.projects[pi].values().language_servers);
+        let hint = self.find(path).filter(|_| !main).and_then(|(pi, _)| base_hint(pr.as_ref(), &self.projects[pi].values().base));
         // Its agent goes on as the task opens when it ran when this was saved
         // (the last run's, coming back) or the task is new; paused or asleep,
         // it starts when its tab is in front (`TaskView::wake_agent`). The main
@@ -1531,6 +1532,7 @@ impl Workspace {
             }
             t.set_commit_key(commit_key, window, cx);
             t.restore(&session, window, cx);
+            t.set_base_hint(hint);
             t.pr = pr;
             t.review = review;
             t.main_thread = main;
@@ -1763,6 +1765,7 @@ impl Workspace {
                             this.projects[pi].merged_checked = None;
                         }
                     }
+                    let hint = this.find(&path).and_then(|(pi, _)| base_hint(pr.as_ref(), &this.projects[pi].values().base));
                     if let Some(entry) = this.entry_mut(&path) {
                         if let Some(pr) = &pr {
                             entry.set_pr_link(pr);
@@ -1770,6 +1773,7 @@ impl Workspace {
                         if let Some(view) = &entry.view {
                             let links = entry.links.clone();
                             view.update(cx, |t, cx| {
+                                t.set_base_hint(hint);
                                 t.pr = pr.clone();
                                 t.links = links;
                                 cx.notify();
@@ -1794,26 +1798,33 @@ impl Workspace {
         }
         let every = std::time::Duration::from_secs(u64::from(minutes) * 60);
         let now = std::time::Instant::now();
-        let due: Vec<PathBuf> = self
+        // With each project, the other bases its tasks have (a request's branch, its New tasks from).
+        let due: Vec<(PathBuf, Vec<String>)> = self
             .projects
             .iter()
-            .map(|p| p.path.clone())
-            .filter(|path| !crate::hosts::is_remote(path))
-            .filter(|path| self.fetched.get(path).is_none_or(|at| now.duration_since(*at) >= every))
+            .filter(|p| !crate::hosts::is_remote(&p.path))
+            .filter(|p| self.fetched.get(&p.path).is_none_or(|at| now.duration_since(*at) >= every))
+            .map(|p| {
+                let mut bases: Vec<String> = p.tasks.iter().filter(|t| !t.main).filter_map(|t| base_hint(t.pr.as_ref(), &p.values().base)).collect();
+                bases.sort();
+                bases.dedup();
+                (p.path.clone(), bases)
+            })
             .collect();
         if due.is_empty() {
             return;
         }
-        for path in &due {
+        for (path, _) in &due {
             self.fetched.insert(path.clone(), now);
         }
         cx.background_spawn(crate::procs::on_thread(move || {
-            for repo in due {
+            for (repo, bases) in due {
                 if let Err(e) = git::fetch_base(&repo) {
                     if std::env::var_os("IDEAE_DEBUG").is_some() {
                         eprintln!("fetch {}: {e}", repo.display());
                     }
                 }
+                git::fetch_task_bases(&repo, &bases);
             }
         }))
         .detach();
@@ -1824,19 +1835,19 @@ impl Workspace {
     /// loaded tasks have read may be of before: git is asked for them. One
     /// not loaded is read again when its index, HEAD or base moved.
     fn refresh_touched(&mut self, now: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let due: Vec<(PathBuf, PathBuf)> = self
+        let due: Vec<(PathBuf, PathBuf, Option<String>)> = self
             .projects
             .iter()
             .filter(|p| !crate::hosts::is_remote(&p.path) && p.tasks.iter().filter(|t| !t.main).count() > 1)
-            .flat_map(|p| p.tasks.iter().filter(|t| !t.main && t.busy.is_none()).map(|t| (t.path.clone(), p.path.clone())))
+            .flat_map(|p| p.tasks.iter().filter(|t| !t.main && t.busy.is_none()).map(|t| (t.path.clone(), p.path.clone(), base_hint(t.pr.as_ref(), &p.values().base))))
             .collect();
         // A loaded task has read its changes already: git is asked for the others.
         let mut known = Vec::new();
         let mut ask = Vec::new();
-        for (path, project) in due {
+        for (path, project, hint) in due {
             match self.find(&path).and_then(|(pi, ti)| self.projects[pi].tasks[ti].view.clone()) {
                 Some(view) if !now => known.extend(view.read(cx).touched(cx).map(|files| (files, path))),
-                loaded => ask.push((path, project, loaded.is_some())),
+                loaded => ask.push((path, project, hint, loaded.is_some())),
             }
         }
         let read = self.touched_read.clone();
@@ -3972,6 +3983,15 @@ fn write_state(last: &std::sync::Mutex<LastSaved>, seq: u64, (mut snapshot, take
     last.made_of = if brought { made_of } else { String::new() };
 }
 
+/// The base of a task's work: the branch its request goes into, else the one its project's new tasks start from;
+/// none for the remote's default branch.
+fn base_hint(pr: Option<&crate::pr::Pr>, project_base: &str) -> Option<String> {
+    pr.map(|pr| pr.target.trim())
+        .filter(|target| !target.is_empty())
+        .or(Some(project_base.trim()).filter(|base| !base.is_empty()))
+        .map(str::to_string)
+}
+
 /// The repository a path is in: its main worktree, or the path itself.
 fn project_root(path: &Path) -> Option<PathBuf> {
     let path = std::fs::canonicalize(path).ok()?;
@@ -4109,6 +4129,22 @@ fn origin_note(title: &str, template: &str, origin: &OnOrigin) -> Option<(String
 
 use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
+
+#[cfg(test)]
+mod base_hint_tests {
+    use crate::pr::{Checks, Pr, PrState};
+
+    /// A task's base: the branch its request goes into, else its project's for new tasks, else none (the remote's
+    /// default).
+    #[test]
+    fn a_task_s_base_is_its_request_s_then_its_project_s() {
+        let pr = |target: &str| Pr { number: 1, url: "u".into(), state: PrState::Open, checks: Checks::None, open_feedback: 0, open_threads: 0, review: Default::default(), conflicts: false, target: target.into() };
+        assert_eq!(super::base_hint(Some(&pr("production")), "develop").as_deref(), Some("production"));
+        assert_eq!(super::base_hint(Some(&pr("")), " develop ").as_deref(), Some("develop"), "a request that does not say");
+        assert_eq!(super::base_hint(None, "develop").as_deref(), Some("develop"));
+        assert_eq!(super::base_hint(None, " "), None);
+    }
+}
 
 #[cfg(test)]
 mod origin_hint_tests {

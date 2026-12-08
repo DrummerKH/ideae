@@ -946,6 +946,11 @@ pub struct Known {
     refs_there: Option<PathBuf>,
     has_origin: bool,
     base: Option<String>,
+    /// The branch the task goes into, as its request or its project tells it (`production`): its base where it is
+    /// found here, rather than the remote's default branch.
+    pub base_hint: Option<String>,
+    /// That branch as found here (`origin/production`), with the hint it was looked for by.
+    hinted: Option<(String, Option<String>)>,
     /// The tracked files, by the index they were listed from.
     tracked: Option<(Stamp, Arc<Vec<String>>)>,
     /// Every file and the directories to watch, as made from the tracked
@@ -1020,6 +1025,20 @@ fn of_repository(root: &Path, common: &Path) -> (bool, Option<String>) {
 }
 
 impl Known {
+    /// The branch the task's work is compared with and taken onto: the hinted one where it is found (looked for
+    /// again now and then: a fetch brings it), else the remote's default.
+    /// The repository's own checkout keeps the default: it is what work starts from, and on another branch it is
+    /// offered to go back to it.
+    fn task_base(&mut self, root: &Path) -> Option<String> {
+        let hint = self.base_hint.clone().filter(|hint| !hint.trim().is_empty() && !self.main_worktree);
+        let Some(hint) = hint else { return self.base.clone() };
+        if self.hinted.as_ref().is_none_or(|(seen, _)| *seen != hint) || self.age % 30 == 1 {
+            let found = hinted_branch(root, &hint).map(|(name, _)| name);
+            self.hinted = Some((hint, found));
+        }
+        self.hinted.as_ref().and_then(|(_, found)| found.clone()).or_else(|| self.base.clone())
+    }
+
     fn fresh(&mut self, root: &Path) {
         if self.age % 30 == 0 {
             // Paths on the task's machine: keyed as the window knows it (a
@@ -1330,10 +1349,11 @@ pub fn refresh(root: &Path, picked: Option<String>, light: bool, known: &mut Kno
     let watch = (flat, known.refs.clone().or_else(|| known.refs_there.clone()).into_iter().collect());
 
     info.has_origin = known.has_origin;
+    let task_base = known.task_base(root);
     // Not for the base branch itself (main, tracking origin/main).
-    let base = known.base.clone().filter(|b| b.rsplit('/').next() != Some(info.head.as_str()));
+    let base = task_base.clone().filter(|b| b.rsplit('/').next() != Some(info.head.as_str()));
     // On the base branch itself the comparison is the uncommitted diff again.
-    let compared = picked.or_else(|| known.base.clone().filter(|base| *base != info.head));
+    let compared = picked.or_else(|| task_base.filter(|base| *base != info.head));
     let key = known.ref_stamps(&[base.as_deref(), compared.as_deref()]).map(|refs| HistoryKey { oid: oid.clone(), base: base.clone(), compared: compared.clone(), refs });
     let history = match (&key, &known.history) {
         (Some(key), Some((seen, history))) if key == seen => history.clone(),
@@ -1389,7 +1409,7 @@ pub fn refresh(root: &Path, picked: Option<String>, light: bool, known: &mut Kno
     // more commits to be behind); for the work written meanwhile, twice a
     // minute at most: each asking writes a tree and runs a merge.
     if let Some(onto) = info.base.clone().filter(|_| info.behind_base > 0) {
-        let key = format!("{oid} {}", info.behind_base);
+        let key = format!("{oid} {onto} {}", info.behind_base);
         let (seen, written, at, _) = &known.onto_base;
         let wrote = *written != made_of && at.is_none_or(|at| at.elapsed() >= std::time::Duration::from_secs(30));
         if *seen != key || wrote {
@@ -2107,6 +2127,16 @@ pub fn pull_request(root: &Path, has_upstream: bool, text: &RequestText) -> Resu
 /// The directories to watch so that any change to the worktree or its git
 /// state is seen: every directory holding a listed file, the worktree root,
 /// the git dir (HEAD, index) and the shared refs.
+/// A task's base as its request or project names it (`production`, `origin/production`), as found here: on origin,
+/// else a branch of here; with its commit.
+fn hinted_branch(root: &Path, hint: &str) -> Option<(String, String)> {
+    let name = hint.trim().trim_start_matches("origin/");
+    [format!("origin/{name}"), name.to_string()].into_iter().find_map(|candidate| {
+        let oid = git(root, &["rev-parse", "--verify", "-q", &format!("{candidate}^{{commit}}")])?.trim().to_string();
+        (!oid.is_empty()).then_some((candidate, oid))
+    })
+}
+
 pub fn base_ref(root: &Path) -> Option<String> {
     let nonempty = |out: Option<String>| out.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
     if let Some(r) = nonempty(git(root, &["rev-parse", "--abbrev-ref", "origin/HEAD"])) {
@@ -2155,22 +2185,25 @@ struct TouchedRead {
 }
 
 impl TouchedCache {
-    /// `tasks`: each task's worktree, its project's, and whether it is to
-    /// be read whatever was read of it before.
-    pub fn read(&mut self, tasks: &[(PathBuf, PathBuf, bool)]) -> Vec<(std::collections::BTreeSet<String>, PathBuf)> {
+    /// `tasks`: each task's worktree, its project's, its base as its request or project names it (none: the
+    /// project's default branch), and whether it is to be read whatever was read of it before.
+    pub fn read(&mut self, tasks: &[(PathBuf, PathBuf, Option<String>, bool)]) -> Vec<(std::collections::BTreeSet<String>, PathBuf)> {
         use std::time::{Duration, Instant};
         const AGAIN: Duration = Duration::from_secs(300);
         // Not asked for this time (a loaded task, read from its view) is not gone.
         self.tasks.retain(|path, read| read.at.elapsed() < 2 * AGAIN || tasks.iter().any(|(task, ..)| task == path));
-        self.bases.retain(|project, _| tasks.iter().any(|(_, p, _)| p == project));
-        // A project's base and its commit, asked once for all its tasks.
-        let mut tips: std::collections::HashMap<PathBuf, Option<(String, String)>> = Default::default();
+        self.bases.retain(|project, _| tasks.iter().any(|(_, p, ..)| p == project));
+        // A project's base and its commit, asked once for all its tasks; a base a task names, once for all that do.
+        let mut tips: std::collections::HashMap<(PathBuf, Option<String>), Option<(String, String)>> = Default::default();
         let mut found = Vec::new();
-        for (path, project, force) in tasks {
+        for (path, project, hint, force) in tasks {
             let bases = &mut self.bases;
             let tip = tips
-                .entry(project.clone())
+                .entry((project.clone(), hint.clone()))
                 .or_insert_with(|| {
+                    if let Some(named) = hint.as_deref().and_then(|hint| hinted_branch(project, hint)) {
+                        return Some(named);
+                    }
                     let (at, base) = bases.entry(project.clone()).or_insert_with(|| (Instant::now(), base_ref(project)));
                     if at.elapsed() >= AGAIN {
                         (*at, *base) = (Instant::now(), base_ref(project));
@@ -3488,9 +3521,14 @@ mod pull_tests {
         let b = base.join("b");
         let mut kept = super::TouchedCache::default();
         let set = |names: &[&str]| names.iter().map(|name| name.to_string()).collect::<std::collections::BTreeSet<String>>();
-        assert_eq!(kept.read(&[(b.clone(), b.clone(), false)]), [(set(&["f.txt", "g.txt", "n.txt"]), b.clone())]);
+        assert_eq!(kept.read(&[(b.clone(), b.clone(), None, false)]), [(set(&["f.txt", "g.txt", "n.txt"]), b.clone())]);
         sh(&base, "cd b; echo m > m.txt; git add n.txt");
-        assert_eq!(kept.read(&[(b.clone(), b.clone(), false)]), [(set(&["f.txt", "g.txt", "m.txt", "n.txt"]), b.clone())]);
+        assert_eq!(kept.read(&[(b.clone(), b.clone(), None, false)]), [(set(&["f.txt", "g.txt", "m.txt", "n.txt"]), b.clone())]);
+        // A base of its own, its request's branch, which has its commit already: what it changes since that.
+        sh(&base, "cd b; git push -q origin HEAD:refs/heads/production; git fetch -q");
+        assert_eq!(kept.read(&[(b.clone(), b.clone(), Some("production".into()), false)]), [(set(&["f.txt", "m.txt", "n.txt"]), b.clone())]);
+        let gone = kept.read(&[(b.clone(), b.clone(), Some("gone".into()), false)]);
+        assert_eq!(gone, [(set(&["f.txt", "g.txt", "m.txt", "n.txt"]), b.clone())], "one not there: the project's");
         // Out of view: counted from the status, no patch made, what is ignored not asked for.
         let mut known = Known::default();
         let hidden = super::refresh(&b, None, true, &mut known);
@@ -3851,6 +3889,19 @@ pub(crate) fn remote_default(repo: &Path) -> Option<String> {
 pub fn fetch_base(repo: &Path) -> Result<(), String> {
     let branch = remote_default(repo).ok_or("no origin/main or origin/master")?;
     fetch_quietly(repo, &["fetch", "--quiet", "--no-auto-maintenance", "origin", &branch])
+}
+
+/// The bases tasks name besides the default (`production`, a request's): each fetched on its own, so one not on
+/// origin fails alone.
+pub fn fetch_task_bases(repo: &Path, names: &[String]) {
+    let default = remote_default(repo);
+    for name in names {
+        let name = name.trim().trim_start_matches("origin/");
+        if name.is_empty() || name.starts_with('-') || default.as_deref() == Some(name) {
+            continue;
+        }
+        let _ = fetch_quietly(repo, &["fetch", "--quiet", "--no-auto-maintenance", "origin", name]);
+    }
 }
 
 /// Every branch of `origin`, those gone from it dropped: for the graph of
@@ -5033,6 +5084,18 @@ mod refresh_tests {
         sh(&root, "echo ours > f.txt; git commit -qam ours; git fetch -q");
         let read = refresh(&root, None, false, &mut known);
         assert_eq!((read.info.behind_base, read.info.base_conflicts.clone()), (2, vec!["f.txt".to_string()]));
+        // Its request goes into another branch (one from before the clash): a task's worktree is compared with that
+        // one, no conflict; the main checkout keeps the default.
+        sh(&root, "git push -q origin HEAD~1:refs/heads/production; git fetch -q; git worktree add -q -b DEV-9 ../w HEAD");
+        known.base_hint = Some("production".into());
+        assert_eq!(refresh(&root, None, false, &mut known).info.base.as_deref(), Some("origin/main"), "the main checkout's");
+        let task = base.join("w").canonicalize().unwrap();
+        let mut known = Known { base_hint: Some("production".into()), ..Known::default() };
+        let read = refresh(&task, None, false, &mut known);
+        assert_eq!((read.info.base.as_deref(), read.info.behind_base, read.info.base_conflicts.len()), (Some("origin/production"), 0, 0));
+        assert_eq!(read.base.as_deref(), Some("origin/production"), "Changes' Branch against it too");
+        known.base_hint = Some("gone".into());
+        assert_eq!(refresh(&task, None, false, &mut known).info.base.as_deref(), Some("origin/main"), "one not here: the default");
         let _ = std::fs::remove_dir_all(&base);
     }
 }

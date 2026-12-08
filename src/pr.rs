@@ -44,6 +44,8 @@ pub struct Pr {
     pub review: Review,
     /// It cannot be merged as it is: its branch and its base change the same lines.
     pub conflicts: bool,
+    /// The branch it goes into, as the host names it (`production`); empty when not told.
+    pub target: String,
 }
 
 impl Pr {
