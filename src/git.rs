@@ -949,8 +949,9 @@ pub struct Known {
     /// The branch the task goes into, as its request or its project tells it (`production`): its base where it is
     /// found here, rather than the remote's default branch.
     pub base_hint: Option<String>,
-    /// That branch as found here (`origin/production`), with the hint it was looked for by.
-    hinted: Option<(String, Option<String>)>,
+    /// That branch as found here (`origin/production`), with the hint it was looked for by and the stamps of the
+    /// refs it could be (a fetch that brings it changes them).
+    hinted: Option<(String, Option<String>, Option<Vec<Stamp>>)>,
     /// The tracked files, by the index they were listed from.
     tracked: Option<(Stamp, Arc<Vec<String>>)>,
     /// Every file and the directories to watch, as made from the tracked
@@ -1026,17 +1027,25 @@ fn of_repository(root: &Path, common: &Path) -> (bool, Option<String>) {
 
 impl Known {
     /// The branch the task's work is compared with and taken onto: the hinted one where it is found (looked for
-    /// again now and then: a fetch brings it), else the remote's default.
+    /// again when the refs it could be change: a fetch brings it), else the remote's default.
     /// The repository's own checkout keeps the default: it is what work starts from, and on another branch it is
     /// offered to go back to it.
     fn task_base(&mut self, root: &Path) -> Option<String> {
         let hint = self.base_hint.clone().filter(|hint| !hint.trim().is_empty() && !self.main_worktree);
         let Some(hint) = hint else { return self.base.clone() };
-        if self.hinted.as_ref().is_none_or(|(seen, _)| *seen != hint) || self.age % 30 == 1 {
+        let name = hint.trim().trim_start_matches("origin/");
+        let remote = format!("origin/{name}");
+        // Refs not stamped (reftable, a remote task's): asked again now and then instead.
+        let stamps = self.ref_stamps(&[Some(remote.as_str()), Some(name)]);
+        let stale = match &self.hinted {
+            Some((seen, _, seen_stamps)) => *seen != hint || if stamps.is_some() { *seen_stamps != stamps } else { self.age % 30 == 1 },
+            None => true,
+        };
+        if stale {
             let found = hinted_branch(root, &hint).map(|(name, _)| name);
-            self.hinted = Some((hint, found));
+            self.hinted = Some((hint, found, stamps));
         }
-        self.hinted.as_ref().and_then(|(_, found)| found.clone()).or_else(|| self.base.clone())
+        self.hinted.as_ref().and_then(|(_, found, _)| found.clone()).or_else(|| self.base.clone())
     }
 
     fn fresh(&mut self, root: &Path) {
@@ -2124,9 +2133,6 @@ pub fn pull_request(root: &Path, has_upstream: bool, text: &RequestText) -> Resu
     host.create_pr(root, &branch, into, &text.title(&title), &text.body(&body)).map_err(|e| e.to_string())
 }
 
-/// The directories to watch so that any change to the worktree or its git
-/// state is seen: every directory holding a listed file, the worktree root,
-/// the git dir (HEAD, index) and the shared refs.
 /// A task's base as its request or project names it (`production`, `origin/production`), as found here: on origin,
 /// else a branch of here; with its commit.
 fn hinted_branch(root: &Path, hint: &str) -> Option<(String, String)> {
@@ -5096,6 +5102,11 @@ mod refresh_tests {
         assert_eq!(read.base.as_deref(), Some("origin/production"), "Changes' Branch against it too");
         known.base_hint = Some("gone".into());
         assert_eq!(refresh(&task, None, false, &mut known).info.base.as_deref(), Some("origin/main"), "one not here: the default");
+        // Fetched later: found at the next refresh, not thirty later.
+        known.base_hint = Some("later".into());
+        assert_eq!(refresh(&task, None, false, &mut known).info.base.as_deref(), Some("origin/main"));
+        sh(&root, "git push -q origin HEAD~1:refs/heads/later; git fetch -q");
+        assert_eq!(refresh(&task, None, false, &mut known).info.base.as_deref(), Some("origin/later"), "found once fetched");
         let _ = std::fs::remove_dir_all(&base);
     }
 }
