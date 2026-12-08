@@ -251,7 +251,7 @@ impl TaskView {
         match look.plates {
             true => {
                 let (left, right) = self.region_insets();
-                div().bg(super::panels::bar_ground(cx)).pl(left).pr(right).pt(super::panes::edge()).child(row).into_any_element()
+                div().bg(crate::theme::air_ground(cx)).pl(left).pr(right).pt(super::panes::edge()).child(row).into_any_element()
             }
             false => row.into_any_element(),
         }

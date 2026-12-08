@@ -52,12 +52,28 @@ enum SyntaxPaint {
     Style(HighlightStyle),
 }
 
+/// ideae patch: a declaration of a file's newer side, for where its pieces
+/// are: its first and last lines, counted from 0, and its name.
+#[derive(Clone, Debug)]
+pub struct DiffDeclaration {
+    pub line: u32,
+    pub end: u32,
+    pub name: SharedString,
+}
+
+/// ideae patch: the declarations of a file's newer side, nested ones after
+/// the one holding them, given by the application on a background thread
+/// (it reads the whole file, which the patch is not).
+pub type DiffStructureSource = Arc<dyn Fn(&DiffFile) -> Vec<DiffDeclaration> + Send + Sync>;
+
 /// Prepared presentation for one file.
 #[derive(Default)]
 pub(crate) struct FilePresentation {
     names: Vec<SharedString>,
     syntax: [LineSpans<SyntaxPaint>; 2],
     inline: [LineSpans<()>; 2],
+    /// ideae patch: its declarations (`DiffStructureSource`).
+    structure: Vec<DiffDeclaration>,
 }
 
 /// Byte ranges relative to each line's source start, with a payload.
@@ -97,6 +113,20 @@ impl<T> LineSpans<T> {
 }
 
 impl FilePresentation {
+    /// ideae patch: with the declarations of its newer side.
+    pub(crate) fn with_structure(mut self, structure: Vec<DiffDeclaration>) -> Self {
+        self.structure = structure;
+        self
+    }
+
+    /// ideae patch: the declarations holding the newer side's `line` (from
+    /// 0), outermost first: `Class > method()`. One of a single line holds
+    /// nothing.
+    pub(crate) fn breadcrumb(&self, line: u32) -> Option<String> {
+        let names: Vec<&str> = self.structure.iter().filter(|it| it.line < it.end && it.line <= line && line <= it.end).map(|it| it.name.as_ref()).collect();
+        (!names.is_empty()).then(|| names.join(" > "))
+    }
+
     /// Blocking; run it on a background thread. `custom` replaces the
     /// built-in highlighters when the application set one.
     pub(crate) fn prepare(

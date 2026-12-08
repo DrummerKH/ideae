@@ -4,18 +4,23 @@
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Look {
     /// The window's parts are plates on a darker ground, a grip in the room between two (the sidebar, the task's
-    /// branch line and its panes, the side panel), rather than regions parted by lines.
+    /// branch line and its panes, the side panel, each file of a diff and a note on it), rather than regions parted
+    /// by lines.
     pub plates: bool,
     /// The sidebar's projects are framed blocks of cards, each row with a mark of its kind, its text and icons grown
-    /// with the sidebar's zoom; the rail's rows are as large as the cards.
+    /// with the sidebar's zoom; the rail's rows are as large as the cards; History's commits are cards too.
     pub cards: bool,
-    /// A pane's tabs are segments, the task's views first, over the head of the tab in front (the agent's, a
-    /// question's, a file's, an image's), rather than tabs over views that carry headers of their own.
+    /// A pane's tabs are segments (the left pane's with the task's views first) over the head of the tab in front
+    /// (the agent's, a question's, a file's, an image's, Changes' toolbar), rather than tabs over views that carry
+    /// headers of their own.
     pub tab_heads: bool,
     /// Buttons that have an icon show it rather than their word.
     pub icons: bool,
     /// The Files panel's rows with room above and below.
     pub roomy_rows: bool,
+    /// A diff's added and removed lines marked with a bar by the line numbers, as the editor marks them, and tinted
+    /// deeper, rather than by their signs.
+    pub change_bars: bool,
     /// A project's rows under heads of their kind at first (`Settings::sidebar_groups` unset).
     pub groups: bool,
     /// The title bar's height, where the style sets one.
@@ -36,6 +41,7 @@ pub const CLASSIC: Look = Look {
     tab_heads: false,
     icons: false,
     roomy_rows: false,
+    change_bars: false,
     groups: false,
     title_bar: None,
     window_buttons_y: 5.,
@@ -51,6 +57,7 @@ pub const AIR: Look = Look {
     tab_heads: true,
     icons: true,
     roomy_rows: true,
+    change_bars: true,
     groups: true,
     title_bar: Some(34.),
     window_buttons_y: 9.,

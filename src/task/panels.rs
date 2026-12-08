@@ -1,11 +1,6 @@
 use super::*;
 use gpui_kit::component::menu::PopupMenuItem;
 
-/// Air: the ground of the task's bars above its content, the sidebar's.
-pub(super) fn bar_ground(cx: &App) -> Hsla {
-    cx.theme().muted
-}
-
 /// Air: a card over the task's content (the branch's, a pane's): a little lighter than the ground, framed as the
 /// sidebar's blocks are.
 pub(super) fn pane_card(cx: &App) -> Div {
@@ -36,11 +31,12 @@ impl TaskView {
         let shown = self.shown_in(pane);
         let look = crate::style::look();
         let mut in_pane = self.in_pane(pane);
-        // Air: the task's own first, the agent, Changes and History, apart from what is open (files, terminals,
-        // pages), which come after a line as they were put, and scroll. Each pane has the task's all, wherever they
-        // are: one chosen comes to it.
+        // Air: the left pane's row (the one in focus mode's) has the task's own first, the agent, Changes and History,
+        // wherever they are shown, apart from what is open (files, terminals, pages), which comes after a line as it
+        // was put, and scrolls. Another pane has only what was moved to it, one of the task's own a tab as the others.
+        let holds_views = look.tab_heads && pane == self.views_pane();
         let mut views: Vec<usize> = Vec::new();
-        if look.tab_heads {
+        if holds_views {
             views = (0..self.tabs.len()).filter(|&ix| view_rank(&self.tabs[ix]).is_some()).collect();
             views.sort_by_key(|&ix| view_rank(&self.tabs[ix]));
             in_pane.retain(|ix| !views.contains(ix));
@@ -154,7 +150,7 @@ impl TaskView {
                                 cx.listener(move |this, _, window, cx| {
                                     cx.stop_propagation();
                                     if let Some(ix) = this.ix_of(id) {
-                                        this.close_tab(ix, window, cx);
+                                        this.close_tab_in(ix, pane, window, cx);
                                     }
                                 }),
                             )))
@@ -183,11 +179,12 @@ impl TaskView {
                                 cx.listener(move |this, _, window, cx| {
                                     cx.stop_propagation();
                                     if let Some(ix) = this.ix_of(id) {
-                                        this.close_tab(ix, window, cx);
+                                        this.close_tab_in(ix, pane, window, cx);
                                     }
                                 }),
                             )
                         })
+                        // Shown in another pane, it comes back.
                         .on_click(cx.listener(move |this, _, window, cx| {
                             let Some(ix) = this.ix_of(id) else { return };
                             if this.tabs[ix].pane == pane {
@@ -203,7 +200,11 @@ impl TaskView {
                 }))
                 .child(div().flex_none().w(px(1.)).h(px(16.)).ml(px(2.)).mr(px(4.)).bg(frame))
         });
-        let (mut new_terminal, mut new_browser) = (Some(new_terminal), Some(new_browser));
+        // Air: a new terminal or page from the row with the task's own; Classic's from each pane's.
+        let (mut new_terminal, mut new_browser) = match look.tab_heads && !holds_views {
+            true => (None, None),
+            false => (Some(new_terminal), Some(new_browser)),
+        };
         let bar = TabBar::new(["tabs-left", "tabs-left-below", "tabs-right", "tabs-right-below"][pane.ix()])
             // Its buttons 2 from the card's edges all round, as from its top and bottom; as high with no tab of its own as with some.
             .when(look.tab_heads, |bar| bar.underline().line(clear).px(px(2.)).h(px(34.)))
@@ -314,7 +315,7 @@ impl TaskView {
                         false => content,
                     }
                 };
-                // The agent's own: in Air it is with the task's views, before the rest.
+                // The agent's own: in Air, moved to another pane than the left one, a tab of that pane's.
                 let item = if tab.agent == Some(Who::Main) {
                     let root = self.root.clone();
                     let who = self.agent.session_ref();
@@ -451,7 +452,7 @@ impl TaskView {
         div()
             .id(id)
             .w_full()
-            .bg(bar_ground(cx))
+            .bg(crate::theme::air_ground(cx))
             .pl(left)
             .pr(right)
             .pt(self.over_pane(pane))
@@ -461,11 +462,12 @@ impl TaskView {
     }
 
     /// Air: the head of the tab a pane shows, under its tabs: the agent's line, a question's, a file's path and
-    /// its language server. None for a tab that has no more to say than its name.
+    /// its language server, the Changes toolbar. None for a tab that has no more to say than its name.
     pub(super) fn render_head(&self, pane: Pane, cx: &mut Context<Self>) -> Option<AnyElement> {
         let ix = self.shown_in(pane).and_then(|id| self.ix_of(id))?;
         let tab = &self.tabs[ix];
         match (&tab.kind, tab.agent) {
+            (TabKind::Changes, _) => Some(self.changes.update(cx, |changes, cx| changes.render_head(cx))),
             (TabKind::File(file), _) => Some(file.update(cx, |file, cx| file.render_header(true, cx))),
             (TabKind::Binary(binary), _) => {
                 let binary = binary.read(cx);
@@ -671,9 +673,11 @@ pub(super) fn tab_menu(
         let kept = tab.and_then(|tab| t.kept_of(tab, cx)).map(|k| (t.is_kept(&k), k));
         // Each shown only when it would close something.
         let from = tab.and_then(|tab| t.ix_of(tab.id)).unwrap_or(usize::MAX);
-        let others = !t.closed_together(pane, |_, other| Some(other.id) != id, cx).is_empty();
-        let to_right = !t.closed_together(pane, |ix, _| ix > from, cx).is_empty();
-        let all = !t.closed_together(pane, |_, _| true, cx).is_empty();
+        // The task's own views sent back count (Air).
+        let any = |which: &dyn Fn(usize, &TabItem) -> bool| !t.closed_together(pane, which, cx).is_empty() || !t.sent_home_together(pane, which).is_empty();
+        let others = any(&|_, other| Some(other.id) != id);
+        let to_right = any(&|ix, _| ix > from);
+        let all = any(&|_, _| true);
         let close = tab.is_some_and(closable);
         // The task's own agent's tab stands for the task: it is renamed from there too.
         let renames = tab.is_some_and(|tab| tab.agent == Some(Who::Main));
@@ -702,9 +706,9 @@ pub(super) fn tab_menu(
                     .separator()
                 })
                 .when(close, |menu| {
-                    menu.item(act("Close", |t, id, _, window, cx| {
+                    menu.item(act("Close", |t, id, pane, window, cx| {
                         if let Some(ix) = id.and_then(|id| t.ix_of(id)) {
-                            t.close_tab(ix, window, cx);
+                            t.close_tab_in(ix, pane, window, cx);
                             crate::learn::used("close_tab", window, cx);
                         }
                     }).icon(icon("x")))

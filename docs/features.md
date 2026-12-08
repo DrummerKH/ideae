@@ -607,7 +607,27 @@ requests to start from. While presenting, a request as it went is not shown.
   file: its code gone or changed, it says "changed: look again"; still there
   as it was, "still open": it moves to where the code is now and goes again
   with the next Send. Remove changed takes those you have looked at; × is
-  done with one.
+  done with one; a click on one goes to its line, and each file's header
+  says how many it has.
+  A comment is added with Ctrl+Enter (Cmd+Enter on macOS too); Enter is a
+  new line.
+- A request's open review threads are under their lines in Changes and at
+  their line's end in the editor (a click opens the thread there), each with
+  Reply, Resolve (through `gh` or `glab`) and Open. One that is not in the
+  code (outdated, on a removed line) is in the list of `PR #N · K threads ▾`,
+  which opens its page. A thread on a file renamed since (as git sees a rename: `git mv`, both names staged) is on its new name.
+  A GitLab thread is outdated as GitLab tells it: its position is of another
+  version of the request's diff than the newest.
+- In a diff, a gap between changes has arrows for more lines above or below
+  (Settings → Git → Lines per arrow) and names where the code after it is,
+  `Class > method()`; a file larger than 1 MB on either side is not opened
+  whole, which is said; the file read has its header at the top, and the file
+  list beside the diff follows it. Tint of changed lines sets how strongly
+  they are colored.
+- Viewed folds a file and goes on to the next one not viewed; Branch keeps
+  its own marks, and Mark all viewed marks every file at once. ▾ beside
+  Branch is typed into, other tasks' branches first; the branch picked is
+  kept with the task.
 - A task follows its branch: renamed (`git branch -m`) or grown into a new
   one by its agent, the new name is the task's. Left on another branch that
   was there before, or detached, the task says so once its agent's turn is
@@ -791,9 +811,13 @@ whose it is.
   the rows are as large as the cards, and the row under the pointer comes out
   as its card.
   The task: the branch's line is a card of its own; under it each pane's card
-  has its tabs as segments (the task's own first, Agent, Changes and History
-  while they are open, the branch's line offering each once it is closed;
-  then a thin line and what is open, which scroll) and the head
+  has its tabs as segments (in the left pane the task's own first, Agent,
+  Changes and History while they are open, wherever they are shown, the
+  branch's line offering each once it is closed, then a thin line and what is
+  open, which scroll, and New terminal and New browser tab, the pane in focus
+  mode having them instead; in another pane only what was moved to it, one of
+  the task's own a tab there that goes back to the left pane when it is closed
+  there, and closes from the left pane's row) and the head
   of the tab in front: the agent's (its mark, the task's name as the list has
   it, what it does, how full its context is; once it has ended, that and
   Restart), a question's, a file's (its whole path, Open in, its language

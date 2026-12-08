@@ -54,6 +54,17 @@ impl CodeHost for GitHub {
         parse_feedback(&json(&out)?).ok_or_else(|| IntError::Parse("no review threads in the answer".into()))
     }
 
+    fn reply(&self, root: &Path, _pr: &Pr, thread: &str, text: &str) -> Result<(), IntError> {
+        // -f, not -F: a body starting with @ would be read as a file's name.
+        let query = "mutation($id:ID!,$body:String!){addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:$id,body:$body}){comment{id}}}";
+        gh_run(root, &["api", "graphql", "-f", &format!("query={query}"), "-f", &format!("id={thread}"), "-f", &format!("body={text}")]).map(|_| ())
+    }
+
+    fn resolve(&self, root: &Path, _pr: &Pr, thread: &str) -> Result<(), IntError> {
+        let query = "mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{isResolved}}}";
+        gh_run(root, &["api", "graphql", "-f", &format!("query={query}"), "-f", &format!("id={thread}")]).map(|_| ())
+    }
+
     fn failed_ci_log(&self, root: &Path, branch: &str) -> Result<(String, String), IntError> {
         failed_log(root, branch)
     }
@@ -275,22 +286,31 @@ fn owner_repo(url: &str) -> Option<(String, String)> {
     Some((parts.next()?.to_string(), parts.next()?.to_string()))
 }
 
-const FEEDBACK_QUERY: &str = "query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){pullRequest(number:$n){\
-reviewThreads(first:100){nodes{isResolved isOutdated path line originalLine comments(first:30){nodes{body author{login} diffHunk}}}}\
+const FEEDBACK_QUERY: &str = "query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){pullRequest(number:$n){headRefOid \
+reviewThreads(first:100){nodes{id isResolved isOutdated path line originalLine diffSide viewerCanReply viewerCanResolve \
+comments(first:30){nodes{body url author{login} diffHunk}}}}\
 reviews(last:50){nodes{state body author{login}}}}}}";
 
 fn parse_feedback(v: &Value) -> Option<Feedback> {
     let pr = &v["data"]["repository"]["pullRequest"];
-    let mut feedback = Feedback::default();
+    let mut feedback = Feedback { head: pr["headRefOid"].as_str().unwrap_or_default().to_string(), ..Feedback::default() };
     for t in pr["reviewThreads"]["nodes"].as_array()? {
         if t["isResolved"].as_bool() == Some(true) {
             continue;
         }
         let comments = t["comments"]["nodes"].as_array().cloned().unwrap_or_default();
+        // An outdated thread's `line` is null: where it was is the line it was made on. One on a file as a whole
+        // has no line at all, and is not outdated.
+        let outdated = t["isOutdated"].as_bool() == Some(true);
         feedback.threads.push(Thread {
+            id: t["id"].as_str().unwrap_or_default().to_string(),
             path: t["path"].as_str().unwrap_or_default().to_string(),
             line: t["line"].as_u64().or(t["originalLine"].as_u64()),
-            outdated: t["isOutdated"].as_bool() == Some(true),
+            left: t["diffSide"].as_str() == Some("LEFT"),
+            outdated,
+            can_reply: t["viewerCanReply"].as_bool() == Some(true),
+            can_resolve: t["viewerCanResolve"].as_bool() == Some(true),
+            url: comments.first().and_then(|c| c["url"].as_str()).unwrap_or_default().to_string(),
             hunk: comments.first().and_then(|c| c["diffHunk"].as_str()).unwrap_or_default().to_string(),
             comments: comments
                 .iter()
@@ -498,18 +518,27 @@ mod tests {
 
     #[test]
     fn unresolved_threads_and_asking_reviews() {
-        let v: serde_json::Value = serde_json::from_str(r#"{"data":{"repository":{"pullRequest":{
+        let v: serde_json::Value = serde_json::from_str(r#"{"data":{"repository":{"pullRequest":{"headRefOid":"c0ffee",
             "reviewThreads":{"nodes":[
                 {"isResolved":true,"isOutdated":false,"path":"a.rs","line":3,"originalLine":3,"comments":{"nodes":[{"body":"done","author":{"login":"r"},"diffHunk":"@@"}]}},
-                {"isResolved":false,"isOutdated":true,"path":"b.rs","line":null,"originalLine":9,"comments":{"nodes":[
-                    {"body":"rename this","author":{"login":"rev"},"diffHunk":"@@ -1 +1 @@\n-old\n+new"},
-                    {"body":"agreed","author":{"login":"me"},"diffHunk":""}]}}]},
+                {"id":"PRRT_1","isResolved":false,"isOutdated":true,"path":"b.rs","line":null,"originalLine":9,"diffSide":"RIGHT","viewerCanReply":true,"viewerCanResolve":true,"comments":{"nodes":[
+                    {"body":"rename this","url":"https://github.com/o/r/pull/5#discussion_r1","author":{"login":"rev"},"diffHunk":"@@ -1 +1 @@\n-old\n+new"},
+                    {"body":"agreed","author":{"login":"me"},"diffHunk":""}]}},
+                {"id":"PRRT_2","isResolved":false,"isOutdated":false,"path":"c.rs","line":4,"originalLine":4,"diffSide":"RIGHT","viewerCanReply":true,"viewerCanResolve":false,"comments":{"nodes":[{"body":"why?","author":{"login":"rev"}}]}},
+                {"id":"PRRT_3","isResolved":false,"isOutdated":false,"path":"c.rs","line":2,"originalLine":2,"diffSide":"LEFT","comments":{"nodes":[{"body":"keep it","author":{"login":"rev"}}]}},
+                {"id":"PRRT_4","isResolved":false,"isOutdated":false,"path":"d.rs","line":null,"originalLine":null,"comments":{"nodes":[{"body":"split this file","author":{"login":"rev"}}]}}]},
             "reviews":{"nodes":[{"state":"APPROVED","body":"lgtm","author":{"login":"x"}},{"state":"CHANGES_REQUESTED","body":"Needs tests","author":{"login":"rev"}}]}
         }}}}"#).unwrap();
         let f = parse_feedback(&v).unwrap();
-        assert_eq!(f.len(), 2);
+        assert_eq!((f.len(), f.head.as_str()), (5, "c0ffee"));
         assert_eq!(f.threads[0].line, Some(9));
         assert!(f.threads[0].outdated);
+        assert_eq!((f.threads[0].id.as_str(), f.threads[0].url.as_str(), f.threads[0].line_in_head()), ("PRRT_1", "https://github.com/o/r/pull/5#discussion_r1", None));
+        // In the last commit, on the new side: in the code. On the old side: only in the list.
+        assert_eq!((f.threads[1].line_in_head(), f.threads[1].can_reply, f.threads[1].can_resolve), (Some(4), true, false));
+        assert_eq!((f.threads[2].left, f.threads[2].line_in_head()), (true, None));
+        // On the file as a whole: no line, and not outdated.
+        assert_eq!((f.threads[3].line, f.threads[3].outdated), (None, false));
         assert_eq!(f.reviews, vec![("rev".to_string(), "Needs tests".to_string())]);
         let pr = super::Pr { number: 5, url: "https://github.com/o/r/pull/5".into(), state: PrState::Open, checks: Checks::None, open_feedback: 2, open_threads: 2, review: Default::default(), conflicts: false };
         let message = f.message(&pr);

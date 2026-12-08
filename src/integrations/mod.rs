@@ -290,6 +290,9 @@ pub trait CodeHost: Send + Sync {
     /// One to check out: its head branch, title, and whether it comes from a fork.
     fn request_info(&self, root: &Path, number: u64) -> Result<RequestInfo, IntError>;
     fn feedback(&self, root: &Path, pr: &Pr) -> Result<Feedback, IntError>;
+    /// A reply to one of its threads, posted at once.
+    fn reply(&self, root: &Path, pr: &Pr, thread: &str, text: &str) -> Result<(), IntError>;
+    fn resolve(&self, root: &Path, pr: &Pr, thread: &str) -> Result<(), IntError>;
     /// The latest failed run of the branch: its address and its log's end.
     fn failed_ci_log(&self, root: &Path, branch: &str) -> Result<(String, String), IntError>;
     /// Creates a request of `head` into `base`; its address.

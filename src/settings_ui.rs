@@ -12,6 +12,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     setting::{NumberFieldOptions, SelectIndex, SettingField, SettingGroup, SettingItem, SettingPage, Settings},
+    slider::{Slider, SliderEvent, SliderState},
 };
 use gpui_kit::{TestSupportExt as _, prelude::FluentBuilder as _, *};
 
@@ -229,6 +230,7 @@ fn pages(
     sizes: &Sizes,
     fonts: Vec<SharedString>,
     code_size: f32,
+    fill: &Entity<SliderState>,
 ) -> Vec<SettingPage> {
     let idle = {
         let (read, write) = (draft.clone(), draft.clone());
@@ -735,7 +737,27 @@ fn pages(
                     "Diffs hide changes to spaces, tabs, line endings and blank lines, like GitHub's \"Hide whitespace\". Staging or reverting a single change then applies only what you see.",
                     |s| s.diff_ignore_whitespace,
                     |s, v| s.diff_ignore_whitespace = v,
-                )),
+                ))
+                .item(SettingItem::new("Tint of changed lines", {
+                    let (fill, draft) = (fill.clone(), draft.clone());
+                    SettingField::render(move |_, _, _| {
+                        h_flex().w(px(220.)).gap_3().items_center().child(div().flex_1().child(Slider::new(&fill))).child(div().w(px(36.)).text_sm().child(format!("{} %", draft.borrow().diff_fill)))
+                    })
+                }).description(
+                    "How strongly a diff tints the lines added and removed in their color; 0 leaves them as they are. Air marks them with a bar of green or red by the line numbers too, as the editor does.",
+                ))
+                .item(
+                    SettingItem::new("Lines per arrow", {
+                        let (read, write) = (draft.clone(), draft.clone());
+                        SettingField::number_input(
+                            NumberFieldOptions { min: f64::from(state::DIFF_EXPAND.0), max: f64::from(state::DIFF_EXPAND.2), step: 5. },
+                            move |_| f64::from(read.borrow().diff_expand_lines),
+                            move |value, _| write.borrow_mut().diff_expand_lines = value as u32,
+                        )
+                        .default_value(f64::from(state::DIFF_EXPAND.1))
+                    })
+                    .description("How many unchanged lines an arrow between the changes of a diff shows at a time."),
+                ),
         ).group(
             SettingGroup::new().title("Conflicts").item(switch(
                 draft,
@@ -1819,8 +1841,20 @@ fn open_layered(
     // binding does.
     let recording: Rc<Cell<Option<&'static str>>> = Rc::default();
     let catcher: Rc<RefCell<Option<Subscription>>> = Rc::default();
+    // A diff's tint, dragged: into the draft as it moves.
+    let (least, _, most) = state::DIFF_FILL;
+    let fill = cx.new(|_| SliderState::new().min(least as f32).max(most as f32).step(1.).default_value(draft.borrow().diff_fill as f32));
+    let filling = {
+        let draft = draft.clone();
+        Rc::new(cx.subscribe(&fill, move |_, event: &SliderEvent, _| {
+            let (SliderEvent::Change(value) | SliderEvent::Release(value)) = event;
+            draft.borrow_mut().diff_fill = value.start().round() as u32;
+        }))
+    };
     let save = Rc::new(save);
     window.open_dialog(cx, move |dialog, window, _| {
+        let _ = &filling;
+        let fill = fill.clone();
         // Room for the longer titles of the pages' list, as the window allows.
         let wide = (window.viewport_size().width - px(64.)).clamp(px(640.), px(1000.));
         let (draft, layers, scope, look, sizes, recording, catcher) = (draft.clone(), layers.clone(), scope.clone(), look.clone(), sizes.clone(), recording.clone(), catcher.clone());
@@ -1849,7 +1883,7 @@ fn open_layered(
                 let layered = !layers.borrow().spaces.is_empty() || !layers.borrow().projects.is_empty();
                 // Each layer its own pages, and its own place in them.
                 let (id, pages): (SharedString, Vec<SettingPage>) = match now {
-                    Scope::Global => ("settings".into(), pages(&draft, &layers, &look, dark_now, &recording, &catcher, &sizes, fonts, code_size)),
+                    Scope::Global => ("settings".into(), pages(&draft, &layers, &look, dark_now, &recording, &catcher, &sizes, fonts, code_size, &fill)),
                     Scope::Space(si) => (format!("settings-space-{si}").into(), vec![crate::layers_ui::page(&draft, &layers, now)]),
                     Scope::Project(pi) => (format!("settings-project-{pi}").into(), vec![crate::layers_ui::page(&draft, &layers, now)]),
                 };
@@ -2027,11 +2061,12 @@ mod tests {
 
     /// The pages' list names a page's groups: one without a title among
     /// titled ones is in none of its rows, and is passed by.
-    #[test]
-    fn no_group_hides_among_titled_ones() {
+    #[gpui_kit::test]
+    fn no_group_hides_among_titled_ones(cx: &mut gpui_kit::TestAppContext) {
         let draft: super::Draft = Rc::new(RefCell::new(state::Settings::default()));
         let layers: crate::layers_ui::LayersDraft = Rc::default();
-        let pages = super::pages(&draft, &layers, &Rc::new(std::cell::Cell::new(Appearance::Auto)), false, &Rc::default(), &Rc::default(), &Rc::default(), Vec::new(), 14.);
+        let fill = cx.update(|cx| cx.new(|_| super::SliderState::new()));
+        let pages = super::pages(&draft, &layers, &Rc::new(std::cell::Cell::new(Appearance::Auto)), false, &Rc::default(), &Rc::default(), &Rc::default(), Vec::new(), 14., &fill);
         let names: Vec<String> = pages.iter().map(|page| page.titles().0.to_string()).collect();
         let layer = crate::layers_ui::page(&draft, &layers, crate::layers_ui::Scope::Project(0));
         for page in pages.iter().chain([&layer]) {

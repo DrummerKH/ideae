@@ -494,10 +494,15 @@ impl TaskView {
     /// A file marked viewed folds to its header, once: unfolded by hand it
     /// stays so. Changed after (and so no longer viewed), it unfolds again.
     pub(super) fn fold_viewed(&mut self, diff: &Entity<DiffState>, cx: &mut Context<Self>) {
+        let scope = self.changes.read(cx).scope;
         let paths: Vec<SharedString> = diff.read(cx).files().iter().map(|file| file.path().clone()).collect();
         let mut fold = Vec::new();
+        let mut marked = std::collections::HashSet::new();
         for path in paths {
-            let viewed = self.files.iter().find(|f| f.path == path).map(|f| f.hash).filter(|hash| self.viewed.get(path.as_ref()) == Some(hash));
+            let viewed = self.scope_hash(scope, &path).filter(|hash| self.marks(scope).get(path.as_ref()) == Some(hash));
+            if viewed.is_some() {
+                marked.insert(path.clone());
+            }
             let done = self.folded_viewed.get(path.as_ref()).copied();
             match (viewed, done) {
                 (Some(hash), Some(Some(folded))) if hash == folded => {}
@@ -512,13 +517,13 @@ impl TaskView {
                 _ => {}
             }
         }
-        if !fold.is_empty() {
-            diff.update(cx, |state, cx| {
-                for (path, folded) in fold {
-                    state.set_file_collapsed(&path, folded, cx);
-                }
-            });
-        }
+        diff.update(cx, |state, cx| {
+            for (path, folded) in fold {
+                state.set_file_collapsed(&path, folded, cx);
+            }
+            // Viewed files' marks on its scrollbar.
+            state.set_marked_files(marked, cx);
+        });
     }
 
     pub(super) fn is_viewed(&self, ix: usize) -> bool {
@@ -526,17 +531,66 @@ impl TaskView {
         self.viewed.get(file.path.as_ref()) == Some(&file.hash)
     }
 
-    pub(super) fn is_path_viewed(&self, path: &str) -> bool {
-        self.files.iter().any(|f| f.path.as_ref() == path && self.viewed.get(path) == Some(&f.hash))
+    /// The hash of a file's diff in `scope`: a mark holds while it is the same.
+    fn scope_hash(&self, scope: DiffScope, path: &str) -> Option<u64> {
+        match scope {
+            DiffScope::Uncommitted => self.files.iter().find(|f| f.path.as_ref() == path).map(|f| f.hash),
+            DiffScope::Branch => self.branch_keys.get(path).copied(),
+        }
+    }
+
+    fn marks(&self, scope: DiffScope) -> &BTreeMap<String, u64> {
+        match scope {
+            DiffScope::Uncommitted => &self.viewed,
+            DiffScope::Branch => &self.branch_viewed,
+        }
+    }
+
+    fn marks_mut(&mut self, scope: DiffScope) -> &mut BTreeMap<String, u64> {
+        match scope {
+            DiffScope::Uncommitted => &mut self.viewed,
+            DiffScope::Branch => &mut self.branch_viewed,
+        }
+    }
+
+    /// Viewed in `scope`'s diff, as it is now.
+    pub(super) fn viewed_in(&self, scope: DiffScope, path: &str) -> bool {
+        self.scope_hash(scope, path).is_some_and(|hash| self.marks(scope).get(path) == Some(&hash))
     }
 
     pub(super) fn toggle_viewed(&mut self, path: &str, cx: &mut Context<Self>) {
-        let Some(file) = self.files.iter().find(|f| f.path.as_ref() == path) else { return };
-        if self.viewed.get(path) == Some(&file.hash) {
-            self.viewed.remove(path);
+        self.toggle_viewed_in(DiffScope::Uncommitted, path, cx);
+    }
+
+    /// Viewed or not any more in `scope`'s diff.
+    pub(super) fn toggle_viewed_in(&mut self, scope: DiffScope, path: &str, cx: &mut Context<Self>) {
+        let Some(hash) = self.scope_hash(scope, path) else { return };
+        let marks = self.marks_mut(scope);
+        if marks.get(path) == Some(&hash) {
+            marks.remove(path);
         } else {
-            self.viewed.insert(path.to_string(), file.hash);
+            marks.insert(path.to_string(), hash);
         }
+        self.viewed_changed(cx);
+    }
+
+    /// Every file of `scope`'s diff viewed, as it is now, or none of them.
+    pub(super) fn set_all_viewed(&mut self, scope: DiffScope, viewed: bool, cx: &mut Context<Self>) {
+        let paths: Vec<String> = self.changes.read(cx).diff.read(cx).files().iter().map(|file| file.path().to_string()).collect();
+        for path in paths {
+            let Some(hash) = self.scope_hash(scope, &path) else { continue };
+            let marks = self.marks_mut(scope);
+            if viewed {
+                marks.insert(path, hash);
+            } else {
+                marks.remove(&path);
+            }
+        }
+        self.viewed_changed(cx);
+    }
+
+    /// Viewed files folded or unfolded, the change kept.
+    fn viewed_changed(&mut self, cx: &mut Context<Self>) {
         let diff = self.changes.read(cx).diff.clone();
         self.fold_viewed(&diff, cx);
         self.changes.update(cx, |_, cx| cx.notify());

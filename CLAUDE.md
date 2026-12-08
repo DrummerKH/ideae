@@ -54,7 +54,7 @@ src/task/          one task, a module: what is private to it is seen by all of i
   session.rs       session save/restore, language servers asleep
   services.rs      the Run panel
   auto.rs          the project's setup (a terminal) and check (background) in this task, CI failure to the agent
-  pr.rs            pull request feedback
+  pr.rs            pull request feedback; its open review threads on their lines in Changes and the editor, Reply and Resolve
   annotate.rs      git blame by every line, in the gutter
   bookmarks.rs     bookmarked lines: toggle, next/previous, the task's list
   kept.rs          tabs shown in the sidebar under their task (a file, a page): opened again from there, how a file's last run went, gone files

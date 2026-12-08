@@ -138,7 +138,16 @@ impl CodeHost for GitLab {
 
     fn feedback(&self, _root: &Path, pr: &Pr) -> Result<Feedback, IntError> {
         let v = self.get(&format!("{}/merge_requests/{}/discussions?per_page=100", self.project(), pr.number))?;
-        Ok(parse_discussions(&v))
+        let mr = self.get(&format!("{}/merge_requests/{}", self.project(), pr.number))?;
+        Ok(parse_discussions(&v, &mr, &pr.url))
+    }
+
+    fn reply(&self, _root: &Path, pr: &Pr, thread: &str, text: &str) -> Result<(), IntError> {
+        self.api("POST", &format!("{}/merge_requests/{}/discussions/{thread}/notes", self.project(), pr.number), &[("body", text)]).map(|_| ())
+    }
+
+    fn resolve(&self, _root: &Path, pr: &Pr, thread: &str) -> Result<(), IntError> {
+        self.api("PUT", &format!("{}/merge_requests/{}/discussions/{thread}", self.project(), pr.number), &[("resolved", "true")]).map(|_| ())
     }
 
     fn failed_ci_log(&self, _root: &Path, branch: &str) -> Result<(String, String), IntError> {
@@ -319,10 +328,18 @@ fn parse_listed_rest(v: &Value) -> Vec<ListedPr> {
         .collect()
 }
 
+/// The version of a request's diff a position is of, or the request's own (`diff_refs`): its base, start and head.
+fn version(v: &Value) -> Option<(&str, &str, &str)> {
+    Some((v["base_sha"].as_str()?, v["start_sha"].as_str()?, v["head_sha"].as_str()?))
+}
+
 /// The discussions not resolved: on a line of the diff, a thread; on the
-/// request as a whole, a review's words.
-fn parse_discussions(v: &Value) -> Feedback {
-    let mut feedback = Feedback::default();
+/// request as a whole, a review's words. `mr`: the request, whose diff's
+/// version the threads' lines are of.
+fn parse_discussions(v: &Value, mr: &Value, url: &str) -> Feedback {
+    let now = version(&mr["diff_refs"]);
+    let head = now.map(|(_, _, head)| head).or(mr["sha"].as_str()).unwrap_or_default();
+    let mut feedback = Feedback { head: head.to_string(), ..Feedback::default() };
     for d in v.as_array().into_iter().flatten() {
         let notes: Vec<&Value> = d["notes"].as_array().into_iter().flatten().filter(|n| n["system"].as_bool() != Some(true)).collect();
         let Some(first) = notes.first() else { continue };
@@ -333,10 +350,22 @@ fn parse_discussions(v: &Value) -> Feedback {
         let position = &first["position"];
         match position["new_path"].as_str().or(position["old_path"].as_str()) {
             Some(path) => feedback.threads.push(Thread {
+                id: d["id"].as_str().unwrap_or_default().to_string(),
                 path: path.to_string(),
                 line: position["new_line"].as_u64().or(position["old_line"].as_u64()),
-                // GitLab tells it of the position, not of the thread: a diff since is not known here.
-                outdated: false,
+                left: position["new_line"].is_null() && !position["old_line"].is_null(),
+                // As GitLab tells it (a diff note's `active?`): its position is of another version of the
+                // request's diff than the one there is. GitLab carries a position on to each new version,
+                // with the diff, while its line is there; right after a push, until GitLab has made the
+                // new version, the request's diff is still the one before, and so are its threads. A
+                // request with no diff yet told (being made): by the head alone.
+                outdated: match (version(position), now) {
+                    (Some(at), Some(now)) => at != now,
+                    _ => position["head_sha"].as_str().is_some_and(|sha| !head.is_empty() && sha != head),
+                },
+                can_reply: true,
+                can_resolve: true,
+                url: first["id"].as_u64().map(|id| format!("{url}#note_{id}")).unwrap_or_default(),
                 hunk: String::new(),
                 comments: notes.iter().map(|n| (author(n), n["body"].as_str().unwrap_or_default().to_string())).collect(),
             }),
@@ -426,16 +455,39 @@ mod tests {
         let v: Value = serde_json::from_str(
             r#"[
             {"notes":[{"system":true,"body":"added 1 commit","resolvable":false}]},
-            {"notes":[{"resolvable":true,"resolved":false,"body":"rename this","author":{"username":"rev"},"position":{"new_path":"src/a.rs","new_line":7,"old_path":"src/a.rs","old_line":null}},
+            {"id":"d1","notes":[{"id":11,"type":"DiffNote","resolvable":true,"resolved":false,"body":"rename this","author":{"username":"rev"},
+                "position":{"base_sha":"ba5e","start_sha":"57a7","head_sha":"c0ffee","old_path":"src/a.rs","new_path":"src/a.rs","position_type":"text","old_line":null,"new_line":7,"line_range":null}},
                       {"resolvable":true,"resolved":false,"body":"agreed","author":{"username":"me"}}]},
             {"notes":[{"resolvable":true,"resolved":true,"body":"done","author":{"username":"rev"},"position":{"new_path":"b.rs","new_line":1}}]},
-            {"notes":[{"resolvable":true,"resolved":false,"body":"Needs tests","author":{"username":"lead"}}]}
+            {"notes":[{"resolvable":true,"resolved":false,"body":"Needs tests","author":{"username":"lead"}}]},
+            {"id":"d2","notes":[{"id":12,"type":"DiffNote","resolvable":true,"resolved":false,"body":"why gone?","author":{"username":"rev"},
+                "position":{"base_sha":"ba5e","start_sha":"57a7","head_sha":"c0ffee","old_path":"c.rs","new_path":"c.rs","position_type":"text","old_line":3,"new_line":null}}]},
+            {"id":"d3","notes":[{"id":13,"type":"DiffNote","resolvable":true,"resolved":false,"body":"old","author":{"username":"rev"},
+                "position":{"base_sha":"ba5e","start_sha":"57a7","head_sha":"0ld","old_path":"c.rs","new_path":"c.rs","position_type":"text","old_line":null,"new_line":9}}]},
+            {"id":"d4","notes":[{"id":14,"type":"DiffNote","resolvable":true,"resolved":false,"body":"on the base before","author":{"username":"rev"},
+                "position":{"base_sha":"01d","start_sha":"01d","head_sha":"c0ffee","old_path":"c.rs","new_path":"c.rs","position_type":"text","old_line":null,"new_line":2}}]}
         ]"#,
         )
         .unwrap();
-        let f = parse_discussions(&v);
-        assert_eq!(f.len(), 2);
+        // The request as the API tells it: its newest diff's version, and the branch's last commit, pushed after it.
+        let mr: Value = serde_json::from_str(r#"{"iid":9,"sha":"f00d","diff_refs":{"base_sha":"ba5e","head_sha":"c0ffee","start_sha":"57a7"}}"#).unwrap();
+        let f = parse_discussions(&v, &mr, "https://gitlab.example.com/g/s/a/-/merge_requests/9");
+        assert_eq!(f.len(), 5);
         assert_eq!((f.threads[0].path.as_str(), f.threads[0].line, f.threads[0].comments.len()), ("src/a.rs", Some(7), 2));
+        assert_eq!((f.threads[0].id.as_str(), f.threads[0].line_in_head(), f.head.as_str()), ("d1", Some(7), "c0ffee"));
+        assert_eq!(f.threads[0].url, "https://gitlab.example.com/g/s/a/-/merge_requests/9#note_11");
+        // A removed line's, and one left at an older version: not in the code.
+        assert_eq!((f.threads[1].left, f.threads[1].line_in_head()), (true, None));
+        assert_eq!((f.threads[2].outdated, f.threads[2].line_in_head()), (true, None));
+        assert!(f.threads[3].outdated, "of a version on another base");
+        // No diff told yet: by the request's last commit alone.
+        let bare: Value = serde_json::from_str(r#"{"iid":9,"sha":"c0ffee","diff_refs":null}"#).unwrap();
+        let g = parse_discussions(&v, &bare, "u");
+        assert_eq!(g.head, "c0ffee");
+        assert_eq!(g.threads.iter().map(|t| t.outdated).collect::<Vec<_>>(), [false, false, true, false]);
+        // Pushed, and GitLab has not yet made the new version: the threads are of the one there is, its head.
+        assert!(!f.threads[0].outdated);
+        assert_eq!(f.head, "c0ffee", "the diff's head, not the branch's newer one");
         assert_eq!(f.reviews, vec![("lead".to_string(), "Needs tests".to_string())]);
     }
 

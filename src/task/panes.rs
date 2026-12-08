@@ -188,9 +188,38 @@ impl TaskView {
             tab.pane = if tab.pane.below && !pane.below { Pane { right: false, below: true } } else { into };
         }
         self.current = into;
+        self.tabs_moved(window, cx);
+    }
+
+    /// Air: the pane whose row has the task's own views: the left one, or the one in focus mode.
+    pub(super) fn views_pane(&self) -> Pane {
+        self.zoomed.unwrap_or(Pane::MAIN)
+    }
+
+    /// Air: the task's own views back to the left pane, where they stand, the tab in front there kept. In the pane
+    /// they leave the one beside comes to the front, as when a tab closes; a pane left with nothing closes.
+    pub(super) fn send_home(&mut self, ids: &[usize], window: &mut Window, cx: &mut Context<Self>) {
+        for &id in ids {
+            let Some(ix) = self.ix_of(id) else { continue };
+            let pane = self.tabs[ix].pane;
+            if self.active[pane.ix()] == Some(id) {
+                let beside = self.tabs[..ix].iter().rev().chain(&self.tabs[ix + 1..]).find(|t| t.pane == pane && !ids.contains(&t.id));
+                self.active[pane.ix()] = beside.map(|t| t.id);
+            }
+        }
+        for tab in self.tabs.iter_mut().filter(|t| ids.contains(&t.id)) {
+            tab.pane = Pane::MAIN;
+        }
+        self.tabs_moved(window, cx);
+    }
+
+    /// Tabs moved to other panes: the panes settled, what is seen told so (an agent come to the front woken), the
+    /// keys to the tab in front.
+    fn tabs_moved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.normalize();
         self.sync_visibility(cx);
         self.show_diff_if_seen(cx);
+        self.front_changed(window, cx);
         self.focus_active(window, cx);
         cx.notify();
     }
@@ -340,7 +369,7 @@ impl TaskView {
             let question = ix.and_then(|ix| self.render_question_bar(ix, false, cx));
             return v_flex().flex_1().min_h_0().children(question).children(looping).child(div().flex_1().min_h_0().child(content)).into_any_element();
         }
-        let ground = super::panels::bar_ground(cx);
+        let ground = crate::theme::air_ground(cx);
         let (left, right) = self.pane_insets(pane);
         // With the tabs in the side, the head a card of its own, clear of the pane's label at its end.
         let head = rowless.then(|| self.render_head(pane, cx)).flatten().map(|head| {
@@ -425,6 +454,9 @@ impl TaskView {
         };
         // With the tabs listed in the side, a label over the pane instead of its row.
         let rowless = self.rowless();
+        if matches!(shown.and_then(|id| self.ix_of(id)).map(|ix| &self.tabs[ix].kind), Some(TabKind::Changes)) {
+            self.changes.read(cx).insets.set(self.pane_insets(pane));
+        }
         if !rowless {
             if let Some(TabKind::File(file)) = shown.and_then(|id| self.ix_of(id)).map(|ix| &self.tabs[ix].kind) {
                 file.read(cx).label_room.set(px(0.));

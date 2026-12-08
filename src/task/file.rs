@@ -104,6 +104,10 @@ pub struct FileView {
     /// The changes the gutter marks, and the one opened from its mark.
     pub(super) change_runs: Rc<Vec<crate::edit::ChangeRun>>,
     pub(super) change_popup: Option<super::change_popup::ChangePopup>,
+    /// The request's open review threads, those of this file at their lines' ends.
+    pub(super) pr_threads: Rc<super::pr::ShownThreads>,
+    /// The thread open over the text, by its id.
+    pub(super) thread_popup: Option<String>,
     /// The name F1 showed the documentation of: the popover goes when the cursor leaves it.
     pub(super) doc_shown: Option<std::ops::Range<usize>>,
     /// The count of the language server's reports when its problems were
@@ -293,7 +297,7 @@ impl FileView {
             let _ = this.update(cx, |this, cx| {
                 let changes = crate::edit::LineChanges::of(&runs);
                 this.change_runs = Rc::new(runs);
-                let (added, changed, gone) = (hsla(0.33, 0.6, 0.45, 1.), hsla(0.58, 0.7, 0.55, 1.), hsla(0.0, 0.7, 0.55, 1.));
+                let (added, changed, gone) = (CHANGE_ADDED, CHANGE_CHANGED, CHANGE_REMOVED);
                 let mut marks = LineMarks::default();
                 marks.rows.extend(changes.added.into_iter().map(|row| (row, added)));
                 marks.rows.extend(changes.changed.into_iter().map(|row| (row, changed)));
@@ -306,6 +310,7 @@ impl FileView {
     pub(super) fn on_edit(&mut self, cx: &mut Context<Self>) {
         self.edit_version += 1;
         self.change_popup = None;
+        self.thread_popup = None;
         self.want_schema(cx);
         self.mark_changes(true, cx);
         self.refresh_preview(true, cx);
@@ -326,6 +331,8 @@ impl FileView {
                 self.show_annotations(cx);
             }
             self.show_line_blame(cx);
+            // As saved again (undone back to it): the review threads as the task has them now.
+            self.show_pr_threads(cx);
         }
         cx.notify();
         self.read_scopes(Duration::from_millis(500), cx);
@@ -396,6 +403,7 @@ impl FileView {
                 self.conflict = false;
                 self.error = None;
                 self.load_blame(cx);
+                self.show_pr_threads(cx);
                 if let Some(client) = self.lsp_client.clone() {
                     let path = self.path.clone();
                     cx.background_spawn(crate::procs::on_thread(move || {
@@ -507,6 +515,7 @@ impl FileView {
         });
         self.dirty = false;
         self.load_blame(cx);
+        self.show_pr_threads(cx);
         self.read_scopes(Duration::ZERO, cx);
         // A change from outside tells no Change, and an agent writes in bursts.
         self.refresh_preview(true, cx);
@@ -1455,9 +1464,14 @@ impl Render for FileView {
                     .children(self.render_signature(cx))
                     .children(self.render_blame_hover(cx))
                     .children(self.render_change_popup(cx))
+                    .children(self.render_thread_popup(cx))
                     .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                         if this.change_popup.is_some() && event.keystroke.key == "escape" {
                             this.close_change(cx);
+                            cx.stop_propagation();
+                        }
+                        if this.thread_popup.is_some() && event.keystroke.key == "escape" {
+                            this.close_thread_popup(cx);
                             cx.stop_propagation();
                         }
                     }))

@@ -284,6 +284,14 @@ impl Hunk {
             truncated,
         }
     }
+    /// ideae patch: the one-based original line the hunk begins at.
+    pub(crate) fn original_start(&self) -> usize {
+        self.original_lines.start
+    }
+    /// ideae patch: the one-based original line just past the hunk.
+    pub(crate) fn original_end(&self) -> usize {
+        self.original_lines.end
+    }
     /// Original lines between the previous hunk, or the file start, and this
     /// one that the patch does not supply.
     pub(crate) fn hidden_lines_before(&self, previous: Option<&Hunk>) -> usize {
@@ -396,6 +404,9 @@ struct DocumentInner {
 pub struct DiffFile {
     inner: Arc<DocumentInner>,
     language: Option<SharedString>,
+    /// ideae patch: all of the file around its changes
+    /// (`DiffState::replace_file`): no line of it is left to ask for.
+    whole: bool,
 }
 
 impl DiffFile {
@@ -466,6 +477,7 @@ impl DiffFile {
                 conflicts: Vec::new(),
             }),
             language: None,
+            whole: false,
         }
     }
 
@@ -587,6 +599,24 @@ impl DiffFile {
 
     pub(crate) fn pairs(&self) -> &[LinePair] {
         &self.inner.pairs
+    }
+    /// ideae patch: how many `@@` hunks the patch has.
+    pub fn hunks_len(&self) -> usize {
+        self.inner.hunks.len()
+    }
+    /// ideae patch: the file as all of it around its changes.
+    pub(crate) fn into_whole(mut self) -> Self {
+        self.whole = true;
+        self
+    }
+    /// ideae patch: whether lines may follow its last change that the patch
+    /// does not have: it is not all of the file, and its last hunk ends with
+    /// as many unchanged lines as a patch gives (`context`), so the file did
+    /// not end before them.
+    pub(crate) fn may_go_on(&self, context: usize) -> bool {
+        let Some(last) = self.inner.hunks.last().filter(|_| !self.whole) else { return false };
+        let trailing = self.inner.pairs[last.pairs()].iter().rev().take_while(|pair| !pair.is_changed()).count();
+        trailing >= context
     }
     pub(crate) fn hunks(&self) -> &[Hunk] {
         &self.inner.hunks

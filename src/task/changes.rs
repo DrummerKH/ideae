@@ -11,6 +11,8 @@ pub enum DiffScope {
 }
 
 pub struct ChangesView {
+    /// Air: how far the files' frames are off the sides, as its pane's card is (`TaskView::pane_insets`).
+    pub(super) insets: std::cell::Cell<(Pixels, Pixels)>,
     pub(super) root: PathBuf,
     pub diff: Entity<DiffState>,
     pub(super) scope: DiffScope,
@@ -31,10 +33,15 @@ pub struct ChangesView {
     pub(super) staged: Rc<HashSet<u64>>,
     pub(super) selection: Option<DiffLineRange>,
     pub(super) task: WeakEntity<TaskView>,
-    /// The branches to compare with, for the menu: listed off the UI thread.
-    pub(super) branches: Rc<std::cell::RefCell<Vec<String>>>,
+    /// The branches to compare with: other tasks' first, then the rest
+    /// (`git::bases`), listed off the UI thread when the list opens.
+    pub(super) bases: Rc<(Vec<String>, Vec<String>)>,
+    /// The list's search: typed into as it opens.
+    pub(super) base_pick: Entity<gpui_kit::component::command::CommandState>,
     /// Review comments on lines of the diff, sent to the agent as one message.
     pub(super) review: Vec<crate::state::ReviewNote>,
+    /// The request's open review threads, under their lines.
+    pub(super) pr_threads: Rc<super::pr::ShownThreads>,
     /// The text of the last selection: a click in the context menu clears
     /// the selection before its action runs.
     pub(super) selected_code: String,
@@ -48,34 +55,129 @@ pub struct ChangesView {
 
 actions!(ideae_review, [NextChange, PrevChange, NextChangedFile, PrevChangedFile, ToggleFileViewed, StageChange, RevertChange, CommentOnChange, JumpToSource]);
 
-/// Lists the repository's branches, newest first, into `known`.
-pub(super) fn load_branches<T: 'static>(root: PathBuf, known: Rc<std::cell::RefCell<Vec<String>>>, cx: &mut Context<T>) {
-    cx.spawn(async move |_, cx| {
-        let found = cx.background_spawn(async move { git::branches(&root).into_iter().take(40).collect::<Vec<_>>() }).await;
-        *known.borrow_mut() = found;
+/// The most of a file read for where the pieces of its diff are.
+const STRUCTURE_MOST: usize = 2 << 20;
+
+/// What a changed file declares, as its newer side on disk has it (read on a
+/// background thread): each gap of its diff tells where the next piece is,
+/// `Class > method()`. A file gone, a large one or one in no language known
+/// tells nothing.
+fn structure_of(root: PathBuf) -> gpui_kit::component::diff::DiffStructureSource {
+    use gpui_kit::component::diff::DiffDeclaration;
+    std::sync::Arc::new(move |file: &DiffFile| {
+        if file.status() == DiffFileStatus::Deleted {
+            return Vec::new();
+        }
+        let path = root.join(file.path().as_ref());
+        // Its size asked first: a large one is not read at all.
+        if crate::hostfs::stat(&path).map_or(true, |stat| !stat.file || stat.len > STRUCTURE_MOST as u64) {
+            return Vec::new();
+        }
+        let Ok(text) = crate::hostfs::read_to_string(&path) else { return Vec::new() };
+        super::outline::outline(&path, &text)
+            .into_iter()
+            .filter(|item| item.end > item.line)
+            .map(|item| {
+                let called = item.kind.contains("function") || item.kind.contains("method") || item.kind == "constructor";
+                let name = if called { format!("{}()", item.name) } else { item.name };
+                DiffDeclaration { line: item.line, end: item.end, name: name.into() }
+            })
+            .collect()
     })
-    .detach();
+}
+
+/// Where a review note is in the diff: its line, on the side it was made on.
+fn note_at(note: &crate::state::ReviewNote) -> DiffLinePosition {
+    let side = if note.modified_side { DiffSide::Modified } else { DiffSide::Original };
+    DiffLinePosition::new(note.path.clone(), side, note.line)
 }
 
 impl ChangesView {
-    pub(super) fn new(root: PathBuf, task: WeakEntity<TaskView>, cx: &mut Context<Self>) -> Self {
+    /// The branches to compare with, read again: the list shows them as they come.
+    fn load_bases(&self, cx: &mut Context<Self>) {
+        let root = self.root.clone();
+        cx.spawn(async move |this, cx| {
+            let bases = cx.background_spawn(async move { git::bases(&root) }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.bases = Rc::new(bases);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// ▾ beside Branch: what to compare with. Typed into as it opens, the
+    /// list narrowed with every key; other tasks' branches first.
+    fn render_base_pick(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        use gpui_kit::component::command::{Command, CommandGroup, CommandItem};
+        let (task, view, bases, current, pick) = (self.task.clone(), cx.weak_entity(), self.bases.clone(), self.base.clone(), self.base_pick.clone());
+        let opened = (view.clone(), pick.clone());
+        gpui_kit::component::popover::Popover::new("pick-base")
+            .track_focus(&pick.read(cx).focus_handle(cx))
+            .on_open_change(move |open, window, cx| {
+                if *open {
+                    let (view, pick) = &opened;
+                    pick.update(cx, |p, cx| p.set_query("", window, cx));
+                    let _ = view.update(cx, |c, cx| c.load_bases(cx));
+                }
+            })
+            .trigger(Button::new("pick-base-button").small().ghost().label("▾").tooltip("Compare with another branch"))
+            .content(move |_, _, cx| {
+                let popover = cx.entity().downgrade();
+                let lists = [&bases.0, &bases.1];
+                // The list numbers its sections: the item alone first, then a group for each list not empty.
+                let shown: Vec<usize> = (0..lists.len()).filter(|&k| !lists[k].is_empty()).collect();
+                let mut list = Command::new(&pick)
+                    .bordered(false)
+                    .w(px(380.))
+                    .max_h(px(420.))
+                    .placeholder("Since the branch left: find a branch…")
+                    .item(CommandItem::new().label("With a branch, tag or commit as it is…"));
+                for &k in &shown {
+                    let items = lists[k].iter().map(|branch| CommandItem::new().label(branch.clone()).checked(current.as_ref() == Some(branch)));
+                    list = list.group(CommandGroup::new().label(["Branches of tasks", "Other branches"][k]).items(items));
+                }
+                let (task, view, bases) = (task.clone(), view.clone(), bases.clone());
+                list.on_confirm(move |index, window, cx| {
+                    if let Some(popover) = popover.upgrade() {
+                        popover.update(cx, |p, cx| p.dismiss(window, cx));
+                    }
+                    if index.section == 0 {
+                        let _ = task.update(cx, |t, cx| t.compare_with_dialog(None, window, cx));
+                        return;
+                    }
+                    let lists = [&bases.0, &bases.1];
+                    let Some(name) = shown.get(index.section - 1).and_then(|&k| lists[k].get(index.row)).cloned() else { return };
+                    let _ = task.update(cx, |t, cx| t.set_base(name, cx));
+                    let _ = view.update(cx, |c, cx| c.set_scope(DiffScope::Branch, cx));
+                })
+            })
+    }
+
+    pub(super) fn new(root: PathBuf, task: WeakEntity<TaskView>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mode = if crate::state::with_settings(|s| s.diff_unified) { DiffMode::Unified } else { DiffMode::Split };
-        let diff = cx.new(|cx| DiffState::new([], cx).with_mode(mode));
+        let diff = cx.new(|cx| DiffState::new([], cx).with_mode(mode).with_more_context(true).with_file_marks(true).with_file_frames(crate::style::look().plates).with_structure_source(structure_of(root.clone())));
         cx.observe(&diff, |_, _, cx| cx.notify()).detach();
-        cx.subscribe(&diff, |this, _, event: &DiffEvent, cx| match event {
+        cx.subscribe_in(&diff, window, |this, _, event: &DiffEvent, window, cx| match event {
             DiffEvent::SelectionEnded(range) => {
                 this.selection = Some(range.clone());
                 this.selected_code = this.diff.read(cx).selected_text(cx);
                 cx.notify();
+            }
+            // More of a file than its patch has: the task reads the whole of it.
+            // Handed what it needs: this view is being updated, the task cannot read it.
+            DiffEvent::MoreContext { path, line, how } => {
+                let asked = super::refresh::MoreAsked { scope: this.scope, base: this.base.clone(), diff: this.diff.clone(), path: path.clone(), line: *line, how: *how };
+                let _ = this.task.update(cx, |t, cx| t.more_context(asked, window, cx));
             }
             // Not cleared on SelectionChanged(None): pressing the Open button
             // clears the diff selection, which would remove the button mid-click.
             _ => {}
         })
         .detach();
-        let branches = Rc::default();
-        load_branches(root.clone(), Rc::clone(&branches), cx);
+        let base_pick = cx.new(|cx| gpui_kit::component::command::CommandState::new(window, cx));
         Self {
+            insets: std::cell::Cell::new((px(16.), px(16.))),
             root,
             diff,
             scope: DiffScope::Uncommitted,
@@ -88,12 +190,14 @@ impl ChangesView {
             review: Vec::new(),
             selected_code: String::new(),
             shown_keys: Rc::default(),
-            branches,
+            bases: Rc::default(),
+            base_pick,
             hunks: Rc::default(),
             hunks_of: Rc::default(),
             staged: Rc::default(),
             review_file: None,
             review_change: None,
+            pr_threads: Rc::default(),
         }
     }
 
@@ -151,46 +255,18 @@ impl ChangesView {
     }
 
     pub(super) fn ask_comment(&mut self, note: crate::state::ReviewNote, window: &mut Window, cx: &mut Context<Self>) {
-        let input = cx.new(|cx| {
-            gpui_kit::component::input::TextareaState::new(window, cx).auto_grow(3, 12).placeholder("What should change here?")
-        });
-        let view = cx.weak_entity();
-        let focused = Rc::new(std::cell::Cell::new(false));
-        let title = note.location.clone();
-        window.open_dialog(cx, move |dialog, _, _| {
-            let (input, view, focused) = (input.clone(), view.clone(), focused.clone());
-            let note = note.clone();
-            let shown = input.clone();
-            let add = move |window: &mut Window, cx: &mut App| {
-                let text = input.read(cx).value().trim().to_string();
-                if text.is_empty() {
-                    return;
-                }
-                let comment = crate::state::ReviewNote { text, ..note.clone() };
-                let _ = view.update(cx, |c, cx| {
-                    c.review.push(comment);
-                    cx.notify();
-                });
-                window.close_dialog(cx);
-            };
-            dialog
-                .title(format!("Comment on {title}"))
-                .w(px(560.))
-                .content(move |content, window, cx| {
-                    if !focused.replace(true) {
-                        let input = shown.clone();
-                        window.defer(cx, move |window, cx| input.read(cx).focus_handle(cx).focus(window, cx));
-                    }
-                    content.child(gpui_kit::component::input::Textarea::new(&shown))
-                })
-                .footer(
-                    h_flex()
-                        .justify_end()
-                        .gap_2()
-                        .child(Button::new("review-cancel").ghost().label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
-                        .child(Button::new("review-add").primary().label("Add comment").on_click(move |_, window, cx| add(window, cx))),
-                )
-        });
+        let title = format!("Comment on {}", note.location);
+        ask_text(
+            title,
+            "What should change here?",
+            ("review-add", "Add comment"),
+            move |this: &mut Self, text, _, cx| {
+                this.review.push(crate::state::ReviewNote { text, ..note.clone() });
+                cx.notify();
+            },
+            window,
+            cx,
+        );
     }
 
     /// The open review comments to the agent in one message, pasted for
@@ -275,6 +351,153 @@ impl ChangesView {
         .detach();
     }
 
+    /// Air: the toolbar as the head of the Changes tab, in its pane's card under the tabs.
+    pub(super) fn render_head(&self, cx: &mut Context<Self>) -> AnyElement {
+        let wanted = if crate::state::with_settings(|s| s.diff_unified) { DiffMode::Unified } else { DiffMode::Split };
+        self.render_toolbar(wanted, cx)
+    }
+
+    /// The line over the diff: what is compared, how it is shown, what is done to all of it.
+    /// Air: each group of controls on a ground of its own, the commands' words shorter, and
+    /// what does not fit on a line of its own rather than cut off.
+    fn render_toolbar(&self, mode: DiffMode, cx: &mut Context<Self>) -> AnyElement {
+        let look = crate::style::look();
+        let uncommitted = Button::new("scope-uncommitted")
+            .small()
+            .ghost()
+            .label(format!("Uncommitted ({})", self.counts.0))
+            .selected(self.scope == DiffScope::Uncommitted)
+            .on_click(cx.listener(|this, _, _, cx| this.set_scope(DiffScope::Uncommitted, cx)));
+        let branch = Button::new("scope-branch")
+            .small()
+            .ghost()
+            .disabled(self.base.is_none())
+            .label(match &self.base {
+                Some(base) => format!("Branch vs {base} ({})", self.counts.1),
+                None => "Branch (no base found)".to_string(),
+            })
+            .selected(self.scope == DiffScope::Branch)
+            .on_click(cx.listener(|this, _, _, cx| this.set_scope(DiffScope::Branch, cx)));
+        let base_pick = self.render_base_pick(cx).into_any_element();
+        // Both named, the one in use lit: one word alone read as a label, not as a switch.
+        let modes = [("mode-split", "Split", DiffMode::Split, "Old and new side by side"), ("mode-unified", "Unified", DiffMode::Unified, "Old and new one under the other")].map(|(id, label, to, tip)| {
+            Button::new(id).small().ghost().label(label).tooltip(tip).selected(mode == to).on_click(cx.listener(move |this, _, _, cx| {
+                let mut settings = crate::state::settings();
+                settings.diff_unified = to == DiffMode::Unified;
+                crate::state::set_settings(settings);
+                this.diff.update(cx, |d, cx| d.set_mode(to, cx));
+            }))
+        });
+        let (collapse, expand) = if look.tab_heads { ("Collapse", "Expand") } else { ("Collapse all", "Expand all") };
+        let folds = [("fold-all", collapse, true, "Every file to its header"), ("unfold-all", expand, false, "Every file open, those viewed too")].map(|(id, label, folded, tip)| {
+            Button::new(id).small().ghost().label(label).tooltip(tip).when(look.tab_heads, |b| b.text_color(crate::theme::air_ink(cx))).on_click(cx.listener(move |this, _, _, cx| {
+                this.diff.update(cx, |d, cx| d.set_all_collapsed(folded, cx));
+            }))
+        });
+        let all_viewed = {
+            // Every file viewed at once, or, all viewed, none.
+            let all = self.diff.read(cx).all_marked();
+            let (label, tip) = match (all, look.tab_heads) {
+                (false, false) => ("Mark all viewed", "Every file viewed and folded"),
+                (true, false) => ("Unmark all viewed", "No file viewed, each one open again"),
+                (false, true) => ("Mark viewed", "Every file viewed and folded"),
+                (true, true) => ("Unmark viewed", "No file viewed, each one open again"),
+            };
+            Button::new("all-viewed").small().ghost().label(label).tooltip(tip).when(look.tab_heads, |b| b.text_color(crate::theme::air_ink(cx))).on_click(cx.listener(move |this, _, window, cx| {
+                let (task, scope) = (this.task.clone(), this.scope);
+                // The task folds this view's files as it marks them.
+                window.defer(cx, move |_, cx| {
+                    let _ = task.update(cx, |t, cx| t.set_all_viewed(scope, !all, cx));
+                });
+            }))
+        };
+        let hint = div()
+            .id("changes-hint")
+            .px_1()
+            .text_sm()
+            .text_color(cx.theme().muted_foreground)
+            .child("ⓘ")
+            .tooltip(|window, cx| {
+                let key = crate::keymap::label;
+                gpui_kit::component::tooltip::Tooltip::new(format!(
+                    "{} a line to open the file there. Select lines by their numbers to comment on them or send them to the agent (right-click).\n\n\
+                     In the diff:\n\
+                     {} / {}, {} / {}   the next / previous change\n\
+                     {} / {}   the next / previous file\n\
+                     {}   the file viewed, on to the next\n\
+                     {} stage, {} revert, {} comment on the change\n\
+                     {}   the file, at the line\n\n\
+                     A viewed file folds, and is not viewed any more once it changes again.\n\
+                     On the scrollbar: a dash where each file starts, a bar of the accent's color over the viewed ones.",
+                    crate::keys::label("Ctrl+Click"),
+                    key("review_next_change"),
+                    key("review_prev_change"),
+                    key("next_difference"),
+                    key("prev_difference"),
+                    key("review_next_file"),
+                    key("review_prev_file"),
+                    key("review_viewed"),
+                    key("review_stage"),
+                    key("review_revert"),
+                    key("review_comment"),
+                    key("review_open_file"),
+                ))
+                .build(window, cx)
+            });
+        let threads = self.render_pr_threads(cx);
+        let open_at = self.selection.clone().map(|range| {
+            Button::new("open-at-line")
+                .small()
+                .primary()
+                .label(format!("Open {}:{}", range.path(), range.start()))
+                .on_click(cx.listener(|this, _, window, cx| this.open_selection(window, cx)))
+        });
+        if look.tab_heads {
+            let ground = crate::theme::air_group(cx);
+            // As high as the groups of the tabs and of the branch's line over it.
+            let group = || h_flex().flex_none().h(px(30.)).px(px(2.)).gap(px(2.)).items_center().rounded(px(4.)).bg(ground);
+            // The head of its tab, under the tabs in the pane's card, which frames it; 8 in, as the tabs are.
+            return h_flex()
+                .flex_1()
+                .min_w_0()
+                .flex_wrap()
+                .items_center()
+                .gap(px(10.))
+                .px(px(8.))
+                .py(px(2.))
+                .child(files_button("changes-files"))
+                .child(group().child(uncommitted).child(h_flex().child(branch).child(base_pick)))
+                .child(group().children(modes))
+                .child(group().child(whitespace_button("changes-whitespace")))
+                // The commands at the end, as far right as the line goes; on a line of their own when it is narrow.
+                .child(h_flex().min_w_0().flex_wrap().justify_end().ml_auto().gap_1().items_center().children(folds).child(all_viewed).child(hint).children(threads).children(self.render_notes(cx)).children(open_at))
+                .into_any_element();
+        }
+        h_flex()
+            // What does not fit goes on a line of its own, the review's comments too, rather than out of sight.
+            .flex_wrap()
+            .gap_2()
+            .px_3()
+            .py_1()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .child(files_button("changes-files"))
+            .child(uncommitted)
+            .child(branch)
+            .child(base_pick)
+            .child(div().w(px(1.)).h(px(16.)).bg(cx.theme().border))
+            .children(modes)
+            .child(whitespace_button("changes-whitespace"))
+            .child(div().w(px(1.)).h(px(16.)).bg(cx.theme().border))
+            .children(folds)
+            .child(all_viewed)
+            .child(hint.ml_auto())
+            .children(threads)
+            .children(open_at)
+            .into_any_element()
+    }
+
+    /// Classic: the review comments in a panel under the toolbar, each to its line at a click.
     pub(super) fn render_review(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.review.is_empty() {
             return None;
@@ -331,9 +554,16 @@ impl ChangesView {
                         ),
                 )
                 .children(self.review.iter().enumerate().map(|(i, c)| {
+                    let at = note_at(c);
                     h_flex()
+                        .id(("review-note-line", i))
                         .gap_2()
                         .text_sm()
+                        .rounded(px(3.))
+                        .cursor_pointer()
+                        .hover(|row| row.bg(cx.theme().list_hover))
+                        .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Its line in the diff").build(window, cx))
+                        .on_click(cx.listener(move |this, _, _, cx| this.diff.update(cx, |d, cx| d.scroll_to_line_in_view(at.clone(), cx))))
                         .child(div().flex_none().font_family(cx.theme().mono_font_family.clone()).text_xs().text_color(muted).child(c.location.clone()))
                         .child(div().flex_1().min_w_0().truncate().child(c.text.clone()))
                         .children(note_state(c, cx).map(|(state, color)| div().flex_none().text_xs().text_color(color).child(state)))
@@ -343,6 +573,7 @@ impl ChangesView {
                                 .ghost()
                                 .label("×")
                                 .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
                                     if i < this.review.len() {
                                         this.review.remove(i);
                                     }
@@ -352,6 +583,190 @@ impl ChangesView {
                 }))
                 .into_any_element(),
         )
+    }
+
+    /// The request's open review threads in the toolbar: how many, and the
+    /// list at a click, each to its line (in the diff, or in its file when
+    /// the diff has it not), or to its page when it is not in the code.
+    fn render_pr_threads(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let threads = self.pr_threads.clone();
+        if threads.threads.is_empty() {
+            return None;
+        }
+        let count = threads.threads.len();
+        let label = format!("PR #{} · {count} thread{} ▾", threads.number, if count == 1 { "" } else { "s" });
+        let view = cx.weak_entity();
+        let list = gpui_kit::component::popover::Popover::new("pr-threads")
+            .anchor(gpui_kit::Anchor::TopRight)
+            .trigger(Button::new("pr-threads-button").small().ghost().label(label).tooltip("The request's open review threads, each to its line"))
+            .content(move |_, _, cx| {
+                let popover = cx.entity();
+                let muted = cx.theme().muted_foreground;
+                let rows = threads.threads.iter().zip(&threads.lines).enumerate().map(|(i, (t, placed))| {
+                    let at = match placed.map(|(line, _)| u64::from(line)).or(t.line) {
+                        Some(line) => format!("{}:{line}", t.path),
+                        None => t.path.clone(),
+                    };
+                    let tag = match placed {
+                        Some((_, true)) => Some("changed since"),
+                        Some(_) => None,
+                        None if threads.elsewhere.is_some() => None,
+                        None if t.left => Some("on a removed line"),
+                        None if t.line.is_none() && !t.outdated => Some("on the file"),
+                        None => Some("outdated"),
+                    };
+                    let said = t.comments.first().map(|(who, text)| format!("{who}: {}", text.lines().next().unwrap_or_default())).unwrap_or_default();
+                    let (view, popover, path, url, placed) = (view.clone(), popover.clone(), t.path.clone(), t.url.clone(), *placed);
+                    v_flex()
+                        .id(("pr-thread-row", i))
+                        .px_2()
+                        .py_1()
+                        .gap(px(2.))
+                        .rounded(px(5.))
+                        .cursor_pointer()
+                        .hover(|row| row.bg(cx.theme().list_hover))
+                        .tooltip(move |window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(if placed.is_some() { "Its line" } else { "Its page: it is not in the code" }).build(window, cx)
+                        })
+                        .on_click(move |_, window, cx| {
+                            match placed {
+                                Some((line, _)) => {
+                                    let _ = view.update(cx, |c, cx| {
+                                        // The diff has its file but perhaps not its line, away from the changes.
+                                        let at = DiffLinePosition::new(path.clone(), DiffSide::Modified, line as usize);
+                                        if c.diff.read(cx).has_line(&at) {
+                                            c.diff.update(cx, |d, cx| d.scroll_to_line_in_view(at, cx));
+                                        } else {
+                                            c.open_at(path.clone().into(), line.saturating_sub(1), window, cx);
+                                        }
+                                    });
+                                }
+                                None if !url.is_empty() => cx.open_url(&url),
+                                None => {}
+                            }
+                            popover.update(cx, |p, cx| p.dismiss(window, cx));
+                        })
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .child(div().flex_1().min_w_0().truncate().font_family(cx.theme().mono_font_family.clone()).text_xs().text_color(muted).child(at))
+                                .children(tag.map(|tag| div().flex_none().text_xs().text_color(muted).child(tag))),
+                        )
+                        .child(div().min_w_0().truncate().text_sm().child(said))
+                });
+                v_flex()
+                    .w(px(560.))
+                    .gap_2()
+                    .child(div().text_xs().text_color(muted).child(format!("PR #{} · OPEN THREADS · {count}", threads.number)))
+                    .children(threads.elsewhere.clone().map(|why| div().text_xs().text_color(muted).child(why)))
+                    .child(v_flex().id("pr-threads-list").max_h(px(420.)).overflow_y_scroll().gap(px(2.)).children(rows))
+                    .into_any_element()
+            });
+        Some(list.into_any_element())
+    }
+
+    /// The review comments in a corner of the toolbar, not over the diff, where each one
+    /// shows under its line already: how many, the list at a click (each to its line, ×
+    /// to drop it, the changed ones and all at once), and Send to agent beside it.
+    fn render_notes(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.review.is_empty() {
+            return None;
+        }
+        let count = self.review.len();
+        let open = self.review.iter().filter(|c| c.open()).count();
+        let look = self.review.iter().filter(|c| c.changed == Some(true)).count();
+        let label = match look {
+            0 => format!("{count} note{} ▾", if count == 1 { "" } else { "s" }),
+            n => format!("{count} note{} · {n} to look at ▾", if count == 1 { "" } else { "s" }),
+        };
+        let view = cx.weak_entity();
+        let list = gpui_kit::component::popover::Popover::new("review-notes")
+            .anchor(gpui_kit::Anchor::TopRight)
+            .trigger(Button::new("review-notes-button").small().ghost().label(label).tooltip("Review comments for the agent: the list, each to its line"))
+            .content(move |_, _, cx| {
+                let popover = cx.entity();
+                let Some(notes) = view.upgrade().map(|v| v.read(cx).review.clone()) else { return div().into_any_element() };
+                let muted = cx.theme().muted_foreground;
+                // What changes the list: the view's, then the list drawn again.
+                let change = |edit: fn(&mut Vec<crate::state::ReviewNote>, usize), i: usize| {
+                    let (view, popover) = (view.clone(), popover.clone());
+                    move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                        cx.stop_propagation();
+                        let _ = view.update(cx, |c, cx| {
+                            edit(&mut c.review, i);
+                            cx.notify();
+                        });
+                        popover.update(cx, |_, cx| cx.notify());
+                    }
+                };
+                v_flex()
+                    .w(px(560.))
+                    .gap_2()
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .child(div().flex_1().text_xs().text_color(muted).child(format!("REVIEW COMMENTS · {}", notes.len())))
+                            .when(notes.iter().any(|c| c.changed == Some(true)), |row| {
+                                row.child(
+                                    Button::new("review-done")
+                                        .xsmall()
+                                        .ghost()
+                                        .label("Remove changed")
+                                        .tooltip("The comments whose code the agent changed, once you have looked")
+                                        .on_click(change(|notes, _| notes.retain(|c| c.changed != Some(true)), 0)),
+                                )
+                            })
+                            .child(Button::new("review-clear").xsmall().ghost().label("Clear").on_click(change(|notes, _| notes.clear(), 0))),
+                    )
+                    .child(
+                        v_flex().id("review-notes-list").max_h(px(420.)).overflow_y_scroll().gap(px(2.)).children(notes.iter().enumerate().map(|(i, c)| {
+                            let at = note_at(c);
+                            let (view, popover) = (view.clone(), popover.clone());
+                            v_flex()
+                                .id(("review-note-row", i))
+                                .px_2()
+                                .py_1()
+                                .gap(px(2.))
+                                .rounded(px(5.))
+                                .cursor_pointer()
+                                .hover(|row| row.bg(cx.theme().list_hover))
+                                .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Its line in the diff").build(window, cx))
+                                .on_click(move |_, window, cx| {
+                                    let at = at.clone();
+                                    let _ = view.update(cx, |c, cx| c.diff.update(cx, |d, cx| d.scroll_to_line_in_view(at, cx)));
+                                    popover.update(cx, |p, cx| p.dismiss(window, cx));
+                                })
+                                .child(
+                                    h_flex()
+                                        .gap_2()
+                                        .child(div().flex_1().min_w_0().truncate().font_family(cx.theme().mono_font_family.clone()).text_xs().text_color(muted).child(c.location.clone()))
+                                        .children(note_state(c, cx).map(|(state, color)| div().flex_none().text_xs().text_color(color).child(state)))
+                                        .child(
+                                            Button::new(("review-remove", i))
+                                                .xsmall()
+                                                .ghost()
+                                                .label("×")
+                                                .tooltip("Drop this comment")
+                                                .on_click(change(|notes, i| {
+                                                    if i < notes.len() {
+                                                        notes.remove(i);
+                                                    }
+                                                }, i)),
+                                        ),
+                                )
+                                .child(div().min_w_0().text_sm().child(c.text.clone()))
+                        })),
+                    )
+                    .into_any_element()
+            });
+        let send = Button::new("review-send")
+            .small()
+            .primary()
+            .disabled(open == 0)
+            .label(if open == count { "Send to agent".to_string() } else { format!("Send {open} to agent") })
+            .tooltip("New comments, and those sent before whose code the agent has not changed")
+            .on_click(cx.listener(|this, _, window, cx| this.send_review(window, cx)));
+        Some(h_flex().flex_none().gap_1().items_center().child(list).child(send).into_any_element())
     }
 
     /// The lines selected by their numbers, to the agent with their location.
@@ -379,22 +794,26 @@ impl ChangesView {
         self.hunks_of.get(path).map_or(&[], Vec::as_slice)
     }
 
+    /// A scope's files in the diff, with their first lines and hunks.
+    pub(super) fn show_scoped(&mut self, scope: DiffScope, scoped: super::refresh::Scoped, cx: &mut Context<Self>) {
+        let super::refresh::Scoped { files, lines, hunks, .. } = scoped;
+        self.scope = scope;
+        self.first_lines = lines;
+        self.set_hunks(hunks, cx);
+        self.diff.update(cx, |d, cx| d.set_files(files, cx));
+        cx.notify();
+    }
+
     pub(super) fn set_scope(&mut self, scope: DiffScope, cx: &mut Context<Self>) {
         if self.scope == scope {
             return;
         }
-        self.scope = scope;
         // Read from the task rather than asking it to push: it would read this
         // view back while it is being updated.
-        let Ok((files, lines, hunks)) = self.task.read_with(cx, |task, _| match scope {
-            DiffScope::Uncommitted => (task.uncommitted_diff.clone(), task.uncommitted_lines.clone(), task.uncommitted_hunks.clone()),
-            DiffScope::Branch => (task.branch_diff.clone(), task.branch_lines.clone(), task.branch_hunks.clone()),
-        }) else {
+        let Ok(scoped) = self.task.read_with(cx, |task, _| task.scope_data(scope)) else {
             return;
         };
-        self.first_lines = lines;
-        self.set_hunks(hunks, cx);
-        self.diff.update(cx, |d, cx| d.set_files(files, cx));
+        self.show_scoped(scope, scoped, cx);
         // The other scope's files: those viewed fold there too.
         let diff = self.diff.clone();
         let task = self.task.clone();
@@ -555,7 +974,7 @@ impl ChangesView {
             return;
         }
         let current = self.review_file(cx).and_then(|f| files.iter().position(|p| *p == f));
-        let viewed = |path: &str| unviewed && self.task.upgrade().is_some_and(|t| t.read(cx).is_path_viewed(path));
+        let viewed = |path: &str| unviewed && self.task.upgrade().is_some_and(|t| t.read(cx).viewed_in(self.scope, path));
         let count = files.len();
         let target = (1..=count)
             .map(|step| match (current, forward) {
@@ -580,13 +999,19 @@ impl ChangesView {
     /// not viewed any more, staying.
     fn toggle_file_viewed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(path) = self.review_file(cx) else { return };
+        self.toggle_viewed_of(path, window, cx);
+    }
+
+    /// `path` viewed and on to the next file not viewed, or not viewed any
+    /// more: V on the file in hand, a click on a file's Viewed.
+    pub(super) fn toggle_viewed_of(&mut self, path: SharedString, window: &mut Window, cx: &mut Context<Self>) {
         self.review_file = Some(path.clone());
-        let (task, view) = (self.task.clone(), cx.weak_entity());
+        let (task, view, scope) = (self.task.clone(), cx.weak_entity(), self.scope);
         // The task updates this view as it folds the file.
         window.defer(cx, move |_, cx| {
             let Ok(viewed) = task.update(cx, |t, cx| {
-                t.toggle_viewed(&path, cx);
-                t.is_path_viewed(&path)
+                t.toggle_viewed_in(scope, &path, cx);
+                t.viewed_in(scope, &path)
             }) else {
                 return;
             };
@@ -629,137 +1054,18 @@ impl Render for ChangesView {
             self.diff.update(cx, |d, cx| d.set_mode(wanted, cx));
         }
         let mode = wanted;
+        let look = crate::style::look();
         let empty = self.diff.read(cx).files().is_empty();
         v_flex()
             .size_full()
-            .child(
-                h_flex()
-                    .gap_2()
-                    .px_3()
-                    .py_1()
-                    .border_b_1()
-                    .border_color(cx.theme().border)
-                    .child(files_button("changes-files"))
-                    .child(
-                        Button::new("scope-uncommitted")
-                            .small()
-                            .ghost()
-                            .label(format!("Uncommitted ({})", self.counts.0))
-                            .selected(self.scope == DiffScope::Uncommitted)
-                            .on_click(cx.listener(|this, _, _, cx| this.set_scope(DiffScope::Uncommitted, cx))),
-                    )
-                    .child(
-                        Button::new("scope-branch")
-                            .small()
-                            .ghost()
-                            .disabled(self.base.is_none())
-                            .label(match &self.base {
-                                Some(base) => format!("Branch vs {base} ({})", self.counts.1),
-                                None => "Branch (no base found)".to_string(),
-                            })
-                            .selected(self.scope == DiffScope::Branch)
-                            .on_click(cx.listener(|this, _, _, cx| this.set_scope(DiffScope::Branch, cx))),
-                    )
-                    .child({
-                        let (root, task, view, known) = (self.root.clone(), self.task.clone(), cx.weak_entity(), self.branches.clone());
-                        Button::new("pick-base")
-                            .small()
-                            .ghost()
-                            .label("▾")
-                            .tooltip("Compare with another branch")
-                            .dropdown_menu(move |mut menu, _, cx| {
-                                // As listed last; asked again for the next time it opens.
-                                load_branches(root.clone(), known.clone(), cx);
-                                let branches = known.borrow().clone();
-                                let direct = task.clone();
-                                menu = menu
-                                    .item(gpui_kit::component::menu::PopupMenuItem::new("With a branch, tag or commit as it is…").on_click(move |_, window, cx| {
-                                        let _ = direct.update(cx, |t, cx| t.compare_with_dialog(None, window, cx));
-                                    }))
-                                    .separator()
-                                    .label("Since the branch left");
-                                for branch in branches {
-                                    let (task, view, name) = (task.clone(), view.clone(), branch.clone());
-                                    menu = menu.item(gpui_kit::component::menu::PopupMenuItem::new(branch).on_click(
-                                        move |_, _, cx| {
-                                            let _ = task.update(cx, |t, _| t.set_base(name.clone()));
-                                            let _ = view.update(cx, |c, cx| c.set_scope(DiffScope::Branch, cx));
-                                        },
-                                    ));
-                                }
-                                menu
-                            })
-                    })
-                    .child(div().w(px(1.)).h(px(16.)).bg(cx.theme().border))
-                    // Both named, the one in use lit: one word alone read as a label, not as a switch.
-                    .children([("mode-split", "Split", DiffMode::Split, "Old and new side by side"), ("mode-unified", "Unified", DiffMode::Unified, "Old and new one under the other")].map(
-                        |(id, label, to, tip)| {
-                            Button::new(id).small().ghost().label(label).tooltip(tip).selected(mode == to).on_click(cx.listener(move |this, _, _, cx| {
-                                let mut settings = crate::state::settings();
-                                settings.diff_unified = to == DiffMode::Unified;
-                                crate::state::set_settings(settings);
-                                this.diff.update(cx, |d, cx| d.set_mode(to, cx));
-                            }))
-                        },
-                    ))
-                    .child(whitespace_button("changes-whitespace"))
-                    .child(div().w(px(1.)).h(px(16.)).bg(cx.theme().border))
-                    .children([("fold-all", "Collapse all", true, "Every file to its header"), ("unfold-all", "Expand all", false, "Every file open, those viewed too")].map(
-                        |(id, label, folded, tip)| {
-                            Button::new(id).small().ghost().label(label).tooltip(tip).on_click(cx.listener(move |this, _, _, cx| {
-                                this.diff.update(cx, |d, cx| d.set_all_collapsed(folded, cx));
-                            }))
-                        },
-                    ))
-                    .child(
-                        div()
-                            .id("changes-hint")
-                            .ml_auto()
-                            .px_1()
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .child("ⓘ")
-                            .tooltip(|window, cx| {
-                                let key = crate::keymap::label;
-                                gpui_kit::component::tooltip::Tooltip::new(format!(
-                                    "{} a line to open the file there. Select lines by their numbers to comment on them or send them to the agent (right-click).\n\n\
-                                     In the diff:\n\
-                                     {} / {}, {} / {}   the next / previous change\n\
-                                     {} / {}   the next / previous file\n\
-                                     {}   the file viewed, on to the next\n\
-                                     {} stage, {} revert, {} comment on the change\n\
-                                     {}   the file, at the line",
-                                    crate::keys::label("Ctrl+Click"),
-                                    key("review_next_change"),
-                                    key("review_prev_change"),
-                                    key("next_difference"),
-                                    key("prev_difference"),
-                                    key("review_next_file"),
-                                    key("review_prev_file"),
-                                    key("review_viewed"),
-                                    key("review_stage"),
-                                    key("review_revert"),
-                                    key("review_comment"),
-                                    key("review_open_file"),
-                                ))
-                                .build(window, cx)
-                            }),
-                    )
-                    .when_some(self.selection.clone(), |this, range| {
-                        this.child(
-                            Button::new("open-at-line")
-                                .small()
-                                .primary()
-                                .label(format!("Open {}:{}", range.path(), range.start()))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.open_selection(window, cx)
-                                })),
-                        )
-                    }),
-            )
-            .children(self.render_review(cx))
+            // Air: the sidebar's darker ground, the toolbar and the files' frames lighter on it.
+            .when(look.plates, |view| view.bg(crate::theme::air_ground(cx)))
+            // Air: the toolbar is the head of its tab, in the pane's card (`render_head`).
+            .when(!look.tab_heads, |view| view.child(self.render_toolbar(mode, cx)).children(self.render_review(cx)))
             .child(div().id("changes-diff").key_context("Changes").relative().flex_1().min_h_0()
                 .when(self.outdated, |this| this.opacity(0.5))
+                // Air: the files' frames off the edges, as far as the pane's card is, as the sidebar's blocks are off its edge.
+                .when(look.plates, |diff| diff.pl(self.insets.get().0).pr(self.insets.get().1))
                 .child(crate::zoom::wheel(crate::zoom::Kind::Changes))
                 .on_action(cx.listener(|this, _: &NextChange, _, cx| this.step_change(true, cx)))
                 .on_action(cx.listener(|this, _: &PrevChange, _, cx| this.step_change(false, cx)))
@@ -784,9 +1090,13 @@ impl Render for ChangesView {
                         .items_center()
                         .justify_center()
                         .text_color(cx.theme().muted_foreground)
-                        .child("No uncommitted changes")
+                        .child(match self.scope {
+                            DiffScope::Uncommitted => "No uncommitted changes",
+                            DiffScope::Branch => "The branch changes nothing",
+                        })
                 } else {
                     let notes = Rc::new(self.review.clone());
+                    let (threads, thread_task) = (self.pr_threads.clone(), self.task.clone());
                     let view = cx.weak_entity();
                     let add_view = cx.weak_entity();
                     let staging = self.scope == DiffScope::Uncommitted;
@@ -794,7 +1104,7 @@ impl Render for ChangesView {
                     this.child(with_file_list(
                         &files,
                         "changes-file-list",
-                        Diff::new(&self.diff)
+                        marked(Diff::new(&self.diff))
                             .binary_content({
                                 // Uncommitted or the branch: the after side of a change not staged is the worktree's file.
                                 let root = self.root.clone();
@@ -805,29 +1115,51 @@ impl Render for ChangesView {
                                     .iter()
                                     .enumerate()
                                     .map(|(i, n)| {
-                                        let side = if n.modified_side { DiffSide::Modified } else { DiffSide::Original };
-                                        DiffAnnotation::line(("review-note", i), DiffLinePosition::new(n.path.clone(), side, n.line))
+                                        DiffAnnotation::line(("review-note", i), note_at(n))
                                     })
+                                    // The request's threads, on the worktree's side: every scope's newer one.
+                                    .chain(threads.threads.iter().zip(&threads.lines).enumerate().filter_map(|(i, (t, line))| {
+                                        let (line, _) = (*line)?;
+                                        Some(DiffAnnotation::line(("pr-thread", i), DiffLinePosition::new(t.path.clone(), DiffSide::Modified, line as usize)))
+                                    }))
                                     .collect::<Vec<_>>(),
                             )
                             .render_annotation(move |annotation, _, cx| {
-                                let i = match annotation.id() {
-                                    ElementId::NamedInteger(_, i) => *i as usize,
-                                    _ => usize::MAX,
+                                let (kind, i) = match annotation.id() {
+                                    ElementId::NamedInteger(kind, i) => (kind.as_ref(), *i as usize),
+                                    _ => ("", usize::MAX),
                                 };
+                                if kind == "pr-thread" {
+                                    let Some(thread) = threads.threads.get(i) else { return div().into_any_element() };
+                                    let changed = threads.lines.get(i).copied().flatten().is_some_and(|(_, changed)| changed);
+                                    return div().mx_2().my_1().child(super::pr::render_thread(thread, i, changed, &thread_task, None, cx)).into_any_element();
+                                }
                                 let text = notes.get(i).map(|n| n.text.clone()).unwrap_or_default();
                                 let state = notes.get(i).and_then(|n| note_state(n, cx));
                                 let view = view.clone();
+                                let theme = cx.theme();
+                                // Air: a plate of its own in the file's frame, framed as the cards are, the
+                                // sidebar's stripe at its left and the mark of a note before the words.
+                                let look = crate::style::look();
                                 h_flex()
-                                    .mx_2()
-                                    .my_1()
-                                    .px_3()
-                                    .py_1p5()
-                                    .gap_2()
-                                    .rounded_md()
-                                    .border_l_2()
-                                    .border_color(cx.theme().primary)
-                                    .bg(cx.theme().secondary)
+                                    .map(|note| match look.plates {
+                                        true => note
+                                            .relative()
+                                            .items_start()
+                                            .mx(px(8.))
+                                            .my(px(6.))
+                                            .pl(px(14.))
+                                            .pr(px(6.))
+                                            .py(px(7.))
+                                            .gap(px(8.))
+                                            .rounded(px(5.))
+                                            .border_1()
+                                            .border_color(theme.foreground.opacity(0.14))
+                                            .bg(theme.background.blend(theme.foreground.opacity(0.05)))
+                                            .child(div().absolute().left(px(4.)).top(px(7.)).bottom(px(7.)).w(px(3.)).rounded_full().bg(theme.primary))
+                                            .child(svg().path("side-icons/message-square.svg").size(px(14.)).flex_none().mt(px(3.)).text_color(theme.muted_foreground)),
+                                        false => note.mx_2().my_1().px_3().py_1p5().gap_2().rounded_md().border_l_2().border_color(theme.primary).bg(theme.secondary),
+                                    })
                                     .text_sm()
                                     // What became of it under its words, which keep the width.
                                     .child(
@@ -856,11 +1188,24 @@ impl Render for ChangesView {
                             .code_font_size(crate::zoom::size(crate::zoom::Kind::Changes, cx))
                             .line_number(true)
                             .render_header_suffix({
-                                let (root, task, lines) = (self.root.clone(), self.task.clone(), self.first_lines.clone());
+                                let (root, task, lines, changes) = (self.root.clone(), self.task.clone(), self.first_lines.clone(), cx.weak_entity());
+                                // The review notes on each file: few, counted again as they are drawn.
+                                let mut notes: HashMap<String, usize> = HashMap::new();
+                                for note in &self.review {
+                                    *notes.entry(note.path.clone()).or_default() += 1;
+                                }
                                 move |file, _, cx| {
+                                    let count = notes.get(file.path().as_ref()).copied().unwrap_or(0);
                                     h_flex()
                                         .gap_2()
-                                        .when(staging, |row| row.child(viewed_checkbox(&task, file, cx)))
+                                        .when(count > 0, |row| {
+                                            row.child(div().text_xs().text_color(cx.theme().muted_foreground).child(match count {
+                                                1 => "1 note".to_string(),
+                                                _ => format!("{count} notes"),
+                                            }))
+                                        })
+                                        // Branch too: reviewing a branch is where it is wanted most.
+                                        .child(viewed_checkbox(&task, &changes, file, cx))
                                         .child(open_file_button(&root, &task, file, &lines))
                                 }
                             })
@@ -1000,6 +1345,82 @@ fn hunk_actions(
         }));
     }
     Some(row.into_any_element())
+}
+
+/// A dialog asking for a few lines: `button` (its id and label) gives them
+/// to `send`, trimmed and never empty, as Ctrl+Enter does (Cmd+Enter on
+/// macOS, and Ctrl+Enter there too); Enter is a new line.
+pub(super) fn ask_text<T: 'static>(
+    title: String,
+    placeholder: &'static str,
+    button: (&'static str, &'static str),
+    send: impl Fn(&mut T, String, &mut Window, &mut Context<T>) + 'static,
+    window: &mut Window,
+    cx: &mut Context<T>,
+) {
+    let send = Rc::new(send);
+    let input = cx.new(|cx| gpui_kit::component::input::TextareaState::new(window, cx).auto_grow(3, 12).placeholder(placeholder));
+    // Runs inside the entity's update, so it cannot go through `add`.
+    let on_enter = {
+        let send = send.clone();
+        move |this: &mut T, input: &Entity<gpui_kit::component::input::TextareaState>, event: &InputEvent, window: &mut Window, cx: &mut Context<T>| {
+            let InputEvent::PressEnter { secondary: true, .. } = event else { return };
+            let text = input.read(cx).value().trim().to_string();
+            if !text.is_empty() {
+                send(this, text, window, cx);
+                window.close_dialog(cx);
+            }
+        }
+    };
+    let listening = Rc::new(cx.subscribe_in(&input, window, on_enter));
+    let view = cx.weak_entity();
+    let focused = Rc::new(std::cell::Cell::new(false));
+    let (button_id, button_label) = button;
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let (input, view, focused, send) = (input.clone(), view.clone(), focused.clone(), send.clone());
+        let _ = &listening;
+        let muted = cx.theme().muted_foreground;
+        let shown = input.clone();
+        let add = move |window: &mut Window, cx: &mut App| {
+            let text = input.read(cx).value().trim().to_string();
+            if text.is_empty() {
+                return;
+            }
+            let _ = view.update(cx, |this, cx| send(this, text, window, cx));
+            window.close_dialog(cx);
+        };
+        let typed = add.clone();
+        dialog
+            .title(title.clone())
+            .w(px(560.))
+            .content(move |content, window, cx| {
+                if !focused.replace(true) {
+                    let input = shown.clone();
+                    window.defer(cx, move |window, cx| input.read(cx).focus_handle(cx).focus(window, cx));
+                }
+                // macOS: Ctrl+Enter too, which the field leaves alone there.
+                let typed = typed.clone();
+                content.child(
+                    div()
+                        .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                            if cfg!(target_os = "macos") && event.keystroke.key == "enter" && event.keystroke.modifiers.control {
+                                cx.stop_propagation();
+                                typed(window, cx);
+                            }
+                        })
+                        .child(gpui_kit::component::input::Textarea::new(&shown)),
+                )
+            })
+            .footer(
+                h_flex()
+                    .justify_end()
+                    .items_center()
+                    .gap_2()
+                    .child(div().text_xs().text_color(muted).child(crate::keys::label("Ctrl+Enter")))
+                    .child(Button::new("ask-cancel").ghost().label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
+                    .child(Button::new(button_id).primary().label(button_label).on_click(move |_, window, cx| add(window, cx))),
+            )
+    });
 }
 
 /// What became of a comment sent to the agent, in the theme's colors: the

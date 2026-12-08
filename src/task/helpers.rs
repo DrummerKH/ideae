@@ -111,6 +111,30 @@ pub fn whitespace_button(id: &'static str) -> Button {
         .on_click(move |_, _, cx| set_ignore_whitespace(!on, cx))
 }
 
+/// The colors changes are marked in: by the editor's line numbers, and by a
+/// diff's.
+pub const CHANGE_ADDED: Hsla = Hsla { h: 0.33, s: 0.6, l: 0.45, a: 1. };
+pub const CHANGE_CHANGED: Hsla = Hsla { h: 0.58, s: 0.7, l: 0.55, a: 1. };
+pub const CHANGE_REMOVED: Hsla = Hsla { h: 0.0, s: 0.7, l: 0.55, a: 1. };
+/// Air: the tint of a diff's added lines and words, a deeper and duller green
+/// than their mark's: #2A352F on a dark gray ground at the usual 12 %, #294436
+/// for the words changed.
+pub const CHANGE_ADDED_FILL: Hsla = Hsla { h: 0.409, s: 0.57, l: 0.316, a: 1. };
+/// Air: the tint of removed lines and words, a red as deep and dull.
+pub const CHANGE_REMOVED_FILL: Hsla = Hsla { h: 0.0, s: 0.57, l: 0.316, a: 1. };
+
+/// A diff's changed lines tinted as strongly as Settings says. Air marks them as the editor does too, a bar
+/// of their color by the line numbers, and tints them deeper.
+pub fn marked(diff: Diff) -> Diff {
+    use gpui_kit::component::diff::DiffChangeIndicator;
+    let fill = crate::state::with_settings(|s| s.diff_fill);
+    let diff = diff.change_background(fill > 0).change_tint(fill as f32 / 100.);
+    match crate::style::look().change_bars {
+        true => diff.change_indicator(DiffChangeIndicator::Bars).change_colors(CHANGE_ADDED, CHANGE_REMOVED).change_fills(CHANGE_ADDED_FILL, CHANGE_REMOVED_FILL),
+        false => diff,
+    }
+}
+
 /// The switch for the column of a diff's files, one choice for every diff.
 pub fn files_button(id: &'static str) -> Button {
     let on = crate::state::with_settings(|s| s.diff_files);
@@ -127,11 +151,43 @@ thread_local! {
     static FILE_TREES: std::cell::RefCell<HashMap<&'static str, (usize, Rc<Vec<ChangeNode>>)>> = std::cell::RefCell::default();
     /// Folders folded, by list and path; a few at most.
     static FOLDED: std::cell::RefCell<HashSet<(&'static str, String)>> = std::cell::RefCell::default();
+    /// Each list's scroll, following the file read in its diff; dropped with the diff.
+    static FOLLOWED: std::cell::RefCell<HashMap<(&'static str, EntityId), Followed>> = std::cell::RefCell::default();
+}
+
+/// A file list's scroll and the file it last followed.
+struct Followed {
+    list: UniformListScrollHandle,
+    diff: WeakEntity<DiffState>,
+    top: Option<SharedString>,
+    /// When a row was clicked: the file it brings is in view already.
+    picked: Option<std::time::Instant>,
+}
+
+/// The height of a row of the file list.
+const FILE_ROW: f32 = 24.;
+
+/// The row of the file being read is kept in the middle third of the list:
+/// once out of it, the rows to put above it so it is on that third's edge;
+/// `None` while it is in it, or when the list has no scroll.
+pub(super) fn rows_above(ix: usize, count: usize, scroll_top: f32, view: f32, row: f32) -> Option<usize> {
+    if view <= 0. || row <= 0. || count as f32 * row <= view {
+        return None;
+    }
+    let y = ix as f32 * row - scroll_top;
+    let (lo, hi) = (view / 3., view * 2. / 3.);
+    if y < lo {
+        Some((lo / row).ceil() as usize)
+    } else if y + row > hi {
+        Some(((hi - row) / row).floor().max(0.) as usize)
+    } else {
+        None
+    }
 }
 
 /// The diff, with its files as a tree in a column beside it when that is
-/// on: folders that fold, each file with its counts; the one at the top of
-/// the view lit, a click goes to it. The column's width is dragged.
+/// on: folders that fold, each file with its counts; the one being read lit
+/// (the cursor's, else the one at the top of the view), a click goes to it. The column's width is dragged.
 pub fn with_file_list(diff: &Entity<DiffState>, id: &'static str, body: impl IntoElement, cx: &App) -> AnyElement {
     if !crate::state::with_settings(|s| s.diff_files) {
         return body.into_any_element();
@@ -170,7 +226,29 @@ pub fn with_file_list(diff: &Entity<DiffState>, id: &'static str, body: impl Int
             })
             .collect()
     }));
-    let top = state.top_file();
+    // The cursor's file while it is in view, else the one at the top.
+    let top = state.file_at_hand();
+    // The file read is kept in view as the diff scrolls; a click on a row moves nothing here.
+    let scroll = FOLLOWED.with_borrow_mut(|all| {
+        let key = (id, diff.entity_id());
+        if !all.contains_key(&key) {
+            all.retain(|_, f| f.diff.upgrade().is_some());
+        }
+        let f = all.entry(key).or_insert_with(|| Followed { list: UniformListScrollHandle::new(), diff: diff.downgrade(), top: None, picked: None });
+        if f.top != top {
+            f.top = top.clone();
+            let by_hand = f.picked.is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(500));
+            let row = top.as_ref().and_then(|top| rows.iter().position(|&i| matches!(&tree[i], ChangeNode::File { ix, .. } if files.get(*ix).is_some_and(|f| f.path() == top))));
+            if let (false, Some(row)) = (by_hand, row) {
+                let base = f.list.0.borrow().base_handle.clone();
+                let view = f32::from(base.bounds().size.height);
+                if let Some(above) = rows_above(row, rows.len(), -f32::from(base.offset().y), view, FILE_ROW) {
+                    f.list.scroll_to_item_strict_with_offset(row, ScrollStrategy::Top, above);
+                }
+            }
+        }
+        f.list.clone()
+    });
     let (muted, accent, green, red) = (cx.theme().muted_foreground, cx.theme().accent, cx.theme().green, cx.theme().red);
     let list = {
         let diff = diff.clone();
@@ -179,7 +257,7 @@ pub fn with_file_list(diff: &Entity<DiffState>, id: &'static str, body: impl Int
             range
                 .filter_map(|r| rows.get(r).map(|&i| (r, &tree[i])))
                 .map(|(r, node)| {
-                    let row = h_flex().id(r).w_full().overflow_hidden().px_2().h(px(24.)).gap_1().text_sm().cursor_pointer().hover(|row| row.bg(accent.opacity(0.6)));
+                    let row = h_flex().id(r).w_full().overflow_hidden().px_2().h(px(FILE_ROW)).gap_1().text_sm().cursor_pointer().hover(|row| row.bg(accent.opacity(0.6)));
                     match node {
                         ChangeNode::Dir { path, label, depth } => {
                             let folded = FOLDED.with_borrow(|f| f.contains(&(id, path.clone())));
@@ -203,13 +281,21 @@ pub fn with_file_list(diff: &Entity<DiffState>, id: &'static str, body: impl Int
                             let path = file.path().clone();
                             let name = path.rsplit('/').next().unwrap_or_default().to_string();
                             let target = diff.clone();
-                            row.pl(px(8. + 12. * *depth as f32 + 11.))
+                            row.test_support()
+                                .pl(px(8. + 12. * *depth as f32 + 11.))
                                 .when(top.as_ref() == Some(&path), |row| row.bg(accent))
                                 .child(div().min_w_0().flex_shrink_0().max_w_full().truncate().child(name))
                                 .child(div().min_w_0().flex_1().truncate().text_xs().text_color(muted).children(folder_shown(&path)))
                                 .child(div().flex_shrink_0().text_xs().text_color(green).child(format!("+{}", file.additions())))
                                 .child(div().flex_shrink_0().text_xs().text_color(red).child(format!("−{}", file.deletions())))
-                                .on_click(move |_, _, cx| target.update(cx, |d, cx| d.scroll_to_file(&path, cx)))
+                                .on_click(move |_, _, cx| {
+                                    FOLLOWED.with_borrow_mut(|all| {
+                                        if let Some(f) = all.get_mut(&(id, target.entity_id())) {
+                                            f.picked = Some(std::time::Instant::now());
+                                        }
+                                    });
+                                    target.update(cx, |d, cx| d.scroll_to_file(&path, cx))
+                                })
                                 .into_any_element()
                         }
                     }
@@ -217,6 +303,7 @@ pub fn with_file_list(diff: &Entity<DiffState>, id: &'static str, body: impl Int
                 .collect()
         })
         .size_full()
+        .track_scroll(&scroll)
     };
     let width = px(crate::state::with_settings(|s| s.diff_files_width).clamp(120., 600.));
     gpui_kit::component::resizable::h_resizable(SharedString::from(format!("{id}-split")))
@@ -231,7 +318,8 @@ pub fn with_file_list(diff: &Entity<DiffState>, id: &'static str, body: impl Int
                 .size(width)
                 .size_range(px(120.)..px(600.))
                 .fixed()
-                .child(div().size_full().overflow_hidden().child(list)),
+                // Where the list is, and how much of it is above and below.
+                .child(div().relative().size_full().overflow_hidden().child(list).child(gpui_kit::component::scroll::Scrollbar::vertical(&scroll))),
         )
         .child(gpui_kit::component::resizable::resizable_panel().child(div().size_full().min_w_0().child(body)))
         .into_any_element()
@@ -256,7 +344,7 @@ pub struct DiffTab {
     what: SharedString,
     /// The repository: an image's versions are read from it.
     root: PathBuf,
-    diff: Entity<DiffState>,
+    pub(super) diff: Entity<DiffState>,
     source: DiffSource,
     _reload: Option<Task<()>>,
     /// Held: a global's observer is dropped only when the global changes next.
@@ -272,7 +360,8 @@ impl DiffTab {
         // As the Changes tab shows diffs: in the mode chosen there.
         let mode = if crate::state::with_settings(|s| s.diff_unified) { DiffMode::Unified } else { DiffMode::Split };
         let _whitespace = cx.observe_global::<DiffWhitespace>(|this, cx| this.reload(cx));
-        Self { what: what.into(), root, diff: cx.new(|cx| DiffState::new(files, cx).with_mode(mode)), source, _reload: None, _whitespace }
+        let plates = crate::style::look().plates;
+        Self { what: what.into(), root, diff: cx.new(|cx| DiffState::new(files, cx).with_mode(mode).with_file_marks(true).with_file_frames(plates)), source, _reload: None, _whitespace }
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
@@ -321,10 +410,11 @@ impl Render for DiffTab {
                     .child(div().pl_2().min_w_0().truncate().text_sm().text_color(cx.theme().muted_foreground).child(self.what.clone())),
             )
             // Wrapped: unwrapped, the two sides share the longest line's width.
-            .child(div().flex_1().min_h_0().child(with_file_list(
+            // Air: as Changes, the files' frames on the darker ground, off its edges.
+            .child(div().flex_1().min_h_0().when(crate::style::look().plates, |diff| diff.bg(crate::theme::air_ground(cx)).px(px(16.)).pt(px(10.))).child(with_file_list(
                 &self.diff,
                 "diff-file-list",
-                Diff::new(&self.diff).line_number(true).soft_wrap(true).code_font_size(crate::zoom::size(crate::zoom::Kind::Changes, cx)).binary_content({
+                marked(Diff::new(&self.diff)).line_number(true).soft_wrap(true).code_font_size(crate::zoom::size(crate::zoom::Kind::Changes, cx)).binary_content({
                     // Against the working tree: an after side git has no blob of is the file there.
                     let root = self.root.clone();
                     move |file, split, window, cx| crate::image_diff::render(file, split, &root, true, window, cx)
@@ -364,7 +454,7 @@ pub fn show_diff_dialog(title: String, files: Vec<DiffFile>, window: &mut Window
                 .child(div().h(height).child(with_file_list(
                     &diff,
                     "compare-file-list",
-                    Diff::new(&diff).line_number(true).soft_wrap(true).code_font_size(crate::zoom::size(crate::zoom::Kind::Changes, cx)),
+                    marked(Diff::new(&diff)).line_number(true).soft_wrap(true).code_font_size(crate::zoom::size(crate::zoom::Kind::Changes, cx)),
                     cx,
                 )))
         })
@@ -720,17 +810,20 @@ pub(super) fn file_label(name: SharedString, cx: &App) -> StyledText {
 }
 
 /// "Viewed" in a diff file's header, the mark the Changes list shows too.
-pub(super) fn viewed_checkbox(task: &WeakEntity<TaskView>, file: &DiffFile, cx: &App) -> AnyElement {
+/// A click does what V does: viewed, the file folds and the next one not
+/// viewed comes to the top, its header where this one's was.
+pub(super) fn viewed_checkbox(task: &WeakEntity<TaskView>, changes: &WeakEntity<ChangesView>, file: &DiffFile, cx: &App) -> AnyElement {
     let path = file.path().clone();
-    let viewed = task.upgrade().is_some_and(|t| t.read(cx).is_path_viewed(&path));
-    let task = task.clone();
+    let scope = changes.upgrade().map_or(DiffScope::Uncommitted, |c| c.read(cx).scope);
+    let viewed = task.upgrade().is_some_and(|t| t.read(cx).viewed_in(scope, &path));
+    let changes = changes.clone();
     gpui_kit::component::checkbox::Checkbox::new(SharedString::from(format!("viewed-{path}")))
         .label("Viewed")
         .checked(viewed)
-        .tooltip("Viewed until it changes again")
-        .on_click(move |_, _, cx| {
+        .tooltip("Viewed until it changes again: on to the next file not viewed")
+        .on_click(move |_, window, cx| {
             cx.stop_propagation();
-            let _ = task.update(cx, |t, cx| t.toggle_viewed(&path, cx));
+            let _ = changes.update(cx, |c, cx| c.toggle_viewed_of(path.clone(), window, cx));
         })
         .into_any_element()
 }
@@ -1169,4 +1262,161 @@ pub(super) fn show_document_handler(task: WeakEntity<TaskView>, this_path: PathB
         });
         true
     })
+}
+
+#[cfg(test)]
+mod file_list_tests {
+    use super::rows_above;
+
+    /// 100 rows of 24 px in a view of 240: its middle third is 80..160 px.
+    #[test]
+    fn the_file_read_is_kept_in_the_middle_third() {
+        let (count, row, view) = (100, 24., 240.);
+        assert_eq!(rows_above(4, count, 0., view, row), None, "96..120: in it");
+        assert_eq!(rows_above(5, count, 0., view, row), None, "120..144: in it");
+        // Below it, or out of view below: its bottom on the third's bottom.
+        assert_eq!(rows_above(6, count, 0., view, row), Some(5));
+        assert_eq!(rows_above(40, count, 0., view, row), Some(5));
+        // Above it, or out of view above: its top on the third's top.
+        assert_eq!(rows_above(19, count, 480., view, row), Some(4));
+        assert_eq!(rows_above(3, count, 0., view, row), Some(4), "the list's top keeps it higher");
+        // Wherever it is put, it is in the third.
+        for above in [4, 5] {
+            let y = above as f32 * row;
+            assert!((view / 3.0..=view * 2. / 3.).contains(&y) && y + row <= view * 2. / 3.);
+        }
+        assert_eq!(rows_above(3, 8, 0., view, row), None, "a list that fits has no scroll");
+        assert_eq!(rows_above(3, count, 0., 0., row), None, "not laid out yet");
+    }
+}
+
+// They script a repository with bash, which Windows lacks or has as WSL's.
+#[cfg(all(test, unix))]
+mod file_list_window_tests {
+    use super::super::{TabKind, TaskView};
+    use super::{FILE_ROW, FOLLOWED};
+    use crate::state::{ProjectState, State};
+    use crate::workspace::Workspace;
+    use gpui_kit::component::diff::{DiffLineRange, DiffSide};
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{AppContext as _, Bounds, Entity, Point, TestAppContext, WindowBounds, WindowOptions, px, size};
+
+    /// Sixty changed files, more than the list shows: going to one far down
+    /// the diff brings its row into the list's middle third (as far as the
+    /// list scrolls); the file lit is the cursor's while it is in view; a
+    /// click on a row goes to its file, lit, and leaves the list where it is.
+    #[gpui_kit::test]
+    fn the_file_list_follows_the_file_read(cx: &mut TestAppContext) {
+        let _one = crate::workspace::variants::tests::ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
+        cx.executor().allow_parking();
+        let dir = std::env::temp_dir().join(format!("ideae-file-list-follows-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sh = |script: &str| assert!(std::process::Command::new("bash").arg("-ec").arg(script).current_dir(&dir).status().unwrap().success(), "{script}");
+        sh("git init -q -b main repo; cd repo; git config user.email t@t; git config user.name t
+            for i in $(seq -w 0 59); do echo one > f$i.txt; done; git add .; git commit -qm base
+            for i in $(seq -w 0 59); do echo two >> f$i.txt; done");
+        let repo = dir.join("repo").canonicalize().unwrap();
+        // SAFETY: set before anything of the app reads them, one window at a time.
+        unsafe {
+            std::env::set_var("IDEAE_STATE", dir.join("state.json"));
+            std::env::set_var("IDEAE_NO_DAEMON", "1");
+        }
+        let saved = State { projects: vec![ProjectState { path: repo.clone(), ..Default::default() }], ..Default::default() };
+        std::fs::write(dir.join("state.json"), serde_json::to_string(&saved).unwrap()).unwrap();
+        crate::state::set_settings(crate::state::Settings { notifications: false, pr_status: false, diff_files: true, changes_flat: true, ..Default::default() });
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            gpui_cn::init(cx);
+            crate::theme::init(cx);
+        });
+        let (handle, workspace) = cx.update(|cx| {
+            let bounds = Bounds { origin: Point::default(), size: size(px(1300.), px(800.)) };
+            let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
+            gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(Vec::new(), Some(None), None, window, cx))).expect("a test window")
+        });
+        cx.update_window(handle.into(), |_, window, cx| workspace.update(cx, |w, cx| w.open_main(0, window, cx))).unwrap();
+        cx.run_until_parked();
+        let task: Entity<TaskView> = workspace.update(cx, |w, _| w.active_view().expect("the checkout in view"));
+        cx.update_window(handle.into(), |_, window, cx| task.update(cx, |t, cx| t.show_tab(|k| matches!(k, TabKind::Changes), window, cx))).unwrap();
+        let diff = task.read_with(cx, |t, cx| t.changes.read(cx).diff.clone());
+        for _ in 0..1000 {
+            cx.run_until_parked();
+            if diff.read_with(cx, |d, _| d.files().len()) == 60 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            cx.executor().advance_clock(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(diff.read_with(cx, |d, _| d.files().len()), 60, "the changes read");
+        // Each file's start on the scrollbar, in order, the first at the top; a folded one marked so.
+        let marks = diff.read_with(cx, |d, _| d.file_marks());
+        assert_eq!(marks.len(), 60);
+        assert!(marks[0].start == 0. && marks.windows(2).all(|w| w[0].start < w[1].start && w[0].end == w[1].start && w[1].start < 1.), "{marks:?}");
+        assert_eq!(marks.last().map(|mark| mark.end), Some(1.), "the last ends with the rows");
+        let second = diff.read_with(cx, |d, _| d.files()[1].path().clone());
+        diff.update(cx, |d, cx| d.set_file_collapsed(&second, true, cx));
+        assert!(diff.read_with(cx, |d, _| d.file_marks()[1].folded), "folded");
+        assert!(diff.read_with(cx, |d, _| d.file_marks().iter().all(|mark| !mark.marked)), "none marked in a tab of its own");
+        diff.update(cx, |d, cx| d.set_file_collapsed(&second, false, cx));
+        let frames = |cx: &mut TestAppContext| {
+            cx.update_window(handle.into(), |_, window, cx| {
+                window.render_frame(cx);
+                window.render_frame(cx);
+            })
+            .unwrap()
+        };
+        frames(cx);
+        // Where a row is in the list's view, and how tall that is.
+        let place = |row: usize| {
+            FOLLOWED.with_borrow(|all| {
+                let (_, f) = all.iter().find(|((id, _), _)| *id == "changes-file-list").expect("the list's scroll");
+                let base = f.list.0.borrow().base_handle.clone();
+                (row as f32 * FILE_ROW + f32::from(base.offset().y), f32::from(base.bounds().size.height))
+            })
+        };
+        let (_, view) = place(0);
+        assert!(view > 0. && view < 60. * FILE_ROW, "a list longer than its view: {view}");
+
+        // Far enough from the end for the list to scroll that far.
+        diff.update(cx, |d, cx| d.scroll_to_file("f40.txt", cx));
+        frames(cx);
+        let (y, view) = place(40);
+        assert!(y >= view / 3. - 0.5 && y + FILE_ROW <= view * 2. / 3. + 0.5, "f40 in the middle third: {y} of {view}");
+
+        // A change of the next file but one moved to (J), the top still f40's: that file is the one lit.
+        diff.update(cx, |d, cx| d.set_current_lines(Some(DiffLineRange::new("f42.txt", DiffSide::Modified, 2, 2)), cx));
+        frames(cx);
+        assert_eq!(diff.read_with(cx, |d, _| d.top_file()).as_deref(), Some("f40.txt"));
+        assert_eq!(diff.read_with(cx, |d, _| d.file_at_hand()).as_deref(), Some("f42.txt"), "the cursor's file");
+        assert_eq!(FOLLOWED.with_borrow(|all| all.values().find_map(|f| f.top.clone())).as_deref(), Some("f42.txt"), "lit in the list");
+
+        // A row out of that third, still in view: clicked, the diff goes there, the list stays.
+        let clicked = (0..60).find(|&r| place(r).0 > view * 2. / 3. && place(r).0 + FILE_ROW <= view).expect("a row low in the list");
+        let before = place(0).0;
+        cx.update_window(handle.into(), |_, window, cx| window.click(clicked, cx)).unwrap();
+        frames(cx);
+        assert_eq!(diff.read_with(cx, |d, _| d.file_at_hand()).as_deref(), Some(format!("f{clicked:02}.txt").as_str()), "the diff at the file clicked, lit");
+        assert_eq!(place(0).0, before, "the list where it was");
+
+        // Later the diff goes on (as a key or a scroll moves it): the list follows again.
+        FOLLOWED.with_borrow_mut(|all| all.values_mut().for_each(|f| f.picked = None));
+        diff.update(cx, |d, cx| d.scroll_to_file("f20.txt", cx));
+        frames(cx);
+        let (y, view) = place(20);
+        assert!(y >= view / 3. - 0.5 && y + FILE_ROW <= view * 2. / 3. + 0.5, "f20 in the middle third: {y} of {view}");
+
+        // The cursor's file scrolled out of view: the one at the top is lit again.
+        diff.update(cx, |d, cx| d.set_current_lines(Some(DiffLineRange::new("f21.txt", DiffSide::Modified, 2, 2)), cx));
+        frames(cx);
+        assert_eq!(diff.read_with(cx, |d, _| d.file_at_hand()).as_deref(), Some("f21.txt"));
+        diff.update(cx, |d, cx| d.scroll_by(px(2400.), cx));
+        frames(cx);
+        let (top, at_hand) = diff.read_with(cx, |d, _| (d.top_file(), d.file_at_hand()));
+        assert!(top.as_deref() != Some("f21.txt") && at_hand == top, "{top:?} lit, not f21");
+
+        task.update(cx, |t, cx| t.shut_down(cx));
+        cx.update_window(handle.into(), |_, window, _| window.remove_window()).ok();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

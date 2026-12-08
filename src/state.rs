@@ -107,6 +107,12 @@ impl State {
     }
 }
 
+/// A diff's tint of changed lines, in percent: the least, the usual, the most.
+pub const DIFF_FILL: (u32, u32, u32) = (0, 12, 40);
+
+/// The unchanged lines an arrow of a diff's gap shows: the least, the usual, the most.
+pub const DIFF_EXPAND: (u32, u32, u32) = (1, 20, 100);
+
 /// What the user set in Settings (Ctrl+,).
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 #[serde(default)]
@@ -299,6 +305,11 @@ pub struct Settings {
     pub diff_unified: bool,
     /// Diffs leave out changes of whitespace and blank lines.
     pub diff_ignore_whitespace: bool,
+    /// How strongly a diff tints the lines added and removed, in percent
+    /// of their color: 0 leaves only their bar.
+    pub diff_fill: u32,
+    /// How many unchanged lines an arrow of a diff's gap shows at a time.
+    pub diff_expand_lines: u32,
     /// Diffs show their files in a column beside them.
     pub diff_files: bool,
     /// Its width, as last dragged.
@@ -476,6 +487,8 @@ impl Default for Settings {
             http_scripts: true,
             diff_unified: false,
             diff_ignore_whitespace: false,
+            diff_fill: DIFF_FILL.1,
+            diff_expand_lines: DIFF_EXPAND.1,
             diff_files: false,
             changes_flat: false,
             web_reload_after_turn: true,
@@ -513,6 +526,8 @@ impl Settings {
     /// profile, the default. After: the default named exists, and `agent`
     /// is its command, for an older version reading the state.
     pub fn normalize(&mut self) {
+        self.diff_fill = self.diff_fill.clamp(DIFF_FILL.0, DIFF_FILL.2);
+        self.diff_expand_lines = self.diff_expand_lines.clamp(DIFF_EXPAND.0, DIFF_EXPAND.2);
         if self.agents.is_empty() && !self.agent.trim().is_empty() {
             self.agents.push(crate::agents::Profile::from_command(&self.agent));
         }
@@ -936,8 +951,13 @@ pub struct TaskSession {
     pub review: Vec<ReviewNote>,
     /// Changed files marked viewed, with a hash of their diff then.
     pub viewed: std::collections::BTreeMap<String, u64>,
+    /// Those marked viewed in the branch's diff (Changes → Branch), apart.
+    pub branch_viewed: std::collections::BTreeMap<String, u64>,
     /// Bookmarked lines (0-based) by file, relative to the worktree.
     pub bookmarks: std::collections::BTreeMap<String, Vec<u32>>,
+    /// The branch Changes → Branch is compared with, when one was picked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
     /// Tabs shown in the sidebar under the task, as its questions are.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub kept: Vec<Kept>,
@@ -1115,6 +1135,16 @@ mod air_tests {
 #[cfg(test)]
 mod agents_tests {
     use super::*;
+
+    /// A diff's tint is kept within its range; a state from before has
+    /// it as strong as it was.
+    #[test]
+    fn a_diff_s_tint_stays_in_its_range() {
+        let mut set: Settings = serde_json::from_str(r#"{"diff_fill":90}"#).unwrap();
+        set.normalize();
+        assert_eq!(set.diff_fill, DIFF_FILL.2);
+        assert_eq!(serde_json::from_str::<Settings>("{}").unwrap().diff_fill, 12);
+    }
 
     #[test]
     fn a_fresh_install_runs_claude_code() {

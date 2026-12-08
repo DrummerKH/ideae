@@ -309,7 +309,7 @@ impl Render for Workspace {
                                         let (left, right) = (px(crate::state::AIR_EDGE) - inset, px(crate::state::grip_half()) - inset);
                                         div()
                                             .size_full()
-                                            .when(plates, |sidebar| sidebar.relative().bg(cx.theme().muted))
+                                            .when(plates, |sidebar| sidebar.relative().bg(crate::theme::air_ground(cx)))
                                             .child(div().map(|inner| if plates { inner.absolute().top_0().bottom_0().left(left).right(right) } else { inner.size_full() }).child(self.render_sidebar(cx)))
                                             .into_any_element()
                                     }),
