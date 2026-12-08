@@ -2250,6 +2250,17 @@ impl TaskView {
     }
 
     fn close_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let from = self.tabs.get(ix).map_or(Pane::MAIN, |t| t.pane);
+        self.close_tab_in(ix, from, window, cx)
+    }
+
+    /// Closed from `from`'s row: Air's views of the task shown in another pane than theirs go back to the left pane
+    /// when closed there, and close when closed from where they stand.
+    fn close_tab_in(&mut self, ix: usize, from: Pane, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tabs.get(ix).is_some_and(|t| goes_home(t) && from != self.views_pane()) {
+            let id = self.tabs[ix].id;
+            return self.send_home(&[id], window, cx);
+        }
         match self.tabs.get(ix).map(|t| &t.kind) {
             Some(TabKind::File(file)) if file.read(cx).dirty || file.read(cx).sql_holds(cx) => {
                 let title = self.tabs[ix].title.clone();
@@ -2384,8 +2395,10 @@ impl TaskView {
         }
     }
 
-    /// The tabs `which` picks in a pane that [`closed_in_bulk`] allows.
+    /// The tabs `which` picks in a pane that [`closed_in_bulk`] allows; the task's own views among them (Air), unless
+    /// pinned, go back to the left pane.
     fn close_many(&mut self, pane: Pane, which: impl Fn(usize, &TabItem) -> bool, window: &mut Window, cx: &mut Context<Self>) {
+        let home = self.sent_home_together(pane, &which);
         let ids: Vec<usize> = self.closed_together(pane, which, cx);
         for id in ids {
             if let Some(ix) = self.ix_of(id) {
@@ -2393,6 +2406,17 @@ impl TaskView {
                 self.remove_tab(ix, window, cx);
             }
         }
+        if !home.is_empty() {
+            self.send_home(&home, window, cx);
+        }
+    }
+
+    /// The ids of the views of the task [`Self::close_many`] would send back to the left pane.
+    fn sent_home_together(&self, pane: Pane, which: impl Fn(usize, &TabItem) -> bool) -> Vec<usize> {
+        if pane == self.views_pane() {
+            return Vec::new();
+        }
+        self.tabs.iter().enumerate().filter(|(ix, t)| t.pane == pane && which(*ix, t) && !t.pinned && goes_home(t)).map(|(_, t)| t.id).collect()
     }
 
     /// The ids of the tabs [`Self::close_many`] would close.
@@ -3824,11 +3848,12 @@ mod diff_update_tests {
 
 #[cfg(test)]
 mod closing_tests {
-    use super::{TabItem, TabKind, closable, closed_in_bulk};
+    use super::{Pane, TabItem, TabKind, closable, closed_in_bulk, goes_home};
     use gpui_kit::TestAppContext;
 
     /// Changes and History close one by one in both styles; Close others, to the right and all leave them where
-    /// they are drawn apart, first (Air), as their place in the list is not where they are seen.
+    /// they are drawn apart, first in the left pane (Air), as their place in the list is not where they are seen;
+    /// moved to another pane, closed there they go back (Air), and close as other tabs in Classic.
     #[gpui_kit::test]
     fn the_task_s_views_close_one_by_one(cx: &mut TestAppContext) {
         let (changes, history) = (TabItem::new("Changes", TabKind::Changes), TabItem::new("History", TabKind::History));
@@ -3844,6 +3869,17 @@ mod closing_tests {
         };
         assert!(in_bulk("", &changes, cx) && in_bulk("", &history, cx), "Classic, as before");
         assert!(!in_bulk("air", &changes, cx) && !in_bulk("air", &history, cx), "Air keeps them");
+        let right = TabItem { pane: Pane { right: true, below: false }, ..TabItem::new("Changes", TabKind::Changes) };
+        let home = |style: &str, tab: &TabItem, cx: &mut TestAppContext| {
+            cx.update(|_| {
+                let mut settings = crate::state::settings();
+                settings.style = style.into();
+                crate::state::set_settings(settings);
+                goes_home(tab)
+            })
+        };
+        assert!(home("air", &right, cx) && !home("air", &changes, cx), "Air: from the right pane back to the left one");
+        assert!(!home("", &right, cx) && in_bulk("", &right, cx), "Classic: closed, as before");
     }
 }
 
@@ -3853,7 +3889,7 @@ fn closable(tab: &TabItem) -> bool {
     !matches!(tab.agent, Some(Who::Main))
 }
 
-/// Air: where a view of the task stands at the start of its pane's row, those open: its agent, Changes,
+/// Air: where a view of the task stands at the start of the left pane's row, those open: its agent, Changes,
 /// History. None for the rest, the documents after them.
 fn view_rank(tab: &TabItem) -> Option<u8> {
     match &tab.kind {
@@ -3864,10 +3900,17 @@ fn view_rank(tab: &TabItem) -> Option<u8> {
     }
 }
 
+/// Air: one of the task's own views shown in another pane than the left one, where it stands: closed there, it goes
+/// back.
+fn goes_home(tab: &TabItem) -> bool {
+    crate::style::look().tab_heads && tab.pane != Pane::MAIN && view_rank(tab).is_some()
+}
+
 /// Close others, to the right and all close without asking: files, pictures,
 /// pages and the views that come back with a key (Changes, History). Pinned
 /// tabs, files with unsaved edits and terminals stay; so do the task's views
-/// where they are drawn apart, first (Air), whatever their place in the list.
+/// where they are drawn apart, first in the left pane (Air), whatever their
+/// place in the list: shown in another pane, they go back there ([`goes_home`]).
 fn closed_in_bulk(tab: &TabItem, cx: &App) -> bool {
     !tab.pinned
         && closable(tab)

@@ -811,9 +811,13 @@ whose it is.
   the rows are as large as the cards, and the row under the pointer comes out
   as its card.
   The task: the branch's line is a card of its own; under it each pane's card
-  has its tabs as segments (the task's own first, Agent, Changes and History
-  while they are open, the branch's line offering each once it is closed;
-  then a thin line and what is open, which scroll) and the head
+  has its tabs as segments (in the left pane the task's own first, Agent,
+  Changes and History while they are open, wherever they are shown, the
+  branch's line offering each once it is closed, then a thin line and what is
+  open, which scroll, and New terminal and New browser tab, the pane in focus
+  mode having them instead; in another pane only what was moved to it, one of
+  the task's own a tab there that goes back to the left pane when it is closed
+  there, and closes from the left pane's row) and the head
   of the tab in front: the agent's (its mark, the task's name as the list has
   it, what it does, how full its context is; once it has ended, that and
   Restart), a question's, a file's (its whole path, Open in, its language
