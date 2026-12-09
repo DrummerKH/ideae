@@ -40,8 +40,14 @@ pub struct Usage {
     /// What the answers of the last day took: input not read from the
     /// cache, and output.
     pub recent: u64,
-    /// The model's context window, when the session says; else guessed.
+    /// The model's context window, when the agent tells it; else guessed
+    /// from the model (`window()`).
     pub window: u64,
+    /// The session's cost in USD, as the agent estimates it.
+    pub cost: Option<f64>,
+    /// The account's limits as the agent last told them, and when.
+    pub limits: Vec<crate::meter::Limit>,
+    pub limits_at: u64,
     /// The plan its agent last gave in it, each step's text and status:
     /// for an agent whose plan comes no other way (Codex's update_plan).
     pub plan: Option<Vec<(String, String)>>,
@@ -53,19 +59,50 @@ impl Usage {
         self.input + self.output
     }
 
-    /// How full the context is, 0 to 1: of 200k tokens, or of a million
-    /// once it holds more than the smaller window can.
+    /// The context window: the one the agent told, else that of its model.
     pub fn window(&self) -> u64 {
         match self.window {
-            0 if self.context > 200_000 || self.model.contains("[1m]") => 1_000_000,
-            0 => 200_000,
+            0 => guessed_window(&self.model, self.context),
             told => told,
         }
+    }
+
+    /// Whether the window is the agent's word, not a guess.
+    pub fn window_told(&self) -> bool {
+        self.window > 0
     }
 
     pub fn fill(&self) -> f32 {
         let window = self.window();
         (self.context as f32 / window as f32).min(1.)
+    }
+}
+
+/// The context window of a model by its id (`claude-opus-4-6`,
+/// `us.anthropic.claude-sonnet-4-5-v1`, `claude-3-5-haiku-20241022`), for a
+/// session that does not tell it: a million for every Claude model after the
+/// ones named here, so a new one needs no change. Opus 4.6 and Sonnet 4 have
+/// a million only when chosen so (`[1m]`), which the id that answered does
+/// not say: theirs is the smaller window until the context holds more.
+/// Another's model: 200k, or a million once it holds more.
+pub fn guessed_window(model: &str, context: u64) -> u64 {
+    let small = || if context > 200_000 || model.contains("[1m]") { 1_000_000 } else { 200_000 };
+    let Some(at) = model.find("claude-") else { return small() };
+    let mut words = model.get(at + "claude-".len()..).unwrap_or_default().split(['-', '@', '.', '[', ':']);
+    let family = words.next().unwrap_or_default();
+    // The ids of before put the version first: `claude-3-5-sonnet`.
+    // So did `claude-v2` (Bedrock's `anthropic.claude-v2:1`).
+    let old = family.chars().next().is_some_and(|c| c.is_ascii_digit()) || family == "instant" || family.strip_prefix('v').is_some_and(|v| v.starts_with(|c: char| c.is_ascii_digit()));
+    if old {
+        return small();
+    }
+    // A date (`20250514`) or a revision (`v1`) is no part of the version.
+    let numbers: Vec<u32> = words.take_while(|w| w.len() <= 2).map_while(|w| w.parse().ok()).collect();
+    let version = (numbers.first().copied().unwrap_or(0), numbers.get(1).copied().unwrap_or(0));
+    match family {
+        "opus" if version <= (4, 6) => small(),
+        "sonnet" | "haiku" if version < (5, 0) => small(),
+        _ => 1_000_000,
     }
 }
 
@@ -253,10 +290,11 @@ impl Render for UsageTooltip {
             Some(Some(u)) => v_flex()
                 .gap_0p5()
                 .child(row("Model", if u.model.is_empty() { "?".into() } else { u.model.clone() }))
-                .child(row("In context", format!("{} tokens", tokens(u.context))))
+                .child(row("In context", format!("{} of {} tokens{}", tokens(u.context), tokens(u.window()), if u.window_told() { "" } else { " (window guessed from the model)" })))
                 .child(row("Answers", u.answers.to_string()))
                 .child(row("Input", format!("{} (+{} from cache)", tokens(u.input), tokens(u.cache_read))))
-                .child(row("Output", tokens(u.output))),
+                .child(row("Output", tokens(u.output)))
+                .children(u.cost.map(|usd| row("Cost", format!("${usd:.2}, as {} estimates it", self.agent)))),
         };
         div()
             .p_2()
@@ -315,7 +353,7 @@ mod tests {
         };
         let answer = |id: &str, ago: u64, input: u64, read: u64, output: u64| {
             format!(
-                r#"{{"type":"assistant","timestamp":"{}","message":{{"id":"{id}","model":"claude-x","usage":{{"input_tokens":{input},"cache_creation_input_tokens":0,"cache_read_input_tokens":{read},"output_tokens":{output}}}}}}}"#,
+                r#"{{"type":"assistant","timestamp":"{}","message":{{"id":"{id}","model":"claude-sonnet-4-5","usage":{{"input_tokens":{input},"cache_creation_input_tokens":0,"cache_read_input_tokens":{read},"output_tokens":{output}}}}}}}"#,
                 written(ago)
             )
         };
@@ -324,7 +362,30 @@ mod tests {
         assert_eq!((usage.spent(), usage.recent), (1750, 250), "of the last day only the later answer");
         assert_eq!(usage.fill(), 0.75, "150k of 200k");
         assert_eq!(Usage { context: 300_000, ..Usage::default() }.fill(), 0.3, "more than the small window holds: it is the large one");
+        assert_eq!(Usage { model: "claude-opus-5-5".into(), context: 150_000, ..Usage::default() }.fill(), 0.15, "a million of itself");
+        assert_eq!(Usage { model: "claude-opus-5-5".into(), context: 150_000, window: 200_000, ..Usage::default() }.fill(), 0.75, "what the agent told over the guess");
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn the_window_of_a_model() {
+        use super::guessed_window as w;
+        assert_eq!(w("claude-opus-5-5", 0), 1_000_000);
+        assert_eq!(w("claude-sonnet-5-5", 0), 1_000_000);
+        assert_eq!(w("claude-haiku-5-5", 0), 1_000_000);
+        assert_eq!(w("claude-fable-5-2", 0), 1_000_000);
+        assert_eq!(w("claude-opus-4-7", 0), 1_000_000);
+        assert_eq!(w("claude-opus-4-6", 150_000), 200_000, "4.6 without [1m]: not known from the id");
+        assert_eq!(w("claude-opus-4-6", 250_000), 1_000_000, "more than 200k: it had the larger");
+        assert_eq!(w("us.anthropic.claude-sonnet-4-6-v1", 0), 200_000, "a cloud's id");
+        assert_eq!(w("claude-sonnet-4-5-20250929", 0), 200_000, "a date is not a version");
+        assert_eq!(w("claude-haiku-4-5", 0), 200_000);
+        assert_eq!(w("claude-opus-4-5", 0), 200_000);
+        assert_eq!(w("claude-3-5-sonnet-20241022", 0), 200_000);
+        assert_eq!(w("anthropic.claude-v2:1", 0), 200_000);
+        assert_eq!(w("claude-opus-4-6[1m]", 0), 1_000_000);
+        assert_eq!(w("glm-4.6", 0), 200_000, "not Claude's: guessed as before");
+        assert_eq!(w("glm-4.6", 300_000), 1_000_000);
     }
 
     #[test]

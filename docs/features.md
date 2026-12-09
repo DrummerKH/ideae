@@ -348,9 +348,15 @@ tooltip lists the conflicting files first, then the rest, a folder of many
 
 By a task in the sidebar, a small dial shows how full its agent's context is
 (yellow from three quarters, red from nine tenths; the numbers when the
-pointer rests on the task). The title bar can show what all the agents took
-in the last 24 hours (Settings → General → Title bar). A session that has used more than a limit you set is told
-of once (Settings → Agents).
+pointer rests on the task). The window is the one the agent tells: Claude
+Code's through its status line (ideae's command runs your own status line in
+its place, so it still shows), Codex's in its session, a chat agent's with
+its usage; for a session that has not told it, it is guessed from the model.
+The title bar can show what all the agents took in the last 24 hours, and on
+a Claude or ChatGPT plan how much of its 5-hour and weekly limits is used,
+with when each starts again in the tooltip (Settings → General → Title bar).
+A session that has used more than a limit you set is told of once
+(Settings → Agents).
 
 ## Questions aside
 

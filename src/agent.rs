@@ -144,6 +144,9 @@ impl Bridge {
         })?;
 
         let bridge = Self { socket, socket_file, settings, plugin, mcp, mcp_http };
+        if !cfg!(test) {
+            let _ = std::thread::Builder::new().name("meters-clean".into()).spawn(crate::meter::clean);
+        }
         bridge.write_settings()?;
         let exe = std::env::current_exe().ok();
         // The script hooks in agents' own files run, and which files have them.
@@ -184,6 +187,8 @@ impl Bridge {
     pub fn write_settings(&self) -> std::io::Result<()> {
         let exe = std::env::current_exe()?;
         let mut value = hooks_settings(&exe);
+        // Here only: what it tells is read on this machine.
+        value["statusLine"] = crate::meter::settings_entry(&exe);
         if !crate::state::settings().agent_lsp {
             let off: serde_json::Map<String, Value> = lsp_plugins().into_iter().map(|p| (p, Value::Bool(false))).collect();
             value["enabledPlugins"] = Value::Object(off);
@@ -241,9 +246,7 @@ fn hook_command(exe: &Path, event: &str) -> String {
 /// The LSP plugins the user's Claude Code settings enable
 /// ("rust-analyzer-lsp@claude-plugins-official" and the like).
 fn lsp_plugins() -> Vec<String> {
-    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(std::path::PathBuf::from);
-    let config = std::env::var_os("CLAUDE_CONFIG_DIR").map(std::path::PathBuf::from).or_else(|| home.map(|h| h.join(".claude")));
-    let Some(config) = config else { return Vec::new() };
+    let Some(config) = crate::meter::claude_config() else { return Vec::new() };
     let mut out = Vec::new();
     for file in ["settings.json", "settings.local.json"] {
         let Ok(text) = std::fs::read_to_string(config.join(file)) else { continue };

@@ -111,7 +111,11 @@ impl Adapter for Claude {
     }
 
     fn usage(&self, transcript: &Path) -> Option<crate::usage::Usage> {
-        crate::usage::read(transcript)
+        crate::usage::read(transcript).map(|usage| crate::meter::apply(usage, transcript))
+    }
+
+    fn meter(&self, transcript: &Path) -> Option<PathBuf> {
+        crate::meter::file(transcript)
     }
 
     fn last_answer(&self, transcript: &Path) -> Option<String> {

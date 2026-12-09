@@ -571,6 +571,12 @@ pub trait Adapter: Sync {
         None
     }
 
+    /// A file beside the transcript that tells more of the session (Claude
+    /// Code's status line, meter.rs): read with it, and when it changes.
+    fn meter(&self, _transcript: &Path) -> Option<PathBuf> {
+        None
+    }
+
     /// Its latest answer, from the session's file.
     fn last_answer(&self, _transcript: &Path) -> Option<String> {
         None
@@ -858,6 +864,13 @@ impl SessionRef {
         let file = self.own_transcript(root)?;
         let usage = self.profile.adapter().usage(&file)?;
         Some((file, usage))
+    }
+
+    /// When what is known of the session last changed: its transcript, or its meter written after it. Not for the UI thread.
+    pub fn written(&self, transcript: &Path) -> Option<std::time::SystemTime> {
+        let modified = |path: &Path| std::fs::metadata(path).and_then(|m| m.modified()).ok();
+        let meter = self.profile.adapter().meter(transcript).and_then(|file| modified(&file));
+        modified(transcript).max(meter)
     }
 
     pub fn last_answer(&self, root: &Path) -> Option<String> {

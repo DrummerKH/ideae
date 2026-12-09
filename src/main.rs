@@ -58,6 +58,7 @@ mod lsp_share;
 mod merged_branches;
 mod commands;
 mod menu;
+mod meter;
 mod naming;
 mod palette;
 mod pr;
@@ -230,6 +231,7 @@ impl Render for Workspace {
                                             }),
                                     )
                                 })
+                                .children((shown.show_tokens && !quiet).then(|| self.render_limits(cx)).flatten())
                                 .children(self.render_update(cx).filter(|_| !presenting))
                                 .children(self.render_behind(cx).filter(|_| !presenting))
                                 .children(crate::db::guard::unlocked_until().map(|until| {
@@ -502,6 +504,27 @@ impl Workspace {
         }
     }
 
+    /// A subscription's limits as the agents last told them: those of the
+    /// agent nearest to one, every agent's in the tooltip, put in words only
+    /// when it opens (this is drawn every frame).
+    fn render_limits(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let limits = self.limits();
+        let most = |limits: &[meter::Limit]| limits.iter().map(|l| l.used).fold(0., f32::max);
+        let shown = limits.iter().max_by(|a, b| most(&a.1).total_cmp(&most(&b.1)))?.1.clone();
+        let text = shown.iter().map(|l| format!("{} {:.0}%", l.name, l.used)).collect::<Vec<_>>().join(" · ");
+        let color = if most(&shown) >= 90. { cx.theme().warning } else { cx.theme().muted_foreground };
+        Some(
+            div()
+                .id("plan-limits")
+                .test_support()
+                .mr_2()
+                .text_xs()
+                .text_color(color)
+                .child(text)
+                .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(limits_told(&limits, state::now())).build(window, cx)),
+        )
+    }
+
     /// A newer release: one click downloads it and restarts.
     fn render_update(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let release = self.update.as_ref()?;
@@ -672,6 +695,35 @@ fn visible_scrollbars(cx: &mut App) {
         );
 }
 
+/// The plan's limits of each agent, with when each starts again.
+fn limits_told(limits: &[(String, Vec<meter::Limit>)], now: u64) -> String {
+    let until = |at: u64| {
+        let left = at.saturating_sub(now) / 60;
+        match (left / 1440, left % 1440 / 60, left % 60) {
+            (0, 0, m) => format!("{m}m"),
+            (0, h, m) => format!("{h}h {m}m"),
+            (d, h, _) => format!("{d}d {h}h"),
+        }
+    };
+    let mut told = "The plan's limits, as the agents last told them".to_string();
+    for (name, limits) in limits {
+        told.push_str(&format!("\n{name}:"));
+        for l in limits {
+            let window = match l.name.as_str() {
+                "5h" => "5 hours",
+                "7d" => "week",
+                "spend" => "spend limit",
+                other => other,
+            };
+            told.push_str(&format!("\n  {window}: {:.0}% used", l.used));
+            if l.resets > 0 {
+                told.push_str(&format!(", starts again in {}", until(l.resets)));
+            }
+        }
+    }
+    told
+}
+
 fn main() {
     procs::tune_malloc();
     // Run by Claude Code hooks: forward the event and exit before any UI setup.
@@ -706,6 +758,9 @@ fn main() {
         crash::install("mcp");
         mcp::run_server();
         return;
+    }
+    if argv.get(1).map(String::as_str) == Some("--statusline") {
+        std::process::exit(meter::run(argv.get(2..).unwrap_or_default()));
     }
     if argv.get(1).map(String::as_str) == Some("--hook") {
         agent::run_hook(argv.get(2..).unwrap_or_default());

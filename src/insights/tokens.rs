@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 /// Bumped when what is read changes: an index of before is read again.
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 /// The tail of what was read, hashed: unchanged, a grown file is read on.
 const TAIL: u64 = 4096;
 
@@ -20,6 +20,8 @@ const TAIL: u64 = 4096;
 pub struct Tokens {
     pub input: u64,
     pub cache_write: u64,
+    /// Of `cache_write`, what is kept an hour (Claude Code's): twice the input's price, not 1.25 times.
+    pub cache_write_1h: u64,
     pub cache_read: u64,
     pub output: u64,
 }
@@ -34,6 +36,7 @@ impl Tokens {
         let f = |a: &mut u64, b: u64| *a = if sign { *a + b } else { a.saturating_sub(b) };
         f(&mut self.input, other.input);
         f(&mut self.cache_write, other.cache_write);
+        f(&mut self.cache_write_1h, other.cache_write_1h);
         f(&mut self.cache_read, other.cache_read);
         f(&mut self.output, other.output);
     }
@@ -67,7 +70,11 @@ impl Entry {
         }
         let Some(model) = message["model"].as_str().filter(|m| !m.starts_with('<')) else { return };
         let n = |key: &str| u[key].as_u64().unwrap_or(0);
-        let tokens = Tokens { input: n("input_tokens"), cache_write: n("cache_creation_input_tokens"), cache_read: n("cache_read_input_tokens"), output: n("output_tokens") };
+        let cache_write_1h = u["cache_creation"]["ephemeral_1h_input_tokens"].as_u64().unwrap_or(0);
+        let tokens = Tokens { input: n("input_tokens"), cache_write: n("cache_creation_input_tokens"), cache_write_1h, cache_read: n("cache_read_input_tokens"), output: n("output_tokens") };
+        // Fast mode is priced apart: its answers counted as a model of their own.
+        let model = if u["speed"] == "fast" { format!("{model} {FAST}") } else { model.to_string() };
+        let model = model.as_str();
         let Some(at) = v["timestamp"].as_str().and_then(crate::usage::epoch) else { return };
         let day = (at / 86_400) as u32;
         let id = message["id"].as_str().unwrap_or_default();
@@ -192,11 +199,21 @@ pub fn price(model: &str) -> Option<Price> {
     TABLE.iter().find(|(part, ..)| model.contains(part)).map(|&(_, input, output, cache_read)| Price { input, output, cache_read })
 }
 
-/// What `tokens` of `model` cost by the table; None when its price is not known.
+/// What a model's answers in fast mode are named by, after its id.
+pub const FAST: &str = "fast";
+
+/// What `tokens` of `model` cost by the table; None when its price is not
+/// known. A write to the cache is 1.25 times the input's price for five
+/// minutes, twice for an hour; fast mode a multiple of the whole.
 pub fn estimate(model: &str, tokens: &Tokens) -> Option<f64> {
     let p = price(model)?;
     let m = |n: u64| n as f64 / 1e6;
-    Some(m(tokens.input) * p.input + m(tokens.cache_write) * p.input * 1.25 + m(tokens.cache_read) * p.cache_read + m(tokens.output) * p.output)
+    let hour = tokens.cache_write_1h.min(tokens.cache_write);
+    let writes = m(tokens.cache_write - hour) * p.input * 1.25 + m(hour) * p.input * 2.;
+    let usd = m(tokens.input) * p.input + writes + m(tokens.cache_read) * p.cache_read + m(tokens.output) * p.output;
+    // Six times on Opus 4.6, where it began; twice since (Opus 5, 5.5, Fable 5.2).
+    let fast = if model.contains("opus-4-6") { 6. } else { 2. };
+    Some(if model.ends_with(&format!(" {FAST}")) { usd * fast } else { usd })
 }
 
 /// How a transcript's agent is paid for.
@@ -367,7 +384,7 @@ mod tests {
         let index = update(&index_file, std::slice::from_ref(&file));
         let days = &index.files[&file].days;
         let day = (crate::usage::epoch("2026-12-08T00:00:00Z").unwrap() / 86_400) as u32;
-        assert_eq!(days[&day]["claude-sonnet-4-6"], Tokens { input: 100, cache_write: 0, cache_read: 1000, output: 50 });
+        assert_eq!(days[&day]["claude-sonnet-4-6"], Tokens { input: 100, cache_read: 1000, output: 50, ..Tokens::default() });
         assert_eq!(days[&day].len(), 1, "no synthetic model");
         // Grown: read on.
         use std::io::Write as _;
@@ -381,9 +398,9 @@ mod tests {
         let (_, total, parts) = &c.tokens.days[6];
         assert_eq!((*total, parts[0]), (3300., 1.0), "the highest day is full height");
         assert!(c.estimated && !c.subscription);
-        assert_eq!(c.split, Tokens { input: 3100, cache_write: 0, cache_read: 3000, output: 350 }, "kinds kept apart");
+        assert_eq!(c.split, Tokens { input: 3100, cache_read: 3000, output: 350, ..Tokens::default() }, "kinds kept apart");
         assert!(c.tokens.tips[6].contains("claude-opus-5-5: in 3k · cache write 0 · cache read 2k · out 300"), "{}", c.tokens.tips[6]);
-        let opus = estimate("claude-opus-5-5", &Tokens { input: 3000, cache_write: 0, cache_read: 2000, output: 300 }).unwrap();
+        let opus = estimate("claude-opus-5-5", &Tokens { input: 3000, cache_read: 2000, output: 300, ..Tokens::default() }).unwrap();
         assert!((c.money.days[6].1 - opus - 0.5).abs() < 1e-9, "the estimate and what the chat agent said: {:?}", c.money.days[6]);
         assert!(c.money.tips[6].contains("≈ claude-opus-5-5") && c.money.tips[6].contains("\nGemini: $0.50"), "{}", c.money.tips[6]);
         // On a subscription: tokens, no money.
@@ -399,6 +416,12 @@ mod tests {
         assert_eq!(price("claude-sonnet-4-5-20250929").map(|p| p.output), Some(15.));
         assert_eq!(price("claude-haiku-4-5").map(|p| p.input), Some(1.));
         assert_eq!(price("glm-4.6"), None);
+        // Opus 5.5: $4 in, a million written for five minutes and a million for an hour.
+        let writes = Tokens { cache_write: 2_000_000, cache_write_1h: 1_000_000, ..Tokens::default() };
+        assert_eq!(estimate("claude-opus-5-5", &writes), Some(4. * 1.25 + 4. * 2.));
+        let out = Tokens { output: 1_000_000, ..Tokens::default() };
+        assert_eq!(estimate(&format!("claude-opus-5-5 {FAST}"), &out), Some(40.), "fast mode: twice");
+        assert_eq!(estimate(&format!("claude-opus-4-6 {FAST}"), &out), Some(150.), "six times where it began");
         assert_eq!(tokens_label(1_234_567.), "1.2M");
         assert_eq!(date(20_431), "2025-12-09");
     }

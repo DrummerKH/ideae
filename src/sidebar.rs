@@ -3445,10 +3445,12 @@ impl Workspace {
                 w => crate::usage::tokens(w),
             };
             told.push_str(&format!(
-                "\nContext {:.0}% full: {} of {window} tokens\nThis session: {} tokens · last 24 hours: {}",
+                "\nContext {:.0}% full: {} of {window} tokens{}\nThis session: {} tokens{} · last 24 hours: {}",
                 fill * 100.,
                 crate::usage::tokens(usage.context),
+                if usage.window_told() { "" } else { " (the window guessed from the model)" },
                 crate::usage::tokens(usage.spent()),
+                usage.cost.map(|usd| format!(", ≈ ${usd:.2}")).unwrap_or_default(),
                 crate::usage::tokens(usage.recent)
             ));
         }

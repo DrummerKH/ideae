@@ -108,6 +108,7 @@ src/machine.rs     this machine's store, kept by the daemon for its windows (by 
                    store in goes to it; state.json written whole as before, with the store's rev (IDEAE_NO_STORE=1: state.json
                    alone). workspace/elsewhere.rs: what another window changed, taken into the model field by field
 src/secrets.rs     agents' keys out of the state: sealed for this machine in secrets.json, no keyring
+src/meter.rs       Claude Code's status line (`ideae --statusline`): the window, cost and plan limits it tells, kept by session; the user's own line run in its place
 src/agent.rs       agents' reports bridge: Claude Code hooks, Codex notify, OpenCode plugin (unix socket, `ideae --hook`)
 src/agents/        agent profiles and adapters (docs/agents.md): how each kind starts, resumes, reports, is asked once
   mod.rs           profiles, resolution (task > project > default), the Adapter trait, Launch

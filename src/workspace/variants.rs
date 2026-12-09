@@ -2327,7 +2327,8 @@ pub(crate) mod tests {
         });
         // What an agent has used is known: its task shows how full its context is, the title what the day took.
         workspace.update(cx, |w, cx| {
-            let used = crate::usage::Usage { context: 170_000, recent: 495_000, ..Default::default() };
+            let limits = vec![crate::meter::Limit { name: "5h".into(), used: 23., resets: crate::state::now() + 3600 }, crate::meter::Limit { name: "7d".into(), used: 41., resets: 1 }];
+            let used = crate::usage::Usage { context: 170_000, recent: 495_000, limits, limits_at: 1, ..Default::default() };
             w.usage.insert(paths[0].clone(), (None, used));
             cx.notify();
         });
@@ -2336,9 +2337,14 @@ pub(crate) mod tests {
             window.render_frame(cx);
             assert!(window.find("group-judge").visible());
             assert!(window.find("tokens-day").visible() && window.find("context-dial").visible());
+            assert!(window.find("plan-limits").visible(), "the plan's limits by it");
             assert!(window.find("compare-A-B").visible(), "the pair, by the files changed");
         })
         .unwrap();
+        workspace.update(cx, |w, _| {
+            let names: Vec<Vec<String>> = w.limits().into_iter().map(|(_, limits)| limits.into_iter().map(|l| l.name).collect()).collect();
+            assert_eq!(names, [["5h"]], "a window past its reset left out");
+        });
         use gpui_kit::component::WindowExt as _;
         // A against B: they differ in what they made, and the diff of that opens.
         step(cx, &mut |w, window, cx| w.compare_variants(&paths[0], &paths[1], window, cx));
@@ -2414,6 +2420,7 @@ pub(crate) mod tests {
             assert!(window.find("sidebar-rail").visible() && window.try_find("sidebar-peek").is_none(), "the tasks as a rail, their names out of sight");
             assert!(crate::workspace::present::on());
             assert!(window.try_find("tokens-day").is_none(), "what the agents took is not for the audience");
+            assert!(window.try_find("plan-limits").is_none());
         })
         .unwrap();
         workspace.update(cx, |w, cx| {

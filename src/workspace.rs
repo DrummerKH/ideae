@@ -3398,7 +3398,7 @@ impl Workspace {
                         .into_iter()
                         .filter_map(|(path, n, who, before)| {
                             let transcript = who.own_transcript(&path)?;
-                            let written = std::fs::metadata(&transcript).and_then(|m| m.modified()).ok();
+                            let written = who.written(&transcript);
                             (written != before).then(|| who.profile.adapter().usage(&transcript)).flatten().map(|usage| (path, n, written, usage.fill(), usage.spent()))
                         })
                         .collect::<Vec<_>>()
@@ -3410,7 +3410,7 @@ impl Workspace {
                         .into_iter()
                         .filter_map(|(path, who, before)| {
                             let transcript = who.own_transcript(&path)?;
-                            let written = std::fs::metadata(&transcript).and_then(|m| m.modified()).ok();
+                            let written = who.written(&transcript);
                             (written != before).then(|| who.profile.adapter().usage(&transcript)).flatten().map(|usage| (path, written, usage))
                         })
                         .collect::<Vec<_>>()
@@ -3480,6 +3480,29 @@ impl Workspace {
     pub fn tokens_of_the_day(&self) -> u64 {
         // Of the space in the window: what the others took is theirs to show.
         self.usage.iter().filter(|(path, _)| self.find(path).is_none_or(|(pi, ti)| self.task_in_space(pi, ti))).map(|(_, (_, usage))| usage.recent).sum()
+    }
+
+    /// The plan's limits the agents last told (Claude Code's status line,
+    /// Codex's counts), by agent: the latest of each, those past their reset
+    /// left out.
+    pub fn limits(&self) -> Vec<(String, Vec<crate::meter::Limit>)> {
+        let now = state::now();
+        let mut by: std::collections::BTreeMap<String, (u64, &[crate::meter::Limit])> = Default::default();
+        state::with_settings(|s| {
+            for (path, (_, usage)) in self.usage.iter().filter(|(_, (_, usage))| !usage.limits.is_empty()) {
+                let Some((pi, ti)) = self.find(path).filter(|&(pi, ti)| self.task_in_space(pi, ti)) else { continue };
+                let id = self.projects[pi].tasks[ti].sessions.last().map(|x| x.profile.clone()).unwrap_or_default();
+                let name = s.profile(&id).map_or_else(|| "Agent".to_string(), |p| p.name.clone());
+                let latest = by.entry(name).or_default();
+                if usage.limits_at >= latest.0 {
+                    *latest = (usage.limits_at, &usage.limits);
+                }
+            }
+        });
+        by.into_iter()
+            .map(|(name, (at, limits))| (name, limits.iter().filter(|l| !l.stale(at, now)).cloned().collect::<Vec<_>>()))
+            .filter(|(_, limits)| !limits.is_empty())
+            .collect()
     }
 
     /// The same by agent, with more than one: by profile name.

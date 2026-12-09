@@ -223,7 +223,16 @@ impl Rollout {
             }
             return;
         }
-        if v["type"] != "event_msg" || payload["type"] != "token_count" || !payload["info"].is_object() {
+        if v["type"] != "event_msg" || payload["type"] != "token_count" {
+            return;
+        }
+        let at = v["timestamp"].as_str().and_then(crate::usage::epoch).unwrap_or(0);
+        let limits = limits_of(&payload["rate_limits"], at);
+        if !limits.is_empty() {
+            usage.limits = limits;
+            usage.limits_at = at;
+        }
+        if !payload["info"].is_object() {
             return;
         }
         self.seen = true;
@@ -235,7 +244,6 @@ impl Rollout {
         usage.cache_read = cached;
         usage.output = n(total, "output_tokens");
         let spent = usage.input + usage.output;
-        let at = v["timestamp"].as_str().and_then(crate::usage::epoch).unwrap_or(0);
         self.spent.push((at, spent.saturating_sub(self.before)));
         self.before = spent;
         usage.answers += 1;
@@ -253,6 +261,28 @@ impl Rollout {
         usage.recent = self.spent.iter().map(|(_, n)| n).sum();
         (self.seen || usage.plan.is_some()).then_some(usage)
     }
+}
+
+/// A plan's limits as Codex records them with its counts (`primary`, the
+/// five hours, and `secondary`, the week; each `used_percent`,
+/// `window_minutes`, `resets_at`; before, `resets_in_seconds` from the
+/// count, `at`), named by their window.
+fn limits_of(v: &serde_json::Value, at: u64) -> Vec<crate::meter::Limit> {
+    ["primary", "secondary"]
+        .into_iter()
+        .filter_map(|key| {
+            let window = &v[key];
+            let used = window["used_percent"].as_f64()? as f32;
+            let name = match window["window_minutes"].as_u64() {
+                Some(m) if m > 0 && m % 1440 == 0 => format!("{}d", m / 1440),
+                Some(m) if m > 0 && m % 60 == 0 => format!("{}h", m / 60),
+                Some(m) if m > 0 => format!("{m}m"),
+                _ => key.to_string(),
+            };
+            let resets = window["resets_at"].as_f64().map(|t| t as u64).or_else(|| window["resets_in_seconds"].as_u64().filter(|_| at > 0).map(|s| at + s));
+            Some(crate::meter::Limit { name, used, resets: resets.unwrap_or(0) })
+        })
+        .collect()
 }
 
 /// The plan of a rollout's line, when it gives one: the update_plan call
@@ -370,7 +400,7 @@ mod tests {
             r#"{"timestamp":"x","type":"session_meta","payload":{"id":"0199a","cwd":"/w"}}"#.to_string(),
             r#"{"timestamp":"x","type":"turn_context","payload":{"model":"gpt-5-codex"}}"#.to_string(),
             count(&old, 1000, 0, 100, 1000),
-            r#"{"timestamp":"x","type":"event_msg","payload":{"type":"token_count","info":null}}"#.to_string(),
+            r#"{"timestamp":"x","type":"event_msg","payload":{"type":"token_count","info":null,"rate_limits":{"primary":{"used_percent":12.5,"window_minutes":300,"resets_at":1800000000},"secondary":{"used_percent":40.0,"window_minutes":10080,"resets_at":1800500000}}}}"#.to_string(),
             count(&now, 5000, 3000, 300, 4000),
         ]
         .join("\n");
@@ -378,6 +408,8 @@ mod tests {
         assert_eq!((u.input, u.cache_read, u.output, u.context, u.window, u.answers), (2000, 3000, 300, 4000, 272_000, 2));
         assert_eq!(u.recent, 2300 - 1100, "the day's share");
         assert_eq!(u.model, "gpt-5-codex");
+        let limits: Vec<(&str, f32, u64)> = u.limits.iter().map(|l| (l.name.as_str(), l.used, l.resets)).collect();
+        assert_eq!(limits, [("5h", 12.5, 1_800_000_000), ("7d", 40., 1_800_500_000)], "a later count with none keeps them");
         assert!((u.fill() - 4000. / 272_000.).abs() < 1e-6);
         assert!(rollout_usage(&b"{}"[..]).is_none());
 
