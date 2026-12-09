@@ -151,6 +151,15 @@ impl Workspace {
             }
             "ask_agent" | "start_task" | "wait_for" | "tell_agent" | "agent_changes" => self.on_crew(request, answer, window, cx),
             "ticket" => self.mcp_ticket(request, answer, window, cx),
+            "report_findings" => {
+                let findings = request.args.get("findings").cloned().unwrap_or_default();
+                view.update(cx, |t, cx| t.mcp_findings(findings, answer, cx));
+            }
+            "present_files" => {
+                let paths: Vec<String> = request.args.get("paths").and_then(serde_json::Value::as_array).into_iter().flatten().filter_map(|p| p.as_str().map(str::to_string)).collect();
+                let in_view = self.active.as_deref() == Some(request.root.as_path());
+                view.update(cx, |t, cx| t.mcp_present(paths, in_view, answer, window, cx));
+            }
             other => reply(Answer::error(format!("ideae has no tool {other}"))),
         }
     }

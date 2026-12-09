@@ -323,6 +323,12 @@ fn set_density(to: &'static str, cx: &mut App) {
 }
 pub const RAIL_BELOW: Pixels = px(120.);
 
+/// Classic: a project's head's ground, opaque, so what lies over it (a
+/// folded one's buttons) is of its color, not the sidebar's under it.
+fn project_head_ground(cx: &App) -> Hsla {
+    cx.theme().background.blend(cx.theme().foreground.opacity(0.04))
+}
+
 /// "now", "5m", "3h", "2d", "2w", "4mo".
 pub(crate) fn ago(secs: u64) -> String {
     if secs == 0 {
@@ -1978,7 +1984,7 @@ impl Workspace {
                         Density::Default => s.py_1p5(),
                         Density::Comfortable => s.py(px(9.)),
                     })
-                    .bg(cx.theme().foreground.opacity(0.04))
+                    .bg(project_head_ground(cx))
                     .gap_1()
                     // One thin line from what is above, no room before it: two folded projects, two grounds a line apart.
                     .when(!first, |s| s.border_t_1().border_color(cx.theme().border))
@@ -2033,7 +2039,7 @@ impl Workspace {
                             .invisible()
                             .when(!presenting, |b| b.group_hover(group.clone(), |b| b.visible()))
                             // Air: on its head's ground, inside its round corners.
-                            .map(|b| if cards { b.top_1().bottom_1().rounded(px(AIR_RADIUS - 1.)).bg(crate::theme::air_head(cx)) } else { b.top_0().bottom_0().bg(cx.theme().background) })
+                            .map(|b| if cards { b.top_1().bottom_1().rounded(px(AIR_RADIUS - 1.)).bg(crate::theme::air_head(cx)) } else { b.top_0().bottom_0().bg(project_head_ground(cx)) })
                     })
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     // The project's archived tasks: to find one and bring it back.
@@ -2325,7 +2331,7 @@ impl Workspace {
                     .tooltip({
                         let what = "A question asked aside";
                         let told: SharedString = if closed {
-                            format!("{what}, closed: a click opens it again, its conversation goes on").into()
+                            format!("{what}, closed {}: a click opens it again, its conversation goes on", crate::local_time::full(q.closed)).into()
                         } else {
                             answer_shown(&q.answer).unwrap_or_else(|| format!("{what}: a double click renames it")).into()
                         };
@@ -2395,11 +2401,14 @@ impl Workspace {
         };
         let gone = state == KeptState::Gone;
         let place = kept.path.clone().or_else(|| kept.url.clone()).unwrap_or_default();
+        // What its agent made for you, in the task's results folder.
+        let made = kept.path.as_deref().is_some_and(|p| p.starts_with(&format!("{}/", ideae_core::out::OUT)));
         let tip: SharedString = match mark {
             Some((_, _, said)) => format!("{place}\n{said}"),
             None => place.clone(),
         }
         .into();
+        let tip: SharedString = if made { format!("{tip}\nMade by its agent").into() } else { tip };
         let key = format!("{}-{place}", t.path.display());
         let group = SharedString::from(format!("kept-{key}"));
         let (path, shown, removed, menu_kept) = (t.path.clone(), kept.clone(), kept.clone(), kept.clone());
@@ -2424,6 +2433,7 @@ impl Workspace {
             .hover(|s| s.text_color(cx.theme().foreground))
             .child(div().flex_none().size(size).flex().items_center().justify_center().child(icon))
             .child(div().min_w_0().truncate().when(gone, |n| n.line_through()).child(name))
+            .when(made && !rail, |row| row.child(div().flex_none().text_size(spx(10.)).opacity(0.7).child("agent")))
             .children(mark.map(|(icon, color, _)| svg().path(SharedString::from(format!("side-icons/{icon}.svg"))).size(size).flex_none().text_color(color)))
             .child(div().flex_1())
             .when(!rail, |row| {
@@ -3268,6 +3278,9 @@ impl Workspace {
                 crate::usage::tokens(usage.spent()),
                 crate::usage::tokens(usage.recent)
             ));
+        }
+        if t.last_active > 0 {
+            told.push_str(&format!("\nLast active {}", crate::local_time::full(t.last_active)));
         }
         // Its last words, the start of them: a whole answer would cover the window.
         if let Some(said) = said {

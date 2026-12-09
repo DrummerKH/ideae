@@ -979,7 +979,13 @@ pub struct TaskSession {
     /// Tabs shown in the sidebar under the task, as its questions are.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub kept: Vec<Kept>,
+    /// When `.ideae/out/` was last looked at for the agent's results
+    /// (seconds since the epoch): what it wrote since, with the window
+    /// closed, is shown when the task opens.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub results_seen: u64,
 }
+
 
 impl TaskSession {
     /// Its agent is not running (paused, or the task not open when the app

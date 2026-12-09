@@ -531,7 +531,16 @@ impl TaskView {
                 .when_some(check, |r, run| {
                     let (label, color) = state_label(&run.state);
                     let when = if run.state == RunState::Running { String::new() } else { format!(" {}", crate::sidebar::ago(run.at)) };
-                    r.child(div().flex_none().text_xs().text_color(color).child(format!("{label}{when}")))
+                    let at = crate::local_time::full(run.at);
+                    r.child(
+                        div()
+                            .id("auto-check-at")
+                            .flex_none()
+                            .text_xs()
+                            .text_color(color)
+                            .child(format!("{label}{when}"))
+                            .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(format!("Started {at}")).build(window, cx)),
+                    )
                 })
                 .when(check.is_some_and(|c| !c.output.is_empty()), |r| {
                     let open = self.auto.output_open;

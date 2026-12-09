@@ -586,6 +586,9 @@ pub struct TaskView {
     bookmarks: BTreeMap<String, Vec<u32>>,
     /// Tabs shown in the sidebar under the task (kept.rs), which of their files are gone, and one to show once the tabs of before are open.
     kept: Vec<crate::state::Kept>,
+    /// Since when `.ideae/out/` was last looked at for what the agent made
+    /// (seconds since the epoch): files newer than this are its results.
+    results_since: u64,
     kept_gone: HashSet<String>,
     kept_wanted: Option<crate::state::Kept>,
     _kept_check: Task<()>,
@@ -1124,6 +1127,7 @@ impl TaskView {
             branch_viewed: BTreeMap::new(),
             bookmarks: BTreeMap::new(),
             kept: Vec::new(),
+            results_since: ideae_core::cut::now(),
             kept_gone: HashSet::new(),
             kept_wanted: None,
             _kept_check: Task::ready(()),

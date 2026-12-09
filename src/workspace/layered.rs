@@ -251,6 +251,15 @@ impl Workspace {
                 t.links_read = true;
                 any = true;
             }
+            // A ticket kept without the link its prompt gave (made from a pasted link before that was kept).
+            for t in p.tasks.iter_mut().filter(|t| t.links.iter().any(|l| l.is_ticket() && l.url.is_empty())) {
+                for found in crate::integrations::tickets::links_in(&t.prompt).iter().filter_map(|url| crate::integrations::tickets::ticket_of_url(url, &integrations)) {
+                    if let (Some(l), Some(url)) = (t.links.iter_mut().find(|l| l.is_ticket() && l.url.is_empty() && l.key == found.ticket.key), found.ticket.url) {
+                        l.url = url;
+                        any = true;
+                    }
+                }
+            }
         }
         any
     }

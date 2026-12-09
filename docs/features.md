@@ -28,7 +28,14 @@ its branch, following origin's (a request's head is fetched, a fork's too),
 named after it and marked a review in the list; a branch gone from origin
 since it was listed makes none. Its prompt is shown to change before it
 goes: the review asked, the ticket its branch or title names (one a tracker
-set up owns), "Do not push."; choosing another row changes what choosing
+set up owns), "Do not push.", and how to review: the whole diff and what it
+touches, one concern at a time, each finding tried (the code that would
+prevent it read, the check or a throwaway test run) before it is kept, the
+repository left as it was. **Thorough** (on at first) is that; off, a
+quick read of the diff and the findings that plainly hold, for a small
+change. A team's own method goes in its `.ideae.toml` (`[project] review =
+"…"`, How to review in a project's Settings) and is told in place of
+ideae's when thorough; choosing another row changes what choosing
 wrote, not what you wrote, and a prompt that names another request is said
 so. It is sent as it stands. What has a task (a request by its link) is
 switched to instead. Push in a review, and Create PR, ask first: the branch
@@ -36,9 +43,26 @@ is someone else's. What is pushed to a branch following origin's is fetched
 with the request's state, and the branch bar offers **Review again ↓N**: the
 new commits brought in (after a force-push, the branch moved onto them, the
 old ones not brought back) and a review of what they change (`git diff
-old..new`) put in the agent's input, to send as it is or edit. Its request
+old..new`) put in the agent's input, to send as it is or edit, with the
+agent's findings still in Changes: it says whether the new commits deal
+with them and reports only what is new. Its request
 merged or closed offers to archive it; archived and restored, it is a review
 still.
+
+The agent puts the findings that hold on their lines with ideae's
+`report_findings`: review comments in Changes (marked the agent's, with how
+much each matters), to read, change or drop as your own. **Post review…** in
+Changes (a task whose request is open) posts them on the request in one go,
+with a text and a verdict you click: Comment, Request changes or Approve,
+never chosen for you. Those on lines of the request's diff go on their lines
+of its last commit (fetched when not here), one on removed lines on that
+line of the old side when the request's base has its text there; the
+others are told in the text. The worktree must be at that commit, the
+commented files without changes of their own: with new commits pushed
+since, Review again comes first. GitHub takes it as one review; GitLab as a
+discussion on each line, the text as a note (Request changes said in it:
+GitLab has none) and an approval. Posted, they leave Changes and come back
+as the request's threads.
 
 A prompt written with the title waits in the agent's input for you to finish
 and send; Settings → Tasks → "Send the prompt at once" sends it once the agent
@@ -190,7 +214,9 @@ nothing is lost. The task is paused, then one file is written for it,
 - the agent's session files (Claude Code's transcript and its subagents',
   Codex's rollout; OpenCode keeps its own in its database);
 - work that exists nowhere else: commits on no remote and no other branch
-  (a git bundle) and changes not committed, new files too (a binary patch).
+  (a git bundle) and changes not committed, new files too (a binary patch);
+- the task's results, its `.ideae/out/` (up to 64 MB a file, 256 MB in all),
+  put back there by a restore.
 
 The task leaves the list at once; it comes back if its archive fails. The
 file is read back before anything goes; only then the worktree and the

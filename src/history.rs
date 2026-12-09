@@ -695,7 +695,7 @@ impl HistoryView {
                                                                 .child(commit.short.clone()),
                                                         )
                                                         .child(div().flex_1().min_w_0().truncate().child(commit.author.clone()))
-                                                        .child(commit.date.clone()),
+                                                        .child(dated(commit)),
                                                 ),
                                         )
                                         .on_click(move |_, _, cx| {
@@ -858,7 +858,7 @@ impl Render for HistoryView {
                                 .child(div().font_semibold().child(crate::copying::text("commit-subject", c.subject.clone())))
                                 .children(self.render_body(&c.hash, window, cx))
                                 .children(self.render_containing(&c.hash, cx))
-                                .child(div().min_w_0().truncate().text_xs().text_color(cx.theme().muted_foreground).child(crate::copying::text("commit-meta", format!("{} · {} · {}", c.short, c.author, c.date))))
+                                .child(div().min_w_0().truncate().text_xs().text_color(cx.theme().muted_foreground).child(crate::copying::text("commit-meta", format!("{} · {} · {} · {}", c.short, c.author, c.date, c.when()))))
                                 // A narrow pane puts the buttons on more lines rather than cut their labels.
                                 .child(
                                     h_flex()
@@ -1030,7 +1030,7 @@ fn graph_row(
                 })
                 .child(div().flex_1().min_w(px(160.)).truncate().text_sm().text_color(text).child(commit.subject.clone()))
                 .child(div().w(px(100.)).flex_shrink(1.).min_w(px(40.)).truncate().text_color(text.opacity(0.85)).child(commit.author.clone()))
-                .child(div().w(px(80.)).flex_none().truncate().text_color(text.opacity(0.85)).child(commit.date.clone()))
+                .child(dated(commit).w(px(80.)).flex_none().truncate().text_color(text.opacity(0.85)))
                 .child(div().w(px(76.)).flex_none().whitespace_nowrap().overflow_hidden().font_family(cx.theme().mono_font_family.clone()).text_color(muted).child(commit.short.clone()))
                 .child(div().w(px(6.)).flex_none()),
         )
@@ -1089,7 +1089,7 @@ fn air_card(ix: usize, commit: &git::Commit, selected: bool, owner: WeakEntity<H
                         .text_color(muted)
                         .child(div().flex_none().font_family(cx.theme().mono_font_family.clone()).child(commit.short.clone()))
                         .child(div().flex_1().min_w_0().truncate().child(commit.author.clone()))
-                        .child(div().flex_none().child(commit.date.clone())),
+                        .child(dated(commit).flex_none()),
                 )
                 .on_click(move |_, _, cx| {
                     let _ = owner.update(cx, |this, cx| this.select(ix, cx));
@@ -1212,3 +1212,13 @@ fn paint_lanes(row: &graph::Row, bounds: Bounds<Pixels>, width: Pixels, palette:
     let dot = Bounds::new(point(x(row.at) - r, mid - r), size(r * 2., r * 2.));
     window.paint_quad(fill(dot, lane_color(palette, row.at, row.color)).corner_radii(r));
 }
+
+/// A commit's "3 weeks ago", its moment whole under the pointer.
+fn dated(commit: &git::Commit) -> Stateful<Div> {
+    let when = commit.when();
+    div()
+        .id(SharedString::from(format!("commit-date-{}", commit.hash)))
+        .child(commit.date.clone())
+        .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(when.clone()).build(window, cx))
+}
+

@@ -11,7 +11,8 @@
 //!   relative to where its adapter keeps them (`Adapter::session_base`);
 //! - `work/unpushed.bundle`: commits on no remote and no other branch;
 //! - `work/uncommitted.patch`: changes not committed, new files too, binary-safe;
-//! - `chat.jsonl`: a chat agent's conversation as the app kept it (src/acp).
+//! - `chat.jsonl`: a chat agent's conversation as the app kept it (src/acp);
+//! - `out/<file>`: the task's results, its `.ideae/out/` (not in git).
 //!
 //! A deferred task is an archive the clean-up leaves, with perhaps a day
 //! it comes back on: `deferred.json` in the archive folder says which, so
@@ -41,6 +42,11 @@ const META: &str = "task.json";
 const BUNDLE: &str = "work/unpushed.bundle";
 const PATCH: &str = "work/uncommitted.patch";
 const CHAT: &str = "chat.jsonl";
+/// The task's `.ideae/out/`, under this.
+const OUT: &str = "out";
+/// Results larger than this, each, or past this in all, are not kept.
+const OUT_FILE_MOST: u64 = 64 << 20;
+const OUT_MOST: u64 = 256 << 20;
 const DEFERRED: &str = "deferred.json";
 /// A remote task's archive is on its host; here only this, its facts and where it is.
 const STUB_EXT: &str = ".remote.json";
@@ -360,6 +366,7 @@ pub fn write(job: Job) -> Result<Meta, String> {
     if chat.is_file() {
         work.push((chat, CHAT));
     }
+    let outs = out_files(&root);
 
     let tmp = dir.join(format!(".{name}.tmp{}", std::process::id()));
     let written = (|| -> Result<Vec<(String, u64)>, String> {
@@ -376,7 +383,7 @@ pub fn write(job: Job) -> Result<Meta, String> {
         header.set_cksum();
         tar.append_data(&mut header, META, json.as_slice()).map_err(|e| e.to_string())?;
         expected.push((META.to_string(), json.len() as u64));
-        for (from, name) in sessions.iter().map(|(f, n)| (f, n.as_str())).chain(work.iter().map(|(f, n)| (f, *n))) {
+        for (from, name) in sessions.iter().chain(&outs).map(|(f, n)| (f, n.as_str())).chain(work.iter().map(|(f, n)| (f, *n))) {
             let mut source = File::open(from).map_err(|e| format!("{}: {e}", from.display()))?;
             let size = source.metadata().map_err(|e| e.to_string())?.len();
             let mut header = tar::Header::new_gnu();
@@ -410,6 +417,35 @@ pub fn write(job: Job) -> Result<Meta, String> {
         let _ = std::fs::remove_file(before);
     }
     Ok(meta)
+}
+
+/// The files of the task's `.ideae/out/` and their names in the archive,
+/// links not followed, within the bounds.
+fn out_files(root: &Path) -> Vec<(PathBuf, String)> {
+    let base = root.join(ideae_core::out::OUT);
+    let mut found = Vec::new();
+    let mut total = 0;
+    let mut dirs = vec![base.clone()];
+    while let Some(dir) = dirs.pop() {
+        let Ok(read) = std::fs::read_dir(&dir) else { continue };
+        let mut entries: Vec<_> = read.flatten().collect();
+        entries.sort_by_key(|e| e.file_name());
+        for entry in entries {
+            let Ok(kind) = entry.file_type() else { continue };
+            let path = entry.path();
+            if kind.is_dir() {
+                dirs.push(path);
+            } else if kind.is_file() {
+                let size = entry.metadata().map_or(u64::MAX, |m| m.len());
+                let Some(name) = path.strip_prefix(&base).ok().and_then(archive_name) else { continue };
+                if size <= OUT_FILE_MOST && total + size <= OUT_MOST {
+                    total += size;
+                    found.push((path, format!("{OUT}/{name}")));
+                }
+            }
+        }
+    }
+    found
 }
 
 /// What git tells of the task for its archive: where it is, what it made,
@@ -514,6 +550,23 @@ rm -f "$s/index""#;
     let kept_chat = sh(&root, r#"if [ -f "$1" ]; then cp "$1" "$2/$3" && echo kept; fi"#, &[&chat_there, &scratch_s, CHAT], None).map_err(|e| cleanup(format!("the chat: {e}")))?;
     if kept_chat.trim() == "kept" {
         entries.push(CHAT);
+    }
+    // Within the bounds a local archive keeps, links not followed.
+    let (file_most, all_most) = (OUT_FILE_MOST.to_string(), OUT_MOST.to_string());
+    let keep_out = r#"[ -d "$1" ] || exit 0
+find "$1" -type f | LC_ALL=C sort | {
+  total=0; kept=
+  while IFS= read -r f; do
+    size=$(wc -c < "$f" | tr -d ' ') || continue
+    [ "$size" -le "$4" ] && [ $((total + size)) -le "$5" ] || continue
+    rel=${f#"$1"/}
+    mkdir -p "$2/$3/$(dirname "$rel")" && cp "$f" "$2/$3/$rel" && total=$((total + size)) && kept=1
+  done
+  if [ -n "$kept" ]; then echo kept; fi
+}"#;
+    let kept_out = sh(&root, keep_out, &[ideae_core::out::OUT, &scratch_s, OUT, &file_most, &all_most], None).map_err(|e| cleanup(format!("the task's results: {e}")))?;
+    if kept_out.trim() == "kept" {
+        entries.push(OUT);
     }
     let json = serde_json::to_vec_pretty(&meta).map_err(|e| e.to_string())?;
     let mut args = vec![scratch_s.as_str(), file_s.as_str()];
@@ -941,6 +994,10 @@ pub fn restore(repo: &Path, archive: &Path, meta: &Meta, plan: &Plan) -> Result<
                 BUNDLE if plan.commits => Some(bundle.clone()),
                 PATCH if plan.changes => Some(patch.clone()),
                 CHAT => Some(crate::acp::journal_path(&path)),
+                _ if name.starts_with("out/") => {
+                    ideae_core::out::ensure_excluded(&path);
+                    name.strip_prefix("out/").and_then(safe_rel).map(|rel| path.join(ideae_core::out::OUT).join(rel))
+                }
                 _ => name.strip_prefix("sessions/").and_then(|rest| {
                     let (n, rel) = rest.split_once('/')?;
                     let base = bases.get(n.parse::<usize>().ok()?)?.as_ref()?;
@@ -1018,6 +1075,8 @@ fn restore_remote(repo: &Path, archive: &Path, meta: &Meta, plan: &Plan) -> Resu
         // Its chat, if the archive has one: where the new worktree's agent finds it.
         let chat = crate::hosts::there(&crate::acp::journal_path(&path)).display().to_string();
         let _ = sh(&path, r#"tar tzf "$1" "$2" >/dev/null 2>&1 || exit 0; mkdir -p "$(dirname "$3")"; tar xzf "$1" -O "$2" > "$3""#, &[&there, CHAT, &chat], None);
+        // Its results, into `.ideae/out/` (kept out of git there by its agent's tools).
+        let _ = sh(&path, r#"tar tzf "$1" "$2" >/dev/null 2>&1 || exit 0; mkdir -p .ideae; tar xzf "$1" -C .ideae "$2""#, &[&there, OUT], None);
         let (commits, changes) = bring_back(&path, meta, plan, &key_of(archive), &bundle, &patch, &|file| {
             let _ = sh(&path, r#"rm -f "$1""#, &[file], None);
         });
@@ -1319,6 +1378,11 @@ mod tests {
         let chat = crate::acp::journal_path(&task);
         std::fs::create_dir_all(chat.parent().unwrap()).unwrap();
         std::fs::write(&chat, "{\"op\":\"Title\",\"title\":\"login\"}\n").unwrap();
+        // Its results, out of git.
+        ideae_core::out::ensure_excluded(&task);
+        std::fs::create_dir_all(task.join(".ideae/out/shots")).unwrap();
+        std::fs::write(task.join(".ideae/out/report.md"), "# found").unwrap();
+        std::fs::write(task.join(".ideae/out/shots/a.png"), b"\x89PNG").unwrap();
 
         let base = git(&task, &["merge-base", "HEAD", "origin/main"]).unwrap().trim().to_string();
         let meta = Meta {
@@ -1343,7 +1407,7 @@ mod tests {
         assert_eq!(written.uncommitted, ["f.txt", "new.bin"], "one marked assume-unchanged too");
         assert_eq!(written.commits.len(), 2);
         let names: Vec<String> = entries(&dest).unwrap().into_iter().map(|(n, _)| n).collect();
-        assert_eq!(names, ["task.json", "sessions/0/s-1.jsonl", "sessions/0/s-1/subagents/agent-a.jsonl", BUNDLE, PATCH, CHAT]);
+        assert_eq!(names, ["task.json", "sessions/0/s-1.jsonl", "sessions/0/s-1/subagents/agent-a.jsonl", "out/report.md", "out/shots/a.png", BUNDLE, PATCH, CHAT]);
         let listed = list(&archives);
         assert_eq!((listed.len(), listed[0].meta.title.as_str(), listed[0].key()), (1, "Fix login", "fix-1".to_string()));
         assert!(std::fs::read(&dest).unwrap().starts_with(&[0x28, 0xb5, 0x2f, 0xfd]), "zstd");
@@ -1383,6 +1447,9 @@ mod tests {
         assert_eq!(std::fs::read(at.join("new.bin")).unwrap(), b"bin\0ary");
         assert!(!at.join("p.txt").exists(), "from origin's main, not the old branch");
         assert!(std::fs::read_to_string(crate::acp::journal_path(at)).unwrap().contains("login"), "the chat back, for the new worktree");
+        assert_eq!(std::fs::read_to_string(at.join(".ideae/out/report.md")).unwrap(), "# found", "its results back");
+        assert!(at.join(".ideae/out/shots/a.png").is_file());
+        assert!(git(at, &["status", "--porcelain"]).unwrap().lines().all(|l| !l.contains(".ideae")), "and out of git");
         let moved = config.join("projects").join(crate::agents::claude::project_dir(at));
         assert!(moved.join("s-1.jsonl").is_file() && moved.join("s-1/subagents/agent-a.jsonl").is_file(), "the session under the new folder, by its id");
         let claude = Profile { env: [("CLAUDE_CONFIG_DIR".to_string(), config.display().to_string())].into(), ..Profile::claude_code() };

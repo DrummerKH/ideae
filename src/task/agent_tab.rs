@@ -57,6 +57,9 @@ pub struct AgentState {
     loop_allowed: bool,
     /// It set itself a timer (a cron, a wakeup): stopped, it would not go off.
     pub(super) timers: bool,
+    /// Resumed in a new process: what the one before had under way, which
+    /// it was told of; shown until its next turn ends.
+    pub cut_off: Option<String>,
 }
 
 impl AgentState {
@@ -78,6 +81,7 @@ impl AgentState {
             looping: None,
             loop_allowed: false,
             timers: false,
+            cut_off: None,
         }
     }
 
@@ -103,6 +107,9 @@ impl AgentState {
         }
         match (event.event.as_str(), status) {
             ("SessionStart" | "UserPromptSubmit", _) => {
+                if event.event == "SessionStart" && event.said.is_some() {
+                    self.cut_off = event.said.clone();
+                }
                 self.said = None;
                 self.asks = None;
                 self.pending = None;
@@ -121,6 +128,7 @@ impl AgentState {
                 self.pending = event.said.clone().or_else(|| event.message.clone());
             }
             ("Stop", _) => {
+                self.cut_off = None;
                 self.asks = None;
                 self.calls.clear();
                 self.looping = None;
@@ -661,6 +669,42 @@ impl TaskView {
                                 agent.loop_allowed = true;
                             }
                             cx.emit(TaskEvent::Changed);
+                            cx.notify();
+                        })),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// Above the tab of an agent resumed in a new process: what the one
+    /// before had under way, as it was told.
+    pub(super) fn render_cut_bar(&self, ix: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let who = self.tabs.get(ix)?.agent?;
+        let cut = self.agent_of(who)?.cut_off.clone()?;
+        Some(
+            h_flex()
+                .id("cut-off")
+                .flex_none()
+                .gap_2()
+                .px_3()
+                .py_1()
+                .text_xs()
+                .bg(cx.theme().muted)
+                .border_b_1()
+                .border_color(cx.theme().border)
+                .tooltip(|window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new("Its process before ended with these under way. The agent was told: it decides from your request what to do again; nothing was started again for it.").build(window, cx)
+                })
+                .child(div().flex_1().min_w_0().truncate().child(format!("Cut off when its process ended: {cut}")))
+                .child(
+                    Button::new("cut-off-close")
+                        .xsmall()
+                        .ghost()
+                        .label("×")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(agent) = this.agent_of_mut(who) {
+                                agent.cut_off = None;
+                            }
                             cx.notify();
                         })),
                 )
@@ -1643,4 +1687,43 @@ pub(super) fn head_line() -> Div {
 /// Classic: a tab's head as a line over what it shows, as high as a file's header.
 pub(super) fn head_row(head: AnyElement, cx: &App) -> Div {
     h_flex().flex_none().h(px(28.)).border_b_1().border_color(cx.theme().border).child(head)
+}
+
+#[cfg(test)]
+mod cut_tests {
+    use super::AgentState;
+    use crate::agent::{AgentStatus, HookEvent};
+
+    fn event(name: &str, said: Option<&str>) -> HookEvent {
+        HookEvent {
+            task: Default::default(),
+            agent: None,
+            event: name.into(),
+            message: None,
+            kind: None,
+            file: None,
+            said: said.map(str::to_string),
+            replayed: None,
+            session: None,
+            guessed: false,
+            worktree: None,
+            call: None,
+        }
+    }
+
+    /// A resumed conversation's start tells what was cut off; the end of
+    /// its next turn takes it away. A start of nothing cut tells nothing.
+    #[test]
+    fn what_was_cut_off_is_shown_until_the_next_turn_ends() {
+        let mut agent = AgentState::new(None);
+        agent.hear(&event("SessionStart", Some("its turn, at Running cargo test")), &AgentStatus::Unknown);
+        assert_eq!(agent.cut_off.as_deref(), Some("its turn, at Running cargo test"));
+        assert_eq!(agent.said, None);
+        agent.hear(&event("UserPromptSubmit", None), &AgentStatus::Working);
+        assert!(agent.cut_off.is_some(), "still there while it answers");
+        agent.hear(&event("Stop", Some("Done.")), &AgentStatus::Done);
+        assert_eq!(agent.cut_off, None);
+        agent.hear(&event("SessionStart", None), &AgentStatus::Unknown);
+        assert_eq!(agent.cut_off, None);
+    }
 }

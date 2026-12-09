@@ -324,8 +324,16 @@ pub fn links_for_task(title: &str, prompt: &str, integrations: &[Integration]) -
     let mut links: Vec<crate::state::TaskLink> = Vec::new();
     let add = |links: &mut Vec<crate::state::TaskLink>, link: crate::state::TaskLink| {
         let same = |l: &crate::state::TaskLink| (link.is_ticket() && l.is_ticket() && l.key == link.key) || (!link.url.is_empty() && l.url == link.url);
-        if !links.iter().any(same) {
-            links.push(link);
+        match links.iter_mut().find(|l| same(l)) {
+            // A key no integration owns, in the title, and its link in the prompt: the link is its.
+            Some(known) if known.url.is_empty() && !link.url.is_empty() => {
+                known.url = link.url;
+                if known.tracker.is_empty() {
+                    known.tracker = link.tracker;
+                }
+            }
+            Some(_) => {}
+            None => links.push(link),
         }
     };
     if let Some(found) = ticket_in(title, integrations) {
@@ -437,6 +445,9 @@ mod tests {
         assert_eq!(links.iter().map(|l| (l.what.as_str(), l.key.as_str())).collect::<Vec<_>>(), [("ticket", "DEV-5"), ("url", ""), ("ticket", "DEV-6")]);
         assert_eq!(links[0].url, "https://acme.example.com/browse/DEV-5");
         assert_eq!(mark(&links).as_deref(), Some("DEV-5 +1"));
+        // A key no integration owns, its link in the prompt (a task made from a pasted link): the link kept.
+        let pasted = links_for_task("WORK-3037", "Jira issue WORK-3037 (https://x.atlassian.net/jira/browse/WORK-3037): read it", &all);
+        assert_eq!((pasted.len(), pasted[0].key.as_str(), pasted[0].url.as_str()), (1, "WORK-3037", "https://x.atlassian.net/jira/browse/WORK-3037"));
         let old = links_of_old_task("Jira issue DEV-9 (https://acme.example.com/browse/DEV-9): read it", "DEV-9_fixIt", &all);
         assert_eq!(old.len(), 1, "the branch's key is the prompt's ticket");
         assert!(links_of_old_task("", "ABC-1_x", &all).is_empty(), "a key no integration owns is no link");

@@ -8,11 +8,13 @@ pub mod acp;
 pub mod awake;
 pub mod battery;
 pub mod build;
+pub mod cut;
 #[cfg(unix)]
 pub mod daemon;
 pub mod env;
 pub mod hook;
 pub mod mcp;
+pub mod out;
 pub mod paths;
 pub mod procs;
 pub mod said;

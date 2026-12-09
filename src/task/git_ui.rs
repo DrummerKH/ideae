@@ -1106,7 +1106,23 @@ impl TaskView {
                 match brought {
                     Ok((old, new)) if old != new => {
                         this.action = Some((true, format!("Review again: {old}..{new}")));
-                        let told = format!("The branch has new commits since the last review ({old}..{new}): review what they change, `git diff {old}..{new}`. Do not push.");
+                        let mut told = format!("The branch has new commits since the last review ({old}..{new}): review what they change, `git diff {old}..{new}`, as before: each finding tried before you keep it, those that hold put on their lines with report_findings. Do not push.");
+                        // Your findings not yet posted or dropped: whether the new commits deal with them, not found again.
+                        let open: Vec<String> = this
+                            .changes
+                            .read(cx)
+                            .review
+                            .iter()
+                            .filter(|n| n.from_agent)
+                            .take(20)
+                            .map(|n| format!("- {}: {}", n.location, n.text.lines().next().unwrap_or_default()))
+                            .collect();
+                        if !open.is_empty() {
+                            told.push_str(&format!(
+                                "\n\nYour findings from before, still in Changes:\n{}\nSay for each whether the new commits deal with it; report only what is new, not these again.",
+                                open.join("\n")
+                            ));
+                        }
                         this.queue_prompt(told, false, window, cx);
                     }
                     Ok(_) => this.action = Some((true, "Review again: nothing new".into())),

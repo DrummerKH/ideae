@@ -364,7 +364,7 @@ impl TaskView {
     /// pane's card over it (with no row of tabs, a card of its own here); a terminal, a file or a picture on a plate
     /// of its own, framed as a changed file is.
     fn render_shown(&self, pane: Pane, ix: Option<usize>, rowless: bool, cx: &mut Context<Self>) -> AnyElement {
-        let looping = ix.and_then(|ix| self.render_loop_bar(ix, cx));
+        let looping = ix.and_then(|ix| self.render_loop_bar(ix, cx).or_else(|| self.render_cut_bar(ix, cx)));
         let content = self.tab_content(ix, cx);
         if !crate::style::look().tab_heads {
             // A file's header and Changes' toolbar are their own.

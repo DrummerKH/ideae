@@ -469,7 +469,16 @@ impl Workspace {
                         .cursor_pointer()
                         .hover(|s| s.bg(cx.theme().muted))
                         .child(div().flex_1().min_w_0().truncate().text_sm().child(title.clone()))
-                        .child(div().flex_none().text_xs().text_color(muted).child(crate::sidebar::ago(state::now().saturating_sub(*at))))
+                        .child({
+                            let when = crate::local_time::full(*at);
+                            div()
+                                .id(SharedString::from(format!("closed-question-at-{n}")))
+                                .flex_none()
+                                .text_xs()
+                                .text_color(muted)
+                                .child(crate::sidebar::ago(*at))
+                                .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(format!("Closed {when}")).build(window, cx))
+                        })
                         .on_click(move |_, window, cx| {
                             window.close_dialog(cx);
                             let _ = this.update(cx, |this, cx| this.reopen_question(&path, n, window, cx));

@@ -71,6 +71,18 @@ were kept continues the latest conversation in its folder, as it did, and
 its id is learned then. A `--continue`, `--resume` or `--session-id` in your
 own command still wins.
 
+**What was cut off.** A session resumed in a new process (the task paused,
+the app, the daemon or the machine restarted) is told once what the process
+before had under way: a turn that never ended and the step it had begun, the
+commands it ran in the background. Their ids and output are gone; the agent
+decides from your next request whether to do any of it again, and nothing is
+started for it. Claude Code's hooks note this in the worktree's own git
+folder (`ideae/agent-*.jsonl` there, on the machine the agent runs on) and
+give it at `SessionStart` of the resumed conversation; a chat agent gets it
+beside its next prompt, with the tool calls that were running. You see the
+same over a Claude Code agent's tab ("Cut off when its process ended: …")
+until its next turn ends.
+
 **Continue with another agent…** (a task's menu, with more than one profile)
 stops the task's agent and starts another in the same worktree, in a new
 session. It is first told the task, what the agent before it said last, and
@@ -168,7 +180,7 @@ the worktree or for the open ones), `run_check` (the project's check,
 run as after a turn, the user's trust of a `.ideae.toml` asked first), and
 questions for the task's language servers: `definition`, `references`,
 `hover` (a file, a line and the name on it) and `symbols` (names the
-project declares). Those start the task's server when it sleeps, keep it
+project declares), and `present_files`. Those start the task's server when it sleeps, keep it
 from sleeping while the agent asks, and wait out its indexing rather
 than answer nothing: the agent needs no language server of its own. It
 asks the window over a socket of the app, with a token made for its
@@ -181,6 +193,19 @@ process runs beside each agent. It refuses a request without the
 worktree's token and any a browser's page sends. Other agents, chat
 agents, agents on another machine and terminals in the window (no daemon,
 Windows) run `ideae --mcp`.
+
+**Results.** What an agent makes for you rather than for the code (a
+report, a mockup, a screenshot, a table) goes in the task's `.ideae/out/`,
+as ideae's MCP server tells it. Git does not see that folder: a line
+`/.ideae/` in the repository's own `info/exclude` (shared by its
+worktrees, no file of the repository changed), written when the agent
+starts. `present_files` shows such files under the task in the sidebar
+(as a tab kept there, marked the agent's) and opens the first when you are
+looking at the task; what the agent wrote there in a turn without calling it
+is shown so at the turn's end, not opened (with the window closed, when
+its task opens); one elsewhere (`/tmp`) is copied into `.ideae/out/` first, a file of
+the repository is shown where it is. The folder goes into the task's
+archive and comes back with a restore.
 
 **Keys.** When it asks, with the prompt empty: **Y** allows, **A** allows
 always, **N** declines (the letters are on the buttons). **Esc** stops its

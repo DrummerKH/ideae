@@ -127,9 +127,38 @@ fn names(prompt: &str, pick: &Pick) -> bool {
     }
 }
 
+/// How a review goes, after what is reviewed: each finding tried before it
+/// is kept, those that hold put on their lines for the user to post.
+const REVIEW_METHOD: &str = "Leave the repository as you found it: no commit, no push, no change to tracked files; a throwaway test or script you write goes before you end (`git status --short` shows nothing of yours).
+
+1. Take it in: the description, the commits, the whole diff from where it leaves its base (`git diff <base>...HEAD`, every file, not a summary), and the code around what changed.
+2. Map what it touches beyond the diff: callers, data and its migrations, configuration, other services, the tests.
+3. Hunt one concern at a time: correctness and edge cases, errors and failure paths, concurrency, security, compatibility of data and interfaces, performance, tests that miss the change.
+4. Try to refute each finding before you keep it: read the code that would prevent it, run the project's check (run_check) or a small throwaway test where you can. A finding is a candidate until it survives that; expect a good part to fall.
+5. Put what survives on its lines with report_findings (ideae's tool), the most serious first, each with its severity (blocker, major, minor, nit) and how you checked it. Post nothing yourself: the user reads your findings and posts them.
+6. End with a short summary: what the change does, whether it is ready, and the questions you would ask its author.";
+
+/// A quick look: the diff read and the findings that plainly hold, for a
+/// small change or a first pass.
+const REVIEW_QUICK: &str = "A quick review: leave the repository as you found it (no commit, no push, no change to tracked files). Read the description and the whole diff from where it leaves its base (`git diff <base>...HEAD`) with the code right around it; run nothing long. Keep only what you can show from the code: a bug, a broken case, a risk, a missing test for what changed. Put each on its lines with report_findings (ideae's tool), with its severity (blocker, major, minor, nit) and why; post nothing yourself. End with two or three lines: what it does and whether it looks ready.";
+
+/// How a review goes: quick, or thorough by the team's method (the
+/// project's `review` layer) or ideae's.
+pub(super) fn review_method(thorough: bool, team: &str) -> &str {
+    match (thorough, team.trim()) {
+        (false, _) => REVIEW_QUICK,
+        (true, "") => REVIEW_METHOD,
+        (true, team) => team,
+    }
+}
+
 /// What the agent is told, shown in the dialog to change: the review asked,
-/// the ticket its title or branch names, and not to push.
-pub(super) fn review_prompt(pick: &Pick, integrations: &[Integration], base: &str) -> String {
+/// the ticket its title or branch names, not to push, and how to review.
+pub(super) fn review_prompt(pick: &Pick, integrations: &[Integration], base: &str, method: &str) -> String {
+    format!("{}\n\n{method}", review_head(pick, integrations, base))
+}
+
+fn review_head(pick: &Pick, integrations: &[Integration], base: &str) -> String {
     // A key its tracker owns, never guessed: "UTF-8" in a title is none.
     let issue = |text: &str| {
         crate::integrations::tickets::keys_in(text)
@@ -148,6 +177,21 @@ pub(super) fn review_prompt(pick: &Pick, integrations: &[Integration], base: &st
             Some(issue) => format!("Review {issue}: the branch {} against origin/{base}. Do not push.", b.name),
             None => format!("Review the branch {} against origin/{base}. Do not push.", b.name),
         },
+    }
+}
+
+/// What choosing wrote follows the choice; what you wrote stays.
+fn refill(prompt: &Entity<TextareaState>, filled: &RefCell<String>, text: String, window: &mut Window, cx: &mut App) {
+    let (current, was) = (prompt.read(cx).value().to_string(), filled.replace(text.clone()));
+    let now = if current.trim().is_empty() || current == was {
+        Some(text)
+    } else if !was.is_empty() && current.contains(&was) {
+        Some(current.replacen(&was, &text, 1))
+    } else {
+        None
+    };
+    if let Some(now) = now {
+        prompt.update(cx, |p, cx| p.set_value(now, window, cx));
     }
 }
 
@@ -180,6 +224,8 @@ impl Workspace {
         // What has a task: Switch to it, not a second one.
         let tasks: Rc<Vec<TaskOf>> = Rc::new(tasks_of(&p.tasks));
         // The project's own base, where it names one: reviewed against, not listed.
+        let team_method: Rc<str> = p.values().review.as_str().into();
+        let thorough = Rc::new(std::cell::Cell::new(true));
         let project_base = Some(p.values().base.trim().trim_start_matches("origin/").to_string()).filter(|b| !b.is_empty());
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter: number, title, branch or author"));
         if let Some(find) = find {
@@ -200,6 +246,7 @@ impl Workspace {
         // host's requests, then origin fetched for the branches as they are now.
         {
             let (repo, told, chosen, filled, prompt, integrations) = (repo.clone(), told.clone(), chosen.clone(), filled.clone(), prompt.clone(), integrations.clone());
+            let (thorough, team_method) = (thorough.clone(), team_method.clone());
             cx.spawn_in(window, async move |_, cx| {
                 let job = repo.clone();
                 let (branches, base) = cx.background_spawn(crate::procs::on_thread(move || (crate::git::origin_branches(&job), crate::git::remote_default(&job)))).await;
@@ -227,7 +274,7 @@ impl Workspace {
                 }
                 if let Some(pick) = became {
                     let base = told.borrow().base.clone().unwrap_or_else(|| "main".into());
-                    let text = review_prompt(&pick, &integrations, &base);
+                    let text = review_prompt(&pick, &integrations, &base, review_method(thorough.get(), &team_method));
                     *chosen.borrow_mut() = Some(pick);
                     let _ = cx.update(|window, cx| {
                         if prompt.read(cx).value() == filled.borrow().as_str() {
@@ -268,6 +315,7 @@ impl Workspace {
             let (filter, prompt, told, chosen, filled, agent, start, focused) =
                 (filter.clone(), prompt.clone(), told.clone(), chosen.clone(), filled.clone(), agent.clone(), start.clone(), focused.clone());
             let (integrations, tasks) = (integrations.clone(), tasks.clone());
+            let (thorough, team_method) = (thorough.clone(), team_method.clone());
             let picked = chosen.borrow().clone();
             let has_task = picked.as_ref().is_some_and(|p| task_for(&tasks, p).is_some());
             let nothing = picked.is_none();
@@ -314,6 +362,7 @@ impl Workspace {
                         };
                         let task_mark = task_for(&tasks, pick).is_some().then_some("has a task");
                         let (pick, chosen, filled, prompt, integrations, base) = (pick.clone(), chosen.clone(), filled.clone(), prompt.clone(), integrations.clone(), base.clone());
+                        let (thorough, team_method) = (thorough.clone(), team_method.clone());
                         list = list.child(
                             v_flex()
                                 .id(("review-row", ix))
@@ -333,19 +382,8 @@ impl Workspace {
                                 .child(div().text_xs().text_color(muted).truncate().child(detail))
                                 .on_click(move |_, window, cx| {
                                     *chosen.borrow_mut() = Some(pick.clone());
-                                    let text = review_prompt(&pick, &integrations, &base);
-                                    // What choosing wrote follows the choice; what you wrote stays.
-                                    let (current, was) = (prompt.read(cx).value().to_string(), filled.replace(text.clone()));
-                                    let now = if current.trim().is_empty() || current == was {
-                                        Some(text)
-                                    } else if !was.is_empty() && current.contains(&was) {
-                                        Some(current.replacen(&was, &text, 1))
-                                    } else {
-                                        None
-                                    };
-                                    if let Some(now) = now {
-                                        prompt.update(cx, |p, cx| p.set_value(now, window, cx));
-                                    }
+                                    let text = review_prompt(&pick, &integrations, &base, review_method(thorough.get(), &team_method));
+                                    refill(&prompt, &filled, text, window, cx);
                                     window.refresh();
                                 }),
                         );
@@ -369,6 +407,25 @@ impl Workspace {
                                     Pick::Branch(b) => b.name.clone(),
                                 };
                                 form.child(div().text_xs().text_color(cx.theme().warning).child(format!("The prompt does not name {what}: it goes as it stands.")))
+                            })
+                            .child({
+                                let (thorough, team_method, chosen, filled, prompt, integrations, base) =
+                                    (thorough.clone(), team_method.clone(), chosen.clone(), filled.clone(), prompt.clone(), integrations.clone(), base.clone());
+                                gpui_kit::component::checkbox::Checkbox::new("review-thorough")
+                                    .label(if team_method.trim().is_empty() {
+                                        "Thorough: what the change touches beyond the diff, each finding tried (run, tested) before it is kept. Off: a quick read of the diff"
+                                    } else {
+                                        "Thorough, by the team's method (How to review). Off: a quick read of the diff"
+                                    })
+                                    .checked(thorough.get())
+                                    .on_click(move |on, window, cx| {
+                                        thorough.set(*on);
+                                        if let Some(pick) = chosen.borrow().clone() {
+                                            let text = review_prompt(&pick, &integrations, &base, review_method(*on, &team_method));
+                                            refill(&prompt, &filled, text, window, cx);
+                                        }
+                                        window.refresh();
+                                    })
                             })
                             .when(several, |form| {
                                 form.child(h_flex().gap_2().items_center().child(div().text_sm().child("Agent")).child(agents_ui::picker("review-agent", agent.clone())))
@@ -419,7 +476,7 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{BRANCHES_SHOWN, Pick, review_prompt, rows};
+    use super::{BRANCHES_SHOWN, Pick, review_head as review_prompt, rows};
     use crate::git::OriginBranch;
     use crate::integrations::OpenRequest;
 
@@ -468,6 +525,11 @@ mod tests {
         let mr = OpenRequest { url: "https://gitlab.com/g/p/-/merge_requests/4".into(), ..request(4, "x", false, false) };
         assert!(review_prompt(&Pick::Request(mr), &[], "main").starts_with("Review MR #4 "));
         assert_eq!(review_prompt(&Pick::Branch(branch("spike")), &[], "master"), "Review the branch spike against origin/master. Do not push.");
+        let whole = super::review_prompt(&Pick::Branch(branch("spike")), &[], "master", super::review_method(true, ""));
+        assert_eq!(super::review_method(false, "Our checklist"), super::REVIEW_QUICK, "quick is ideae's");
+        assert_eq!(super::review_method(true, "  Our checklist\n"), "Our checklist", "thorough is the team's when it has one");
+        assert_eq!(super::review_method(true, " "), super::REVIEW_METHOD);
+        assert!(whole.starts_with("Review the branch spike against origin/master. Do not push.\n\n") && whole.contains("report_findings") && whole.contains("refute"), "{whole}");
     }
 
     /// A pick's task: a request's by its link or number, whatever its branch
@@ -582,7 +644,7 @@ mod dialog_tests {
         let made = workspace.update(cx, |w, _| w.projects[0].tasks.iter().filter(|t| !t.main).map(|t| (t.title.clone(), t.branch.clone(), t.review, t.prompt.clone())).collect::<Vec<_>>());
         assert_eq!(
             made,
-            [("Review DEV-7_fix".to_string(), "DEV-7_fix".to_string(), true, "Review the branch DEV-7_fix against origin/main. Do not push.".to_string())],
+            [("Review DEV-7_fix".to_string(), "DEV-7_fix".to_string(), true, format!("Review the branch DEV-7_fix against origin/main. Do not push.\n\n{}", super::REVIEW_METHOD))],
             "a review of the branch, its prompt as shown"
         );
         let _ = std::fs::remove_dir_all(&dir);

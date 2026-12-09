@@ -542,6 +542,194 @@ pub(super) fn path_in(root: &std::path::Path, file: &std::path::Path) -> Option<
     (!parts.is_empty()).then(|| parts.join("/"))
 }
 
+
+
+/// One finding of `report_findings` as a review note, its lines read from
+/// the worktree. Not for the UI thread.
+fn finding_note(root: &std::path::Path, finding: &serde_json::Value) -> Result<crate::state::ReviewNote, String> {
+    let path = finding["path"].as_str().map(str::trim).filter(|p| !p.is_empty()).ok_or("a finding without its path")?;
+    // Agents often name a file by its absolute path: the note is on the worktree's own name for it.
+    let path = if std::path::Path::new(path).is_absolute() {
+        let file = crate::hostfs::rekey(root, std::path::PathBuf::from(path));
+        file.strip_prefix(root)
+            .ok()
+            .map(|rel| rel.to_string_lossy().replace('\\', "/"))
+            .filter(|rel| !rel.is_empty())
+            .or_else(|| path_in(root, &file))
+            .ok_or_else(|| format!("{path}: not a file of this task's worktree"))?
+    } else {
+        path.trim_start_matches("./").to_string()
+    };
+    let line = finding["line"].as_u64().filter(|l| *l > 0).ok_or_else(|| format!("{path}: a finding without its line"))? as usize;
+    let start = finding["start_line"].as_u64().map(|s| s as usize).filter(|s| *s > 0 && *s < line).unwrap_or(line);
+    let title = finding["title"].as_str().map(str::trim).filter(|t| !t.is_empty()).ok_or_else(|| format!("{path}:{line}: a finding without its title"))?;
+    let text = crate::hostfs::read_to_string(&root.join(&path)).map_err(|e| format!("{path}: {e}"))?;
+    let code: Vec<&str> = text.lines().skip(start - 1).take(line + 1 - start).collect();
+    if code.is_empty() {
+        return Err(format!("{path} has no line {line}"));
+    }
+    let body = finding["body"].as_str().map(str::trim).unwrap_or_default();
+    Ok(crate::state::ReviewNote {
+        location: if start < line { format!("{path}:{start}-{line}") } else { format!("{path}:{line}") },
+        code: code.join("\n"),
+        language: crate::lsp::language_for(std::path::Path::new(&path)).to_string(),
+        text: if body.is_empty() { title.to_string() } else { format!("{title}\n\n{body}") },
+        path,
+        modified_side: true,
+        line,
+        from_agent: true,
+        severity: finding["severity"].as_str().unwrap_or_default().to_string(),
+        ..Default::default()
+    })
+}
+
+impl TaskView {
+    /// The agent's review findings (`report_findings`), as comments in
+    /// Changes on their lines.
+    pub fn mcp_findings(&mut self, findings: serde_json::Value, answer: async_channel::Sender<crate::mcp::Answer>, cx: &mut Context<Self>) {
+        let list = findings.as_array().cloned().unwrap_or_default();
+        if list.is_empty() {
+            let _ = answer.try_send(crate::mcp::Answer::error("No findings given."));
+            return;
+        }
+        let root = self.root.clone();
+        cx.spawn(async move |this, cx| {
+            let read: Vec<Result<crate::state::ReviewNote, String>> = cx.background_spawn(async move { list.iter().map(|f| finding_note(&root, f)).collect() }).await;
+            let _ = this.update(cx, |this, cx| {
+                let (mut put, mut refused) = (0, Vec::new());
+                this.changes.update(cx, |c, cx| {
+                    for note in read {
+                        match note {
+                            // The same said again on the same lines: once.
+                            Ok(note) if c.review.iter().any(|n| n.location == note.location && n.text == note.text) => {}
+                            Ok(note) => {
+                                c.review.push(note);
+                                put += 1;
+                            }
+                            Err(e) => refused.push(e),
+                        }
+                    }
+                    cx.notify();
+                });
+                let mut text = format!("{put} finding{} put on their lines in the task's Changes, for the user to read and post.", if put == 1 { "" } else { "s" });
+                if !refused.is_empty() {
+                    text.push_str(&format!("\nNot put: {}", refused.join("; ")));
+                }
+                let _ = answer.try_send(if put == 0 && !refused.is_empty() { crate::mcp::Answer::error(text) } else { crate::mcp::Answer::ok(text) });
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}
+
+impl TaskView {
+    /// Review…'s end: the comments in Changes (yours and the agent's
+    /// findings) posted on the open request with a text and a verdict, at a
+    /// click; those off its diff go into the text.
+    pub(super) fn post_review_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(pr) = self.pr.clone().filter(|pr| matches!(pr.state, crate::pr::PrState::Open | crate::pr::PrState::Draft)) else { return };
+        let notes: Rc<Vec<crate::state::ReviewNote>> = Rc::new(self.changes.read(cx).review.clone());
+        let body = cx.new(|cx| gpui_kit::component::input::TextareaState::new(window, cx).auto_grow(3, 10).placeholder("The review's text (Markdown), optional"));
+        let view = cx.weak_entity();
+        let what = if pr.url.contains("/-/merge_requests/") { "MR" } else { "PR" };
+        let title = format!("Review {what} #{}", pr.number);
+        window.open_dialog(cx, move |dialog, _, cx| {
+            let muted = cx.theme().muted_foreground;
+            let (notes, body) = (notes.clone(), body.clone());
+            let post = |event: crate::integrations::ReviewEvent| {
+                let (view, body, notes) = (view.clone(), body.clone(), notes.clone());
+                move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                    let text = body.read(cx).value().to_string();
+                    window.close_dialog(cx);
+                    let _ = view.update(cx, |t, cx| t.post_review_now(event, text, notes.clone(), cx));
+                }
+            };
+            let said = match notes.len() {
+                0 => "No comments in Changes: the text and the verdict alone.".to_string(),
+                1 => "1 comment goes on its line; one outside the request's diff goes into the text.".to_string(),
+                n => format!("{n} comments go on their lines; those outside the request's diff go into the text."),
+            };
+            dialog
+                .title(title.clone())
+                .w(px(620.))
+                .content({
+                    let (notes, body) = (notes.clone(), body.clone());
+                    move |content, _, cx| {
+                    content.child(
+                        v_flex()
+                            .gap_2()
+                            .child(div().text_xs().text_color(muted).child(said.clone()))
+                            .child(v_flex().id("post-review-notes").max_h(px(260.)).overflow_y_scroll().gap(px(2.)).children(notes.iter().map(|n| {
+                                v_flex()
+                                    .gap(px(1.))
+                                    .child(
+                                        h_flex()
+                                            .gap_2()
+                                            .child(div().flex_1().min_w_0().truncate().font_family(cx.theme().mono_font_family.clone()).text_xs().text_color(muted).child(n.location.clone()))
+                                            .when(!n.severity.is_empty(), |row| row.child(div().flex_none().text_xs().text_color(muted).child(n.severity.clone())))
+                                            .when(n.from_agent, |row| row.child(div().flex_none().text_xs().text_color(muted).child("agent"))),
+                                    )
+                                    .child(div().min_w_0().truncate().text_sm().child(n.text.lines().next().unwrap_or_default().to_string()))
+                            })))
+                            .child(gpui_kit::component::input::Textarea::new(&body)),
+                    )
+                }})
+                .footer(
+                    h_flex()
+                        .justify_end()
+                        .gap_2()
+                        .child(Button::new("post-review-cancel").ghost().label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
+                        .child(Button::new("post-review-approve").label("Approve").on_click(post(crate::integrations::ReviewEvent::Approve)))
+                        .child(Button::new("post-review-changes").label("Request changes").on_click(post(crate::integrations::ReviewEvent::RequestChanges)))
+                        .child(Button::new("post-review-comment").primary().label("Comment").on_click(post(crate::integrations::ReviewEvent::Comment))),
+                )
+        });
+    }
+
+    /// The review posted off the UI thread; its comments then leave Changes,
+    /// on the request as its threads.
+    fn post_review_now(&mut self, event: crate::integrations::ReviewEvent, body: String, posted: Rc<Vec<crate::state::ReviewNote>>, cx: &mut Context<Self>) {
+        let Some(pr) = self.pr.clone() else { return };
+        let root = self.root.clone();
+        self.action = Some((true, format!("Posting the review ({})…", event.label())));
+        cx.notify();
+        let notes: Vec<crate::pr::ToPost> = posted
+            .iter()
+            .map(|n| crate::pr::ToPost {
+                path: n.path.clone(),
+                start: n.start(),
+                line: n.line,
+                text: if n.severity.is_empty() { n.text.clone() } else { format!("**{}**: {}", n.severity, n.text) },
+                removed: !n.modified_side,
+                code: n.code.clone(),
+            })
+            .collect();
+        cx.spawn(async move |this, cx| {
+            let done = cx.background_spawn(crate::procs::on_thread(move || crate::pr::post_review(&root, &pr, event, &body, &notes))).await;
+            let _ = this.update(cx, |this, cx| {
+                this.action = Some(match &done {
+                    Ok((_, 0)) if posted.is_empty() => (true, format!("Review posted: {}", event.label())),
+                    Ok((_, on_lines)) => (true, format!("Review posted: {}, {on_lines} of {} comments on their lines", event.label(), posted.len())),
+                    Err(e) => (false, format!("The review was not posted: {e}")),
+                });
+                if done.is_ok() {
+                    // Those posted, not any written since the dialog opened.
+                    this.changes.update(cx, |c, cx| {
+                        // By what they say, not where: a turn ending meanwhile may have moved one (recheck_review).
+                        c.review.retain(|n| !posted.iter().any(|p| p.path == n.path && p.modified_side == n.modified_side && p.code == n.code && p.text == n.text));
+                        cx.notify();
+                    });
+                    this.pr_threads.read_at = None;
+                    this.sync_pr_threads(cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}
+
 #[cfg(test)]
 mod line_now_tests {
     use super::line_now;

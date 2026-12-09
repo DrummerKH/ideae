@@ -316,6 +316,7 @@ fn text_of(o: &Overrides, id: &str) -> Option<String> {
         "worktrees" => o.worktrees.clone(),
         "base" => o.base.clone(),
         "stand_hosts" => o.stand_hosts.clone(),
+        "review" => o.review.clone(),
         _ => None,
     }
 }
@@ -328,6 +329,7 @@ fn put_text(o: &mut Overrides, id: &str, value: Option<String>) {
         "worktrees" => o.worktrees = value,
         "base" => o.base = value,
         "stand_hosts" => o.stand_hosts = value,
+        "review" => o.review = value,
         _ => {}
     }
 }

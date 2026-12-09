@@ -200,3 +200,280 @@ pub fn resolve(root: &Path, pr: &Pr, thread: &str) -> Result<(), String> {
 pub fn failed_log(root: &Path, branch: &str) -> Result<(String, String), String> {
     code_host(root).and_then(|host| host.failed_ci_log(root, branch)).map_err(|e: IntError| e.to_string())
 }
+
+/// A note of a review to post: on `start..=line` of a file's new side.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ToPost {
+    pub path: String,
+    pub start: Option<usize>,
+    pub line: usize,
+    pub text: String,
+    /// On lines the request removes: on its old side when they are there
+    /// as the note has them, else told in the review's text.
+    pub removed: bool,
+    /// The lines it is about, as Changes showed them.
+    pub code: String,
+}
+
+/// A file of a unified diff as a review sees it.
+#[derive(Default)]
+struct DiffFile {
+    /// Its name before, when it was renamed.
+    old_path: Option<String>,
+    /// The new-side lines of its hunks, context included.
+    ranges: Vec<(usize, usize)>,
+    /// A line the request left as it was: its number on the old side.
+    unchanged: std::collections::HashMap<usize, usize>,
+}
+
+/// A file of a unified diff by its old name: the old-side lines of its
+/// hunks, where a note on removed lines can go, and its new name (none
+/// when it was deleted).
+#[derive(Default)]
+struct OldSide {
+    new_path: Option<String>,
+    ranges: Vec<(usize, usize)>,
+}
+
+/// Each file of a unified diff by its new name. A header is read only
+/// between hunks: an added line "++ x" is "+++ x" in the diff. A name with
+/// a space ends with a tab there.
+fn diff_files(diff: &str) -> (std::collections::HashMap<String, DiffFile>, std::collections::HashMap<String, OldSide>) {
+    let mut found: std::collections::HashMap<String, DiffFile> = std::collections::HashMap::new();
+    let mut olds: std::collections::HashMap<String, OldSide> = std::collections::HashMap::new();
+    let (mut old_path, mut file): (Option<String>, Option<String>) = (None, None);
+    // Lines of the hunk still to come, of each side, and the next number of each.
+    let (mut old_left, mut new_left, mut old_at, mut new_at) = (0usize, 0usize, 0usize, 0usize);
+    let side = |range: &str| -> (usize, usize) {
+        match range.split_once(',') {
+            Some((from, count)) => (from.parse().unwrap_or(0), count.parse().unwrap_or(0)),
+            None => (range.parse().unwrap_or(0), 1),
+        }
+    };
+    for line in diff.lines() {
+        if line.starts_with("diff --git ") {
+            (old_path, file, old_left, new_left) = (None, None, 0, 0);
+        } else if let Some(hunk) = line.strip_prefix("@@ ") {
+            // "-a,b +c,d @@": the old side from a, b lines; the new from c, d (1 when not said).
+            let mut parts = hunk.split_whitespace();
+            let (Some(old), Some(new)) = (parts.next().and_then(|p| p.strip_prefix('-')), parts.next().and_then(|p| p.strip_prefix('+'))) else { continue };
+            ((old_at, old_left), (new_at, new_left)) = (side(old), side(new));
+            if let (Some(old), true) = (&old_path, old_at > 0 && old_left > 0) {
+                let entry = olds.entry(old.clone()).or_default();
+                entry.new_path = file.clone();
+                entry.ranges.push((old_at, old_at + old_left - 1));
+            }
+            if let (Some(file), true) = (&file, new_at > 0 && new_left > 0) {
+                let entry = found.entry(file.clone()).or_default();
+                entry.old_path = old_path.clone().filter(|o| o != file);
+                entry.ranges.push((new_at, new_at + new_left - 1));
+            }
+        } else if old_left > 0 || new_left > 0 {
+            match line.as_bytes().first() {
+                Some(b' ') | None => {
+                    if let Some(file) = &file {
+                        found.entry(file.clone()).or_default().unchanged.insert(new_at, old_at);
+                    }
+                    (old_left, new_left, old_at, new_at) = (old_left.saturating_sub(1), new_left.saturating_sub(1), old_at + 1, new_at + 1);
+                }
+                Some(b'-') => (old_left, old_at) = (old_left.saturating_sub(1), old_at + 1),
+                Some(b'+') => (new_left, new_at) = (new_left.saturating_sub(1), new_at + 1),
+                _ => {}
+            }
+        } else if let Some(path) = line.strip_prefix("--- ") {
+            old_path = path.trim_end_matches('\t').strip_prefix("a/").map(str::to_string);
+        } else if let Some(path) = line.strip_prefix("+++ ") {
+            file = path.trim_end_matches('\t').strip_prefix("b/").map(str::to_string);
+        }
+    }
+    (found, olds)
+}
+
+/// The new-side lines of each file of a unified diff that a review can
+/// comment on: those of its hunks, context included.
+pub fn commentable(diff: &str) -> std::collections::HashMap<String, Vec<(usize, usize)>> {
+    diff_files(diff).0.into_iter().filter(|(_, f)| !f.ranges.is_empty()).map(|(path, f)| (path, f.ranges)).collect()
+}
+
+/// The notes that lie on lines of the diff, to go on them, and the text of
+/// the review with the others told in it, where they are.
+/// `old_line` reads a line of a file before the request (its old name,
+/// counted from 1): a note on removed lines goes on them only when that
+/// line is its own, as Changes may have numbered them from another base.
+pub fn place_notes(notes: &[ToPost], diff: &str, body: &str, old_line: impl Fn(&str, usize) -> Option<String>) -> (Vec<crate::integrations::ReviewComment>, String) {
+    let (files, olds) = diff_files(diff);
+    let mut on_lines = Vec::new();
+    let mut elsewhere = Vec::new();
+    for note in notes {
+        // On removed lines, one line: where a selection began may be of the other side.
+        let start = note.start.filter(|s| *s < note.line && !note.removed);
+        let within = |ranges: &[(usize, usize)]| ranges.iter().any(|(a, b)| (*a..=*b).contains(&note.line) && start.is_none_or(|s| (*a..=*b).contains(&s)));
+        let file = files.get(&note.path).filter(|_| !note.removed);
+        let fits = file.is_some_and(|f| within(&f.ranges));
+        // On removed lines: of the old side, by the file's old name or its new one.
+        let old = note.removed.then(|| olds.get(&note.path).map(|o| (note.path.clone(), o)).or_else(|| olds.iter().find(|(_, o)| o.new_path.as_deref() == Some(note.path.as_str())).map(|(k, o)| (k.clone(), o)))).flatten().filter(|(_, o)| within(&o.ranges)).filter(|(old_path, _)| {
+            let own = note.code.lines().last().map(str::trim).filter(|l| !l.is_empty());
+            own.is_some_and(|own| old_line(old_path, note.line).is_some_and(|there| there.trim() == own))
+        });
+        if let Some((old_path, side)) = old {
+            on_lines.push(crate::integrations::ReviewComment {
+                path: side.new_path.clone().unwrap_or_else(|| old_path.clone()),
+                old_path,
+                start,
+                line: note.line,
+                old_line: None,
+                left: true,
+                body: note.text.clone(),
+            });
+        } else if let (true, Some(file)) = (fits, file) {
+            on_lines.push(crate::integrations::ReviewComment {
+                path: note.path.clone(),
+                old_path: file.old_path.clone().unwrap_or_else(|| note.path.clone()),
+                start,
+                line: note.line,
+                old_line: file.unchanged.get(&note.line).copied(),
+                left: false,
+                body: note.text.clone(),
+            });
+        } else {
+            let at = match start {
+                _ if note.removed => format!("{}, removed line {}", note.path, note.line),
+                Some(start) => format!("{}:{start}-{}", note.path, note.line),
+                None => format!("{}:{}", note.path, note.line),
+            };
+            elsewhere.push(format!("- **{at}**: {}", note.text.trim().replace('\n', "\n  ")));
+        }
+    }
+    let mut text = body.trim().to_string();
+    if !elsewhere.is_empty() {
+        if !text.is_empty() {
+            text.push_str("\n\n");
+        }
+        text.push_str("On lines outside the diff:\n");
+        text.push_str(&elsewhere.join("\n"));
+    }
+    (on_lines, text)
+}
+
+/// A review of the request posted: `notes` on their lines of its head (the
+/// commits fetched when not here), those not in its diff told in its text.
+/// Its address, and how many went on lines. Off the UI thread.
+pub fn post_review(root: &Path, pr: &Pr, event: crate::integrations::ReviewEvent, body: &str, notes: &[ToPost]) -> Result<(String, usize), String> {
+    let host = code_host(root).map_err(|e| e.to_string())?;
+    let refs = host.review_refs(root, pr).map_err(|e| e.to_string())?;
+    let have = |sha: &str| crate::git::run(root, "git", &["cat-file", "-e", &format!("{sha}^{{commit}}")]).is_ok();
+    for sha in [&refs.head, &refs.start, &refs.base] {
+        if !sha.is_empty() && !have(sha) {
+            let _ = crate::git::run(root, "git", &["fetch", "-q", "origin", sha]);
+        }
+    }
+    if !have(&refs.head) {
+        return Err("the request's last commit is not here, and fetching it did not bring it".into());
+    }
+    // The notes' lines are the worktree's: posted on another commit, they would be off.
+    let here = crate::git::run(root, "git", &["rev-parse", "HEAD"])?;
+    if here.trim() != refs.head {
+        let newer = crate::git::run(root, "git", &["merge-base", "--is-ancestor", here.trim(), &refs.head]).is_ok();
+        return Err(if newer {
+            "the request has new commits since this review: Review again brings them in, then post".into()
+        } else {
+            "this worktree is not at the request's last commit: its lines would be off there".into()
+        });
+    }
+    // Changes numbers its lines by the files as they are, uncommitted edits included.
+    if !notes.is_empty() {
+        let edited = crate::git::run(root, "git", &["-c", "core.quotePath=false", "diff", "--name-only", "HEAD"])?;
+        if let Some(path) = edited.lines().find(|f| notes.iter().any(|n| n.path == *f)) {
+            return Err(format!("{path} has uncommitted changes: the lines of its comments would be off on the request"));
+        }
+    }
+    // GitHub's diff of a request is from where it left its base.
+    let base = if refs.base.is_empty() { crate::git::run(root, "git", &["merge-base", &refs.start, &refs.head])? } else { refs.base.clone() };
+    let diff = crate::git::run(root, "git", &["-c", "core.quotePath=false", "diff", "-U3", "--no-color", "--no-ext-diff", base.trim(), &refs.head])?;
+    let old_line = |path: &str, line: usize| -> Option<String> {
+        let text = crate::git::run(root, "git", &["show", &format!("{}:{path}", base.trim())]).ok()?;
+        text.lines().nth(line.checked_sub(1)?).map(str::to_string)
+    };
+    let (comments, text) = place_notes(notes, &diff, body, old_line);
+    let url = host.post_review(root, pr, &refs, event, &text, &comments).map_err(|e| e.to_string())?;
+    Ok((url, comments.len()))
+}
+
+#[cfg(test)]
+mod review_tests {
+    use super::*;
+
+    const DIFF: &str = "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -10,7 +10,8 @@ fn f() {\n ctx\n+new\n@@ -40 +41 @@\n-old\n+new\ndiff --git a/gone.rs b/gone.rs\n--- a/gone.rs\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-x\n-y\n";
+
+    /// A note on removed lines goes on them, on the old side: of a file
+    /// that stays, and of one deleted; one outside the hunks into the text.
+    #[test]
+    fn a_note_on_removed_lines_goes_on_the_old_side() {
+        let removed = |path: &str, line: usize, code: &str| ToPost { path: path.into(), start: Some(1), line, text: "t".into(), removed: true, code: code.into() };
+        let old = |path: &str, line: usize| match (path, line) {
+            ("src/a.rs", 40) => Some("old".to_string()),
+            ("src/a.rs", 41) => Some("other".to_string()),
+            ("gone.rs", 2) => Some("y".to_string()),
+            _ => None,
+        };
+        let notes = [removed("src/a.rs", 40, "old"), removed("gone.rs", 2, "x\ny"), removed("src/a.rs", 90, "z"), removed("src/a.rs", 41, "old")];
+        let (on_lines, text) = place_notes(&notes, DIFF, "", old);
+        let got: Vec<_> = on_lines.iter().map(|c| (c.path.as_str(), c.old_path.as_str(), c.start, c.line, c.left)).collect();
+        assert_eq!(got, [("src/a.rs", "src/a.rs", None, 40, true), ("gone.rs", "gone.rs", None, 2, true)], "one line each, on its own text");
+        assert!(text.contains("src/a.rs, removed line 41"), "another line there than the note's: in the text\n{text}");
+        assert!(text.contains("src/a.rs, removed line 90"), "{text}");
+    }
+
+    #[test]
+    fn the_lines_a_review_can_comment_on_are_those_of_the_diff() {
+        let lines = commentable(DIFF);
+        assert_eq!(lines.get("src/a.rs"), Some(&vec![(10, 17), (41, 41)]));
+        assert!(!lines.contains_key("gone.rs"));
+    }
+
+    /// A name with a space (a tab after it in the header), an added line
+    /// that reads as a header, a renamed file: each on its lines, a line
+    /// left as it was with its old number too.
+    #[test]
+    fn a_diff_s_headers_are_read_between_hunks_only() {
+        let diff = "diff --git a/my file.rs b/my file.rs\n--- a/my file.rs\t\n+++ b/my file.rs\t\n@@ -1,2 +1,3 @@\n keep\n+++ counter\n tail\n@@ -20,1 +21,1 @@\n-a\n+b\ndiff --git a/old.rs b/new.rs\n--- a/old.rs\n+++ b/new.rs\n@@ -5,2 +5,2 @@\n same\n-x\n+y\n";
+        let lines = commentable(diff);
+        assert_eq!(lines.get("my file.rs"), Some(&vec![(1, 3), (21, 21)]), "{lines:?}");
+        assert_eq!(lines.get("new.rs"), Some(&vec![(5, 6)]), "{lines:?}");
+        let note = |path: &str, line: usize| ToPost { path: path.into(), start: None, line, text: "t".into(), removed: false, code: String::new() };
+        let (on_lines, _) = place_notes(&[note("my file.rs", 3), note("my file.rs", 2), note("new.rs", 5), note("new.rs", 6)], diff, "", |_, _| None);
+        let got: Vec<_> = on_lines.iter().map(|c| (c.old_path.as_str(), c.line, c.old_line)).collect();
+        assert_eq!(got, [("my file.rs", 3, Some(2)), ("my file.rs", 2, None), ("old.rs", 5, Some(5)), ("old.rs", 6, None)]);
+    }
+
+    #[test]
+    fn a_note_off_the_diff_goes_into_the_review_s_text() {
+        let note = |path: &str, start: Option<usize>, line: usize| ToPost { path: path.into(), start, line, text: format!("about {line}"), removed: false, code: String::new() };
+        let notes = [note("src/a.rs", None, 12), note("src/a.rs", Some(15), 17), note("src/a.rs", Some(16), 41), note("src/a.rs", None, 30), note("src/b.rs", None, 1)];
+        let (on_lines, text) = place_notes(&notes, DIFF, "Looks close.", |_, _| None);
+        assert_eq!(on_lines.iter().map(|c| (c.start, c.line)).collect::<Vec<_>>(), [(None, 12), (Some(15), 17)]);
+        assert!(text.starts_with("Looks close.\n\nOn lines outside the diff:\n"), "{text}");
+        assert!(text.contains("**src/a.rs:16-41**: about 41") && text.contains("**src/a.rs:30**") && text.contains("**src/b.rs:1**"), "{text}");
+        let (_, text) = place_notes(&notes[..1], DIFF, "  ", |_, _| None);
+        assert_eq!(text, "");
+        let removed = ToPost { removed: true, ..note("src/a.rs", None, 30) };
+        let (on_lines, text) = place_notes(&[removed], DIFF, "", |_, _| None);
+        assert!(on_lines.is_empty() && text.contains("**src/a.rs, removed line 30**"), "{text}");
+    }
+
+    #[test]
+    fn github_is_sent_its_review_whole() {
+        use crate::integrations::{ReviewComment, ReviewEvent, ReviewRefs};
+        let refs = ReviewRefs { head: "abc".into(), ..Default::default() };
+        let comments = [
+            ReviewComment { path: "a.rs".into(), start: Some(3), line: 5, body: "x".into(), ..Default::default() },
+            ReviewComment { path: "a.rs".into(), start: None, line: 9, body: "y".into(), ..Default::default() },
+        ];
+        let v = crate::integrations::github::review_body(&refs, ReviewEvent::RequestChanges, "text", &comments);
+        assert_eq!((v["commit_id"].as_str(), v["event"].as_str(), v["body"].as_str()), (Some("abc"), Some("REQUEST_CHANGES"), Some("text")));
+        assert_eq!(v["comments"][0], serde_json::json!({ "path": "a.rs", "line": 5, "side": "RIGHT", "start_line": 3, "start_side": "RIGHT", "body": "x" }));
+        assert!(v["comments"][1].get("start_line").is_none());
+        let v = crate::integrations::github::review_body(&refs, ReviewEvent::RequestChanges, " ", &comments);
+        assert_eq!(v["body"].as_str(), Some("Changes requested."), "GitHub takes no request for changes without a text");
+    }
+}

@@ -21,11 +21,73 @@ fn gh_run(root: &Path, args: &[&str]) -> Result<Vec<u8>, IntError> {
     if out.status.success() { Ok(out.stdout) } else { Err(IntError::from_cli("gh", "gh auth login", &String::from_utf8_lossy(&out.stderr))) }
 }
 
+/// `gh api` of `endpoint` with a JSON body on its standard input.
+fn gh_api_json(root: &Path, method: &str, endpoint: &str, body: &Value) -> Result<Value, IntError> {
+    use std::io::Write as _;
+    let mut child = gh_for(root)
+        .ok_or_else(|| IntError::NoRepository("gh: no GitHub repository known for its origin".into()))?
+        .env("GH_PROMPT_DISABLED", "1")
+        .args(["api", "--method", method, endpoint, "--input", "-"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| if e.kind() == std::io::ErrorKind::NotFound { IntError::ToolMissing("gh") } else { IntError::Network(format!("gh: {e}")) })?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(body.to_string().as_bytes());
+    }
+    let out = child.wait_with_output().map_err(|e| IntError::Network(format!("gh: {e}")))?;
+    if out.status.success() {
+        json(&out.stdout)
+    } else {
+        Err(IntError::from_cli("gh", "gh auth login", &format!("{}{}", String::from_utf8_lossy(&out.stderr), String::from_utf8_lossy(&out.stdout))))
+    }
+}
+
+/// A review's body for GitHub's API: its comments on lines of the head.
+pub(crate) fn review_body(refs: &super::ReviewRefs, event: super::ReviewEvent, body: &str, comments: &[super::ReviewComment]) -> Value {
+    // GitHub refuses a request for changes with no text.
+    let body = match event {
+        super::ReviewEvent::RequestChanges if body.trim().is_empty() => "Changes requested.",
+        _ => body,
+    };
+    let event = match event {
+        super::ReviewEvent::Comment => "COMMENT",
+        super::ReviewEvent::RequestChanges => "REQUEST_CHANGES",
+        super::ReviewEvent::Approve => "APPROVE",
+    };
+    let comments: Vec<Value> = comments
+        .iter()
+        .map(|c| {
+            let side = if c.left { "LEFT" } else { "RIGHT" };
+            let mut v = serde_json::json!({ "path": c.path, "line": c.line, "side": side, "body": c.body });
+            if let Some(start) = c.start.filter(|s| *s < c.line) {
+                v["start_line"] = start.into();
+                v["start_side"] = side.into();
+            }
+            v
+        })
+        .collect();
+    serde_json::json!({ "commit_id": refs.head, "event": event, "body": body, "comments": comments })
+}
+
 fn json(bytes: &[u8]) -> Result<Value, IntError> {
     serde_json::from_slice(bytes).map_err(|e| IntError::Parse(e.to_string()))
 }
 
 impl CodeHost for GitHub {
+    fn review_refs(&self, root: &Path, pr: &Pr) -> Result<super::ReviewRefs, IntError> {
+        let v = json(&gh_run(root, &["pr", "view", &pr.number.to_string(), "--json", "headRefOid,baseRefOid"])?)?;
+        let field = |name: &str| v[name].as_str().map(str::to_string).filter(|s| !s.is_empty()).ok_or_else(|| IntError::Parse(format!("a pull request without its {name}")));
+        let (head, start) = (field("headRefOid")?, field("baseRefOid")?);
+        Ok(super::ReviewRefs { base: String::new(), start, head })
+    }
+
+    fn post_review(&self, root: &Path, pr: &Pr, refs: &super::ReviewRefs, event: super::ReviewEvent, body: &str, comments: &[super::ReviewComment]) -> Result<String, IntError> {
+        let posted = gh_api_json(root, "POST", &format!("repos/{{owner}}/{{repo}}/pulls/{}/reviews", pr.number), &review_body(refs, event, body, comments))?;
+        Ok(posted["html_url"].as_str().unwrap_or(&pr.url).to_string())
+    }
+
     fn prs_for_branches(&self, root: &Path, branches: &[String]) -> Result<Vec<Option<Pr>>, IntError> {
         lookup_all(root, branches)
     }

@@ -229,6 +229,27 @@ fn tools() -> Value {
             "inputSchema": { "type": "object", "properties": { "key": { "type": "string", "description": "One of this task's tickets (DEV-123); its first when left out." } } }
         },
         {
+            "name": "present_files",
+            "description": "Shows files you made for the user (a report, a mockup, a screenshot, a table, a diagram) under this task in ideae's sidebar, and opens the first when the user is looking at the task. Put such results in .ideae/out/ of the worktree (kept out of git, kept with the task when it is archived); a file elsewhere is copied there, a file of the repository is shown where it is. Present what is finished and worth looking at, not scratch files.",
+            "inputSchema": { "type": "object", "properties": {
+                "paths": { "type": "array", "items": { "type": "string" }, "description": "The files, relative to the worktree or absolute." }
+            }, "required": ["paths"] }
+        },
+        {
+            "name": "report_findings",
+            "description": "Puts review findings on their lines in ideae's Changes tab of this task, as review comments the user reads, edits or drops, and posts on the pull request with one click (Post review…). Report only findings you have checked (read the code around them, ran it or a test where you could) and could not refute; leave out the refuted. Several at once; call again for more.",
+            "inputSchema": { "type": "object", "properties": {
+                "findings": { "type": "array", "items": { "type": "object", "properties": {
+                    "path": { "type": "string", "description": "A file of the worktree, relative to it." },
+                    "line": { "type": "integer", "description": "The line it is about, in the file as it is in the worktree, counted from 1; the last of several." },
+                    "start_line": { "type": "integer", "description": "The first line, when it is about several." },
+                    "severity": { "type": "string", "enum": ["blocker", "major", "minor", "nit"] },
+                    "title": { "type": "string", "description": "What is wrong, in one line." },
+                    "body": { "type": "string", "description": "Why, what happens because of it, how you checked it, and what to do instead. Markdown." }
+                }, "required": ["path", "line", "title"] } }
+            }, "required": ["findings"] }
+        },
+        {
             "name": "run_check",
             "description": "Runs the project's check (its tests or build, as set up in ideae for this project) in this task's worktree, as ideae does after a turn, and gives its result and the end of its output. Can take minutes.",
             "inputSchema": { "type": "object", "properties": {} }
@@ -261,7 +282,7 @@ pub struct Who {
     pub ticket: bool,
 }
 
-const INSTRUCTIONS: &str = "ideae is the IDE this task runs in. Its tools tell what the user sees of this task (open files and selection, the language servers' problems, the project's check) and ask its language servers: where a name is declared, where it is used, what it is, which names the project declares. Where the user allows it, it can also ask another agent of this project a question (ask_agent), propose a task of its own to the user (start_task), and wait for what they say (wait_for). The task is this git worktree and its branch: work and commit here, not in the repository's main checkout; once its work is merged, keep the worktree on the task's branch (reset or rebase it onto the base) rather than detaching it or putting it on another branch. Renaming the task's branch (git branch -m) to the project's naming rules is fine: ideae follows it.";
+const INSTRUCTIONS: &str = "ideae is the IDE this task runs in. Its tools tell what the user sees of this task (open files and selection, the language servers' problems, the project's check) and ask its language servers: where a name is declared, where it is used, what it is, which names the project declares. Where the user allows it, it can also ask another agent of this project a question (ask_agent), propose a task of its own to the user (start_task), and wait for what they say (wait_for). The task is this git worktree and its branch: work and commit here, not in the repository's main checkout; once its work is merged, keep the worktree on the task's branch (reset or rebase it onto the base) rather than detaching it or putting it on another branch. Renaming the task's branch (git branch -m) to the project's naming rules is fine: ideae follows it. Files you make for the user rather than for the code (reports, mockups, screenshots, tables) go in .ideae/out/ of the worktree, which git does not see and the task keeps; show the finished ones with present_files.";
 
 /// The reply to one JSON-RPC message of an agent, `ask` taking a tool's
 /// call to the window; none to a notification.
@@ -293,6 +314,9 @@ pub fn reply(msg: &Value, who: &Who, ask: &dyn Fn(Request) -> Answer) -> Option<
 
 /// `ideae --mcp`: an MCP server on standard input and output.
 pub fn run_server() {
+    if let Some(root) = std::env::var_os(ROOT_ENV).map(PathBuf::from).filter(|r| r.is_dir()) {
+        crate::out::ensure_excluded(&root);
+    }
     let who = Who {
         root: PathBuf::from(std::env::var(ROOT_ENV).unwrap_or_default()),
         token: std::env::var(TOKEN_ENV).unwrap_or_default(),

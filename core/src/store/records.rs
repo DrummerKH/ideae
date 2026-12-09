@@ -140,6 +140,22 @@ pub struct ReviewNote {
     /// is now. None: not looked at since it was sent.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub changed: Option<bool>,
+    /// A finding the task's agent reported (`report_findings`), not yours.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub from_agent: bool,
+    /// How much it matters, as the agent judged: blocker, major, minor, nit.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub severity: String,
+}
+
+impl ReviewNote {
+    /// The first line it is on, when it is on more than one: from its
+    /// location ("path:12-14").
+    pub fn start(&self) -> Option<usize> {
+        let (_, lines) = self.location.rsplit_once(':')?;
+        let (start, _) = lines.split_once('-')?;
+        start.parse().ok().filter(|s| *s < self.line)
+    }
 }
 
 #[cfg(test)]

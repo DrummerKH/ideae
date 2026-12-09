@@ -57,6 +57,30 @@ impl GitLab {
         Ok(serde_json::from_slice(&out.stdout).unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&out.stdout).into_owned())))
     }
 
+    /// `glab api` with a JSON body on its standard input.
+    fn api_json(&self, method: &str, endpoint: &str, body: &Value) -> Result<Value, IntError> {
+        use std::io::Write as _;
+        let mut child = crate::procs::command(&self.program)
+            .args(["api", "--hostname", &self.host, "--method", method, endpoint, "-H", "Content-Type: application/json", "--input", "-"])
+            .env("GLAB_NO_PROMPT", "1")
+            .env("NO_PROMPT", "1")
+            .current_dir(std::env::temp_dir())
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .map_err(|e| if e.kind() == std::io::ErrorKind::NotFound { IntError::ToolMissing("glab") } else { IntError::Network(format!("glab: {e}")) })?;
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(body.to_string().as_bytes());
+        }
+        let out = child.wait_with_output().map_err(|e| IntError::Network(format!("glab: {e}")))?;
+        if !out.status.success() {
+            let said = format!("{}{}", String::from_utf8_lossy(&out.stderr), String::from_utf8_lossy(&out.stdout));
+            return Err(IntError::from_cli("glab", &format!("glab auth login --hostname {}", self.host), &said));
+        }
+        Ok(serde_json::from_slice(&out.stdout).unwrap_or(Value::Null))
+    }
+
     fn get(&self, endpoint: &str) -> Result<Value, IntError> {
         self.api("GET", endpoint, &[])
     }
@@ -85,6 +109,50 @@ fn refuses_review_fields(answer: &Value) -> bool {
 static WITHOUT_REVIEW: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
 impl CodeHost for GitLab {
+    fn review_refs(&self, _root: &Path, pr: &Pr) -> Result<super::ReviewRefs, IntError> {
+        let v = self.get(&format!("{}/merge_requests/{}", self.project(), pr.number))?;
+        let refs = &v["diff_refs"];
+        let field = |name: &str| refs[name].as_str().map(str::to_string).filter(|s| !s.is_empty()).ok_or_else(|| IntError::Parse(format!("a merge request without its {name}")));
+        Ok(super::ReviewRefs { base: field("base_sha")?, start: field("start_sha")?, head: field("head_sha")? })
+    }
+
+    /// Each comment a discussion on its line; the text a note of its own;
+    /// Approve an approval. GitLab has no "request changes" of a review:
+    /// that is said in the text.
+    fn post_review(&self, _root: &Path, pr: &Pr, refs: &super::ReviewRefs, event: super::ReviewEvent, body: &str, comments: &[super::ReviewComment]) -> Result<String, IntError> {
+        let mr = format!("{}/merge_requests/{}", self.project(), pr.number);
+        for c in comments {
+            let old_path = if c.old_path.is_empty() { &c.path } else { &c.old_path };
+            let mut position = serde_json::json!({
+                "position_type": "text",
+                "base_sha": refs.base, "start_sha": refs.start, "head_sha": refs.head,
+                "new_path": c.path, "old_path": old_path,
+            });
+            if c.left {
+                position["old_line"] = c.line.into();
+            } else {
+                position["new_line"] = c.line.into();
+                // A line the request left as it was is placed by both of its numbers, or GitLab refuses it.
+                if let Some(old) = c.old_line {
+                    position["old_line"] = old.into();
+                }
+            }
+            self.api_json("POST", &format!("{mr}/discussions"), &serde_json::json!({ "body": c.body, "position": position }))?;
+        }
+        let body = match event {
+            super::ReviewEvent::RequestChanges if body.trim().is_empty() => "Changes requested.".to_string(),
+            super::ReviewEvent::RequestChanges => format!("Changes requested.\n\n{body}"),
+            _ => body.to_string(),
+        };
+        if !body.trim().is_empty() {
+            self.api_json("POST", &format!("{mr}/notes"), &serde_json::json!({ "body": body }))?;
+        }
+        if event == super::ReviewEvent::Approve {
+            self.api("POST", &format!("{mr}/approve"), &[])?;
+        }
+        Ok(pr.url.clone())
+    }
+
     fn prs_for_branches(&self, _root: &Path, branches: &[String]) -> Result<Vec<Option<Pr>>, IntError> {
         let mut found = Vec::with_capacity(branches.len());
         for chunk in branches.chunks(BRANCHES_A_QUERY) {
@@ -545,6 +613,71 @@ esac
         assert!(url.ends_with("/pipelines/77"));
         assert!(log.contains("mismatched types"), "{log}");
         assert_eq!(gl.issue(root, 1), Err(IntError::NotFound));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A review posted on a merge request: its refs read, each comment a
+    /// discussion on its line, the text a note, an approval only when asked.
+    #[cfg(unix)]
+    #[test]
+    fn a_review_is_posted_on_a_merge_request() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = std::env::temp_dir().join(format!("ideae-glab-review-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("glab");
+        let log = dir.join("calls");
+        std::fs::write(
+            &script,
+            format!(
+                r#"#!/bin/sh
+body=""
+case " $* " in *" --input - "*) body=$(cat) ;; esac
+printf '%s %s %s\n' "$5" "$6" "$body" >> '{}'
+case "$6" in
+  */merge_requests/9) echo '{{"diff_refs":{{"base_sha":"b1","start_sha":"s1","head_sha":"h1"}}}}' ;;
+  *) echo '{{}}' ;;
+esac
+"#,
+                log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let gl = GitLab { program: script.display().to_string(), host: "gitlab.example.com".into(), path: "g/a".into() };
+        let (root, pr) = (Path::new("/nowhere"), Pr {
+            number: 9,
+            url: "https://gitlab.example.com/g/a/-/merge_requests/9".into(),
+            state: crate::pr::PrState::Open,
+            checks: Checks::None,
+            open_feedback: 0,
+            open_threads: 0,
+            review: crate::pr::Review::Waiting,
+            conflicts: false,
+            target: "main".into(),
+        });
+        let refs = gl.review_refs(root, &pr).unwrap();
+        assert_eq!(refs, super::super::ReviewRefs { base: "b1".into(), start: "s1".into(), head: "h1".into() });
+        let comments = [
+            super::super::ReviewComment { path: "src/a.rs".into(), line: 12, body: "the token leaks".into(), ..Default::default() },
+            super::super::ReviewComment { path: "src/b.rs".into(), old_path: "src/old.rs".into(), line: 4, old_line: Some(3), body: "unchanged".into(), ..Default::default() },
+        ];
+        gl.post_review(root, &pr, &refs, super::super::ReviewEvent::RequestChanges, "Two things.", &comments).unwrap();
+        let calls = std::fs::read_to_string(&log).unwrap();
+        let calls: Vec<&str> = calls.lines().collect();
+        assert_eq!(calls.len(), 4, "{calls:?}");
+        assert!(calls[0].starts_with("GET projects/g%2Fa/merge_requests/9"), "{calls:?}");
+        let discussion: serde_json::Value = serde_json::from_str(calls[1].trim_start_matches("POST projects/g%2Fa/merge_requests/9/discussions ")).unwrap();
+        assert_eq!(discussion["position"]["new_line"], 12);
+        assert!(discussion["position"].get("old_line").is_none(), "an added line by its new number alone");
+        assert_eq!((discussion["position"]["head_sha"].as_str(), discussion["position"]["new_path"].as_str(), discussion["body"].as_str()), (Some("h1"), Some("src/a.rs"), Some("the token leaks")));
+        let unchanged: serde_json::Value = serde_json::from_str(calls[2].trim_start_matches("POST projects/g%2Fa/merge_requests/9/discussions ")).unwrap();
+        assert_eq!((unchanged["position"]["old_line"].as_u64(), unchanged["position"]["new_line"].as_u64()), (Some(3), Some(4)), "a line left as it was by both");
+        assert_eq!((unchanged["position"]["old_path"].as_str(), unchanged["position"]["new_path"].as_str()), (Some("src/old.rs"), Some("src/b.rs")));
+        assert!(calls[3].starts_with("POST projects/g%2Fa/merge_requests/9/notes ") && calls[3].contains("Changes requested.\\n\\nTwo things."), "{calls:?}");
+        std::fs::remove_file(&log).unwrap();
+        gl.post_review(root, &pr, &refs, super::super::ReviewEvent::Approve, "", &[]).unwrap();
+        assert_eq!(std::fs::read_to_string(&log).unwrap().trim(), "POST projects/g%2Fa/merge_requests/9/approve", "no empty note, an approval");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

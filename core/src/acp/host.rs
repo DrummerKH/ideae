@@ -131,6 +131,9 @@ pub struct Host {
     starting: Option<Instant>,
     /// When the agent was last started again after it ended mid-turn.
     restarted: Option<Instant>,
+    /// What the agent's process before had under way when it ended, told
+    /// with the next prompt.
+    cut: crate::cut::Cut,
 }
 
 impl Host {
@@ -138,7 +141,7 @@ impl Host {
         if let (Some(journal), Some(before)) = (&spec.journal, &spec.journal_before) {
             super::carry_journal(before, journal, &spec.cwd);
         }
-        let (thread, journal, snapshot_bytes) = open_journal(spec.journal.as_deref());
+        let (thread, journal, snapshot_bytes, cut) = open_journal(spec.journal.as_deref());
         let mut host = Self {
             spec,
             thread,
@@ -165,6 +168,7 @@ impl Host {
             tx: None,
             starting: None,
             restarted: None,
+            cut,
             otherwise: None,
             window_here: true,
             asked_at: HashMap::new(),
@@ -361,6 +365,9 @@ impl Host {
         }
         if self.thread.images {
             blocks.extend(images.iter().map(|i| json!({ "type": "image", "mimeType": i.mime, "data": i.data })));
+        }
+        if let Some(notice) = std::mem::take(&mut self.cut).notice(crate::cut::now()) {
+            blocks.push(json!({ "type": "text", "text": notice }));
         }
         self.call(Call::Prompt, "session/prompt", json!({ "sessionId": session, "prompt": blocks }));
     }
@@ -1148,6 +1155,9 @@ impl Host {
         for request in asked {
             self.asks.remove(&request);
         }
+        if matches!(self.thread.status, Status::Working | Status::Asking) || self.prompting {
+            self.cut.turn = Some(None);
+        }
         let stuck: Vec<usize> = (0..self.thread.entries.len())
             .filter(|&ix| matches!(&self.thread.entries[ix], Entry::Tool(t) if t.permission.is_some() || matches!(t.status.as_str(), "pending" | "in_progress")))
             .collect();
@@ -1160,6 +1170,7 @@ impl Host {
                 let running = matches!(tool.status.as_str(), "pending" | "in_progress");
                 if running {
                     tool.status = "failed".into();
+                    self.cut.calls.push(crate::cut::Run { what: tool.title.clone(), since: None });
                 }
                 if asked || running {
                     self.emit(Op::Set { ix, entry: Entry::Tool(tool) });
@@ -1550,11 +1561,12 @@ fn missing_program(command: &str) -> String {
     }
 }
 
-/// The thread kept from earlier runs, the journal open to go on with, and
-/// its size. It is written anew as one snapshot, so it does not grow
-/// without end.
-fn open_journal(path: Option<&Path>) -> (Thread, Option<std::fs::File>, u64) {
-    let Some(path) = path else { return (Thread::default(), None, 0) };
+/// The thread kept from earlier runs, the journal open to go on with, its
+/// size, and what the run before had under way when it ended. It is
+/// written anew as one snapshot, so it does not grow without end.
+fn open_journal(path: Option<&Path>) -> (Thread, Option<std::fs::File>, u64, crate::cut::Cut) {
+    let mut cut = crate::cut::Cut::default();
+    let Some(path) = path else { return (Thread::default(), None, 0, cut) };
     let mut thread = Thread::default();
     if let Ok(text) = std::fs::read(path) {
         let lines: Vec<&[u8]> = text.split(|&b| b == b'\n').filter(|l| !l.is_empty()).collect();
@@ -1578,6 +1590,9 @@ fn open_journal(path: Option<&Path>) -> (Thread, Option<std::fs::File>, u64) {
         }
     }
     // Stale from the run before: nothing is asked or running now.
+    if matches!(thread.status, Status::Working | Status::Asking) {
+        cut.turn = Some(None);
+    }
     thread.status = Status::Starting;
     thread.queued.clear();
     thread.auth.clear();
@@ -1586,6 +1601,7 @@ fn open_journal(path: Option<&Path>) -> (Thread, Option<std::fs::File>, u64) {
             tool.permission = None;
             if matches!(tool.status.as_str(), "pending" | "in_progress") {
                 tool.status = "failed".into();
+                cut.calls.push(crate::cut::Run { what: tool.title.clone(), since: None });
             }
         }
     }
@@ -1599,7 +1615,7 @@ fn open_journal(path: Option<&Path>) -> (Thread, Option<std::fs::File>, u64) {
         }
     }
     let (file, bytes) = write_snapshot(path, &thread).map_or((None, 0), |(f, b)| (Some(f), b));
-    (thread, file, bytes)
+    (thread, file, bytes, cut)
 }
 
 /// The journal as one snapshot, put in place whole: the one before stays
@@ -1898,7 +1914,7 @@ mod tests {
         let path = dir.join("t.jsonl");
         let push = |text: &str| String::from_utf8(wire::line(&Op::Push { entry: Entry::User { text: text.into() } })).unwrap();
         std::fs::write(&path, format!("{{\"op\":\"Reset\",\"thread\":{{\"what\":1}},\"broken\n{}{}{{\"op\":\"Push\"", push("one"), push("two"))).unwrap();
-        let (thread, _file, _) = open_journal(Some(&path));
+        let (thread, _file, _, _) = open_journal(Some(&path));
         assert!(matches!(&thread.entries[..2], [Entry::User { .. }, Entry::User { .. }]), "what could be read: {:?}", thread.entries);
         let aside: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().contains("unread")).collect();
         assert_eq!(aside.len(), 1, "kept aside");
@@ -1908,9 +1924,37 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(&path, format!("{}{{\"op\":\"Pu", push("one"))).unwrap();
-        let (thread, _file, _) = open_journal(Some(&path));
+        let (thread, _file, _, _) = open_journal(Some(&path));
         assert_eq!(thread.entries.len(), 1);
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A run that ended mid-turn: its calls under way are told, once, with
+    /// the next prompt.
+    #[test]
+    fn what_a_run_had_under_way_is_told_with_the_next_prompt() {
+        let dir = std::env::temp_dir().join(format!("ideae-journal-cut-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("t.jsonl");
+        let line = |op: &Op| String::from_utf8(wire::line(op)).unwrap();
+        let tool = |title: &str, status: &str| Entry::Tool(Tool { id: title.into(), title: title.into(), status: status.into(), ..Default::default() });
+        let journal = [
+            Op::Push { entry: Entry::User { text: "build it".into() } },
+            Op::Push { entry: tool("cargo build", "completed") },
+            Op::Push { entry: tool("cargo test", "in_progress") },
+            Op::Status { status: Status::Working },
+        ];
+        std::fs::write(&path, journal.iter().map(line).collect::<String>()).unwrap();
+        let (thread, _file, _, cut) = open_journal(Some(&path));
+        assert_eq!(cut.turn, Some(None));
+        assert_eq!(cut.calls.iter().map(|r| r.what.as_str()).collect::<Vec<_>>(), ["cargo test"]);
+        assert!(matches!(&thread.entries[2], Entry::Tool(t) if t.status == "failed"));
+        assert!(cut.notice(0).unwrap().contains("\"what\":\"cargo test\""));
+        // Read again: told already, by the snapshot written.
+        let (_, _file, _, cut) = open_journal(Some(&path));
+        assert!(cut.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -467,7 +467,7 @@ impl ChangesView {
                 .child(group().children(modes))
                 .child(group().child(whitespace_button("changes-whitespace")))
                 // The commands at the end, as far right as the line goes; on a line of their own when it is narrow.
-                .child(h_flex().min_w_0().flex_wrap().justify_end().ml_auto().gap_1().items_center().children(folds).child(all_viewed).child(hint).children(threads).children(self.render_notes(cx)).children(open_at))
+                .child(h_flex().min_w_0().flex_wrap().justify_end().ml_auto().gap_1().items_center().children(folds).child(all_viewed).child(hint).children(threads).children(self.render_notes(cx)).children(self.render_post_review(cx)).children(open_at))
                 .into_any_element();
         }
         // Each group of controls on a ground of its own, no higher than its buttons.
@@ -486,7 +486,7 @@ impl ChangesView {
             .child(group().child(uncommitted).child(branch).child(base_pick))
             .child(group().children(modes))
             .child(whitespace_button("changes-whitespace"))
-            .child(h_flex().ml_auto().gap_1().items_center().children(folds).child(all_viewed).child(hint).children(threads).children(open_at))
+            .child(h_flex().ml_auto().gap_1().items_center().children(folds).child(all_viewed).child(hint).children(threads).children(self.render_post_review(cx)).children(open_at))
             .into_any_element()
     }
 
@@ -558,7 +558,12 @@ impl ChangesView {
                         .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Its line in the diff").build(window, cx))
                         .on_click(cx.listener(move |this, _, _, cx| this.diff.update(cx, |d, cx| d.scroll_to_line_in_view(at.clone(), cx))))
                         .child(div().flex_none().font_family(cx.theme().mono_font_family.clone()).text_xs().text_color(muted).child(c.location.clone()))
-                        .child(div().flex_1().min_w_0().truncate().child(c.text.clone()))
+                        // A finding's title alone: the whole is under its line.
+                        .child(div().flex_1().min_w_0().truncate().child(if c.from_agent { c.text.lines().next().unwrap_or_default().to_string() } else { c.text.clone() }))
+                        .when(c.from_agent, |row| {
+                            let mark = if c.severity.is_empty() { "agent".to_string() } else { format!("agent · {}", c.severity) };
+                            row.child(div().flex_none().text_xs().text_color(muted).child(mark))
+                        })
                         .children(note_state(c, cx).map(|(state, color)| div().flex_none().text_xs().text_color(color).child(state)))
                         .child(
                             Button::new(("review-remove", i))
@@ -658,6 +663,31 @@ impl ChangesView {
         Some(list.into_any_element())
     }
 
+    /// Post review…, when the task has an open request: its comments (yours
+    /// and the agent's findings) posted on it with a verdict.
+    fn render_post_review(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let task = self.task.upgrade()?;
+        let open = task.read(cx).pr.as_ref().is_some_and(|pr| matches!(pr.state, crate::pr::PrState::Open | crate::pr::PrState::Draft));
+        if !open {
+            return None;
+        }
+        let task = task.downgrade();
+        Some(
+            Button::new("review-post")
+                .small()
+                .ghost()
+                .label("Post review…")
+                .tooltip("The comments here posted on the request, with a text: Comment, Request changes or Approve")
+                .on_click(move |_, window, cx| {
+                    let task = task.clone();
+                    window.defer(cx, move |window, cx| {
+                        let _ = task.update(cx, |t, cx| t.post_review_dialog(window, cx));
+                    });
+                })
+                .into_any_element(),
+        )
+    }
+
     /// The review comments in a corner of the toolbar, not over the diff, where each one
     /// shows under its line already: how many, the list at a click (each to its line, ×
     /// to drop it, the changed ones and all at once), and Send to agent beside it.
@@ -733,6 +763,10 @@ impl ChangesView {
                                     h_flex()
                                         .gap_2()
                                         .child(div().flex_1().min_w_0().truncate().font_family(cx.theme().mono_font_family.clone()).text_xs().text_color(muted).child(c.location.clone()))
+                                        .when(c.from_agent, |row| {
+                                            let mark = if c.severity.is_empty() { "agent".to_string() } else { format!("agent · {}", c.severity) };
+                                            row.child(div().flex_none().text_xs().text_color(muted).child(mark))
+                                        })
                                         .children(note_state(c, cx).map(|(state, color)| div().flex_none().text_xs().text_color(color).child(state)))
                                         .child(
                                             Button::new(("review-remove", i))

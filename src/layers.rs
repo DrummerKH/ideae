@@ -245,6 +245,9 @@ layered! {
     stand_hosts: String = String::new(),
         "Stand hosts", "Hosts of your dev stands besides those found: a new task's browser starts signed in to them as the project's last task was, and to no other site. Found are localhost, hosts its pages were served from by this machine or its containers, and hosts that resolve here. Space-parted; *.app.test for a domain and its subdomains.",
         [Global, Space, Project];
+    review: String = String::new(),
+        "How to review", "What Review… tells the agent after what it reviews: the team's method, in place of ideae's (the whole diff, one concern at a time, each finding tried, those that hold put on their lines with report_findings). Empty: ideae's.",
+        [Team, Project];
     closes: String = "refs".to_string(),
         "Ticket in a pull request", "What a request's description says of its tickets: fixes (the tracker may close them when it is merged), refs, or none. Asked each time; this is the first choice.",
         [Global, Space, Team, Project];

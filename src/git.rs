@@ -1572,12 +1572,26 @@ pub struct Commit {
     pub hash: String,
     pub short: String,
     pub author: String,
+    /// "3 weeks ago", and the moment itself (seconds since the epoch).
     pub date: String,
+    pub time: i64,
     pub subject: String,
     /// The branches and tags that point at it: "main, origin/main, tag: v1".
     pub refs: String,
     /// Joins branches: shown dimmer, as there is seldom anything to read in one.
     pub merge: bool,
+}
+
+impl Commit {
+    /// Its "3 weeks ago" from its time.
+    fn dated(self) -> Self {
+        Self { date: ago(self.time), ..self }
+    }
+
+    /// Its moment whole, for under the pointer.
+    pub fn when(&self) -> String {
+        crate::local_time::full(self.time.max(0) as u64)
+    }
 }
 
 /// Whose history is read and which commits of it: all fields empty, the
@@ -1617,7 +1631,7 @@ impl HistoryQuery {
 pub fn history(root: &Path, limit: usize, query: &HistoryQuery) -> Vec<Commit> {
     let limit = format!("-n{limit}");
     let (text, author) = (format!("--grep={}", query.text), format!("--author={}", query.author));
-    let mut args = vec!["log", limit.as_str(), "--format=%H%x1f%h%x1f%an%x1f%ar%x1f%s%x1f%D%x1f%P%x1e"];
+    let mut args = vec!["log", limit.as_str(), "--format=%H%x1f%h%x1f%an%x1f%at%x1f%s%x1f%D%x1f%P%x1e"];
     if !query.text.is_empty() {
         args.extend([text.as_str(), "-i", "--fixed-strings"]);
     }
@@ -1639,12 +1653,14 @@ pub fn history(root: &Path, limit: usize, query: &HistoryQuery) -> Vec<Commit> {
                 hash: fields.next().filter(|h| !h.is_empty())?.to_string(),
                 short: fields.next()?.to_string(),
                 author: fields.next()?.to_string(),
-                date: fields.next()?.to_string(),
+                time: fields.next()?.trim().parse().unwrap_or(0),
+                date: String::new(),
                 subject: fields.next().unwrap_or_default().to_string(),
                 // HEAD's own arrow says nothing the list does not.
                 refs: fields.next().unwrap_or_default().split(", ").map(|name| name.trim_start_matches("HEAD -> ")).filter(|name| !name.is_empty() && *name != "HEAD" && !name.ends_with("/HEAD")).collect::<Vec<_>>().join(", "),
                 merge: fields.next().is_some_and(|parents| parents.split_whitespace().count() > 1),
             })
+            .map(Commit::dated)
         })
         .collect()
 }
@@ -1745,7 +1761,7 @@ pub fn branch_families(root: &Path, at_least: usize) -> Vec<(String, usize)> {
 /// (tags only as names on them), newest first, with their parents.
 pub fn graph(root: &Path, limit: usize, filter: &GraphFilter, known: &mut std::collections::HashMap<(String, String), bool>) -> Vec<GraphCommit> {
     let limit = format!("-n{limit}");
-    let mut args: Vec<String> = vec!["log".into(), limit, "--date-order".into(), "--format=%H%x1f%h%x1f%an%x1f%ar%x1f%s%x1f%D%x1f%P%x1e".into()];
+    let mut args: Vec<String> = vec!["log".into(), limit, "--date-order".into(), "--format=%H%x1f%h%x1f%an%x1f%at%x1f%s%x1f%D%x1f%P%x1e".into()];
     // Branches without work of their own, left out one by one.
     let idle: Vec<String> = if filter.own_only { branches_with_work(root, known).into_iter().filter(|(_, has)| !has).map(|(full, _)| full).collect() } else { Vec::new() };
     // An exclusion holds for the next --branches or --remotes only.
@@ -1772,13 +1788,14 @@ pub fn graph(root: &Path, limit: usize, filter: &GraphFilter, known: &mut std::c
                 hash: fields.next().filter(|h| !h.is_empty())?.to_string(),
                 short: fields.next()?.to_string(),
                 author: fields.next()?.to_string(),
-                date: fields.next()?.to_string(),
+                time: fields.next()?.trim().parse().unwrap_or(0),
+                date: String::new(),
                 subject: fields.next().unwrap_or_default().to_string(),
                 refs: fields.next().unwrap_or_default().split(", ").map(|name| name.trim_start_matches("HEAD -> ")).filter(|name| !name.is_empty() && *name != "HEAD" && !name.ends_with("/HEAD")).collect::<Vec<_>>().join(", "),
                 merge: false,
             };
             let parents: Vec<String> = fields.next().unwrap_or_default().split_whitespace().map(str::to_string).collect();
-            let commit = Commit { merge: parents.len() > 1, ..commit };
+            let commit = Commit { merge: parents.len() > 1, ..commit }.dated();
             Some(GraphCommit { commit, parents })
         })
         .collect()
@@ -2368,17 +2385,18 @@ pub fn blame(root: &Path, file: &Path) -> Vec<Option<std::sync::Arc<BlameLine>>>
 
 /// One commit's list entry, for a commit outside the loaded history.
 pub fn commit_info(root: &Path, hash: &str) -> Option<Commit> {
-    let out = git(root, &["log", "-1", "--format=%H%x1f%h%x1f%an%x1f%ar%x1f%s%x1f%P", hash])?;
+    let out = git(root, &["log", "-1", "--format=%H%x1f%h%x1f%an%x1f%at%x1f%s%x1f%P", hash])?;
     let mut fields = out.trim_end().split('\x1f');
     Some(Commit {
         hash: fields.next().filter(|h| !h.is_empty())?.to_string(),
         short: fields.next()?.to_string(),
         author: fields.next()?.to_string(),
-        date: fields.next()?.to_string(),
+        time: fields.next()?.trim().parse().unwrap_or(0),
+        date: String::new(),
         subject: fields.next().unwrap_or_default().to_string(),
         refs: String::new(),
         merge: fields.next().is_some_and(|parents| parents.split_whitespace().count() > 1),
-    })
+    }.dated())
 }
 
 /// "3 days ago" for a unix time.

@@ -282,6 +282,52 @@ pub use crate::merged_branches::ListedPr;
 /// blocks: off the UI thread. `root` is a checkout of the repository, here
 /// or on another machine (its origin is read there; the host is asked from
 /// here, where the user signed in).
+/// A review's verdict as the host takes it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReviewEvent {
+    Comment,
+    RequestChanges,
+    Approve,
+}
+
+impl ReviewEvent {
+    pub fn label(self) -> &'static str {
+        match self {
+            ReviewEvent::Comment => "Comment",
+            ReviewEvent::RequestChanges => "Request changes",
+            ReviewEvent::Approve => "Approve",
+        }
+    }
+}
+
+/// A comment of a review on lines of the request's new side: `line`, or
+/// `start..=line`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ReviewComment {
+    pub path: String,
+    /// The file's name before the request (its own when not renamed).
+    pub old_path: String,
+    pub start: Option<usize>,
+    pub line: usize,
+    /// `line`'s number on the old side when the request left it as it was:
+    /// GitLab places a comment on such a line by both.
+    pub old_line: Option<usize>,
+    /// On lines the request removes: `start..=line` are of the old side,
+    /// of `old_path`.
+    pub left: bool,
+    pub body: String,
+}
+
+/// The commits a request's diff is between, as its host has them: its
+/// base (where it leaves the branch it goes into) and its head.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ReviewRefs {
+    pub base: String,
+    /// GitLab's start_sha: the target branch's tip when the diff was made.
+    pub start: String,
+    pub head: String,
+}
+
 pub trait CodeHost: Send + Sync {
     /// The request of each branch, in their order, asked at once.
     fn prs_for_branches(&self, root: &Path, branches: &[String]) -> Result<Vec<Option<Pr>>, IntError>;
@@ -306,6 +352,11 @@ pub trait CodeHost: Send + Sync {
     fn issue(&self, root: &Path, number: u64) -> Result<(String, String), IntError>;
     /// The requests open now, with whose they are and whose review they ask.
     fn open_requests(&self, root: &Path) -> Result<Vec<OpenRequest>, IntError>;
+    /// What a review of the request is anchored to.
+    fn review_refs(&self, root: &Path, pr: &Pr) -> Result<ReviewRefs, IntError>;
+    /// A review posted as one: its text, its comments on lines of `refs`'
+    /// head, its verdict. Its address, if told.
+    fn post_review(&self, root: &Path, pr: &Pr, refs: &ReviewRefs, event: ReviewEvent, body: &str, comments: &[ReviewComment]) -> Result<String, IntError>;
 }
 
 // ---------------------------------------------------------------- what applies where

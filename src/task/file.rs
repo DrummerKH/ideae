@@ -649,6 +649,7 @@ impl FileView {
         let task = self.task.clone();
         let hash = info.hash.clone();
         let uncommitted = info.uncommitted();
+        let when = crate::local_time::full(info.time.max(0) as u64);
         Some(
             div()
                 .id("blame")
@@ -659,6 +660,7 @@ impl FileView {
                 .when(!uncommitted, |this| {
                     this.cursor_pointer()
                         .hover(|s| s.text_color(cx.theme().foreground))
+                        .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(when.clone()).build(window, cx))
                         .on_click(move |_, window, cx| {
                             let _ = task.update(cx, |t, cx| t.show_commit(&hash, window, cx));
                         })

@@ -24,7 +24,26 @@ impl Workspace {
     /// Opens a task's ticket, its first, where links open: the system's
     /// browser, never the task's own Chrome, whose sessions are its agent's.
     pub fn open_ticket(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(ticket) = self.find(path).and_then(|(pi, ti)| self.projects[pi].tasks[ti].ticket().cloned()) else { return };
+        let Some((pi, ti)) = self.find(path) else { return };
+        let Some(mut ticket) = self.projects[pi].tasks[ti].ticket().cloned() else { return };
+        // A task of before kept its key without the link its prompt gave.
+        if ticket.url.is_empty() {
+            let integrations = crate::integrations::of_resolved(&self.projects[pi].resolved);
+            let t = &mut self.projects[pi].tasks[ti];
+            let given = crate::integrations::tickets::links_in(&t.prompt).into_iter().find_map(|url| crate::integrations::tickets::ticket_of_url(&url, &integrations).filter(|f| f.ticket.key == ticket.key));
+            if let Some(url) = given.and_then(|f| f.ticket.url) {
+                if let Some(l) = t.links.iter_mut().find(|l| l.is_ticket() && l.key == ticket.key) {
+                    l.url = url.clone();
+                }
+                ticket.url = url;
+                if let Some(view) = &t.view {
+                    let links = t.links.clone();
+                    view.update(cx, |v, _| v.links = links);
+                }
+                self.save_later(cx);
+                cx.notify();
+            }
+        }
         if ticket.url.is_empty() {
             let note = format!("{} looks like a ticket, but no integration owns its prefix: add one in Settings → Integrations, and its tickets get links.", ticket.key);
             window.push_notification(Notification::info(note).title("No link for this ticket"), cx);

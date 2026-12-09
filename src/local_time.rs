@@ -84,6 +84,22 @@ pub fn day_and_hour(secs: u64, now: u64) -> String {
     format!("{}, {:02}:{:02}", day(secs, now), tm.tm_hour, tm.tm_min)
 }
 
+/// "Sat 22 Nov 2025, 09:05:12": a moment whole, for what shows it only as
+/// "3 weeks ago".
+pub fn full(secs: u64) -> String {
+    let tm = tm_of(secs);
+    format!(
+        "{} {} {} {}, {:02}:{:02}:{:02}",
+        DAYS[tm.tm_wday.rem_euclid(7) as usize],
+        tm.tm_mday,
+        MONTHS[tm.tm_mon.rem_euclid(12) as usize],
+        1900 + tm.tm_year,
+        tm.tm_hour,
+        tm.tm_min,
+        tm.tm_sec
+    )
+}
+
 /// "09:05", of a moment on the clock, in this machine's time on every system.
 pub fn hour_minute(time: std::time::SystemTime) -> String {
     let tm = tm_of(time.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()));
@@ -99,6 +115,15 @@ pub fn clock(secs: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_moment_whole_has_its_year_and_seconds() {
+        let then = at(1_795_000_000, 0, 9) + 5 * 60 + 12;
+        let full = full(then);
+        assert!(full.starts_with(&day_and_hour(then, 0).replace(", 09:05", "")), "{full}");
+        assert!(full.ends_with(", 09:05:12"), "{full}");
+        assert!(full.contains(" 2026,") || full.contains(" 2027,"), "{full}");
+    }
 
     #[test]
     fn a_day_ahead_at_an_hour_is_that_hour_there() {
