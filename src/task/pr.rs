@@ -624,6 +624,11 @@ impl TaskView {
 }
 
 impl TaskView {
+    /// Whether the task's request can still be reviewed.
+    pub(super) fn request_open(&self) -> bool {
+        self.pr.as_ref().is_some_and(|pr| matches!(pr.state, crate::pr::PrState::Open | crate::pr::PrState::Draft))
+    }
+
     /// Review…'s end: the comments in Changes (yours and the agent's
     /// findings) posted on the open request with a text and a verdict, at a
     /// click; those off its diff go into the text.

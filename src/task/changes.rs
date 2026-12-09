@@ -352,15 +352,17 @@ impl ChangesView {
     }
 
     /// Air: the toolbar as the head of the Changes tab, in its pane's card under the tabs.
-    pub(super) fn render_head(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// Drawn by the task as it draws itself, which cannot be read then: it says whether
+    /// its request is open.
+    pub(super) fn render_head(&self, request_open: bool, cx: &mut Context<Self>) -> AnyElement {
         let wanted = if crate::state::with_settings(|s| s.diff_unified) { DiffMode::Unified } else { DiffMode::Split };
-        self.render_toolbar(wanted, cx)
+        self.render_toolbar(wanted, request_open, cx)
     }
 
     /// The line over the diff: what is compared, how it is shown, what is done to all of it.
     /// Air: each group of controls on a ground of its own, the commands' words shorter, and
     /// what does not fit on a line of its own rather than cut off.
-    fn render_toolbar(&self, mode: DiffMode, cx: &mut Context<Self>) -> AnyElement {
+    fn render_toolbar(&self, mode: DiffMode, request_open: bool, cx: &mut Context<Self>) -> AnyElement {
         let look = crate::style::look();
         let uncommitted = Button::new("scope-uncommitted")
             .small()
@@ -467,7 +469,7 @@ impl ChangesView {
                 .child(group().children(modes))
                 .child(group().child(whitespace_button("changes-whitespace")))
                 // The commands at the end, as far right as the line goes; on a line of their own when it is narrow.
-                .child(h_flex().min_w_0().flex_wrap().justify_end().ml_auto().gap_1().items_center().children(folds).child(all_viewed).child(hint).children(threads).children(self.render_notes(cx)).children(self.render_post_review(cx)).children(open_at))
+                .child(h_flex().min_w_0().flex_wrap().justify_end().ml_auto().gap_1().items_center().children(folds).child(all_viewed).child(hint).children(threads).children(self.render_notes(cx)).children(self.render_post_review(request_open)).children(open_at))
                 .into_any_element();
         }
         // Each group of controls on a ground of its own, no higher than its buttons.
@@ -486,7 +488,7 @@ impl ChangesView {
             .child(group().child(uncommitted).child(branch).child(base_pick))
             .child(group().children(modes))
             .child(whitespace_button("changes-whitespace"))
-            .child(h_flex().ml_auto().gap_1().items_center().children(folds).child(all_viewed).child(hint).children(threads).children(self.render_post_review(cx)).children(open_at))
+            .child(h_flex().ml_auto().gap_1().items_center().children(folds).child(all_viewed).child(hint).children(threads).children(self.render_post_review(request_open)).children(open_at))
             .into_any_element()
     }
 
@@ -665,13 +667,11 @@ impl ChangesView {
 
     /// Post review…, when the task has an open request: its comments (yours
     /// and the agent's findings) posted on it with a verdict.
-    fn render_post_review(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let task = self.task.upgrade()?;
-        let open = task.read(cx).pr.as_ref().is_some_and(|pr| matches!(pr.state, crate::pr::PrState::Open | crate::pr::PrState::Draft));
-        if !open {
+    fn render_post_review(&self, request_open: bool) -> Option<AnyElement> {
+        if !request_open {
             return None;
         }
-        let task = task.downgrade();
+        let task = self.task.clone();
         Some(
             Button::new("review-post")
                 .small()
@@ -1083,12 +1083,14 @@ impl Render for ChangesView {
         let mode = wanted;
         let look = crate::style::look();
         let empty = self.diff.read(cx).files().is_empty();
+        // Its own drawing, not the task's: the task can be read.
+        let request_open = !look.tab_heads && self.task.upgrade().is_some_and(|task| task.read(cx).request_open());
         v_flex()
             .size_full()
             // Air: the sidebar's darker ground, the toolbar and the files' frames lighter on it.
             .when(look.plates, |view| view.bg(crate::theme::air_ground(cx)))
             // Air: the toolbar is the head of its tab, in the pane's card (`render_head`).
-            .when(!look.tab_heads, |view| view.child(self.render_toolbar(mode, cx)).children(self.render_review(cx)))
+            .when(!look.tab_heads, |view| view.child(self.render_toolbar(mode, request_open, cx)).children(self.render_review(cx)))
             .child(div().id("changes-diff").key_context("Changes").relative().flex_1().min_h_0()
                 .when(self.outdated, |this| this.opacity(0.5))
                 // Air: the files' frames off the edges, as far as the pane's card is, as the sidebar's blocks are off its edge.

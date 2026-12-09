@@ -463,7 +463,10 @@ impl TaskView {
     pub(super) fn head_of(&self, ix: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
         let tab = &self.tabs[ix];
         match (&tab.kind, tab.agent) {
-            (TabKind::Changes, _) => Some(self.changes.update(cx, |changes, cx| changes.render_head(cx))),
+            (TabKind::Changes, _) => {
+                let request_open = self.request_open();
+                Some(self.changes.update(cx, |changes, cx| changes.render_head(request_open, cx)))
+            }
             (TabKind::File(file), _) => Some(file.update(cx, |file, cx| file.render_header(true, cx))),
             (TabKind::Binary(binary), _) => {
                 let binary = binary.read(cx);
