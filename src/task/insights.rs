@@ -62,7 +62,11 @@ impl InsightsView {
     fn act(&self, action: &Action, window: &mut Window, cx: &mut App) {
         let project = self.project.clone();
         let action = action.clone();
-        let _ = self.workspace.update(cx, |w, cx| w.insight_action(&project, action, window, cx));
+        let workspace = self.workspace.clone();
+        // Out of this view's update: what the action does may come back to it.
+        window.defer(cx, move |window, cx| {
+            let _ = workspace.update(cx, |w, cx| w.insight_action(&project, action, window, cx));
+        });
     }
 
     /// A card: the problem and what it cost, its likely cause, the fix as
@@ -135,8 +139,10 @@ impl InsightsView {
                     .truncate()
                     .child(shown)
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        let path = path.clone();
-                        let _ = this.workspace.update(cx, |w, cx| w.go_to_task(&path, window, cx));
+                        let (path, workspace) = (path.clone(), this.workspace.clone());
+                        window.defer(cx, move |window, cx| {
+                            let _ = workspace.update(cx, |w, cx| w.go_to_task(&path, window, cx));
+                        });
                     }))
                     .into_any_element()
             })
@@ -280,8 +286,11 @@ impl Render for InsightsView {
             .label(if self.reading { "Reading…" } else { "Read again" })
             .disabled(self.reading)
             .on_click(cx.listener(|this, _, window, cx| {
-                let project = this.project.clone();
-                let _ = this.workspace.update(cx, |w, cx| w.read_insights(&project, window, cx));
+                // Out of this view's update: the read marks this tab as reading.
+                let (project, workspace) = (this.project.clone(), this.workspace.clone());
+                window.defer(cx, move |window, cx| {
+                    let _ = workspace.update(cx, |w, cx| w.read_insights(&project, window, cx));
+                });
             }));
         let head = h_flex()
             .gap_2()
@@ -412,6 +421,70 @@ mod tests {
         let left: Vec<String> = window.update(cx, |v, _, _| v.read.as_ref().unwrap().cards.iter().map(|c| c.finding.key.clone()).collect()).unwrap();
         assert_eq!(left, ["allow:Bash(ls:*)"]);
         assert_eq!(crate::insights::keys(&dir.join("app.hidden")).into_iter().collect::<Vec<_>>(), ["skill:x"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Read again, clicked in a real window: the tab is marked reading by
+    /// the workspace from outside its own update, not in it (that ended the
+    /// app).
+    #[cfg(unix)]
+    #[gpui_kit::test]
+    fn read_again_is_clicked_in_a_real_window(cx: &mut gpui_kit::TestAppContext) {
+        use crate::state::{ProjectState, State};
+        use gpui_kit::{Bounds, Point, WindowBounds, WindowOptions, px, size};
+        let _one = crate::workspace::variants::tests::ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
+        cx.executor().allow_parking();
+        let dir = std::env::temp_dir().join(format!("ideae-insights-again-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let git = |args: &[&str]| assert!(std::process::Command::new("git").args(args).current_dir(&repo).status().unwrap().success());
+        git(&["init", "-q", "-b", "main"]);
+        git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "base"]);
+        let repo = repo.canonicalize().unwrap();
+        // SAFETY: set before anything of the app reads them, one window at a time.
+        unsafe {
+            std::env::set_var("IDEAE_STATE", dir.join("state.json"));
+            std::env::set_var("IDEAE_NO_DAEMON", "1");
+        }
+        let saved = State { projects: vec![ProjectState { path: repo.clone(), ..Default::default() }], ..Default::default() };
+        std::fs::write(dir.join("state.json"), serde_json::to_string(&saved).unwrap()).unwrap();
+        crate::state::set_settings(crate::state::Settings { notifications: false, pr_status: false, ..Default::default() });
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            gpui_cn::init(cx);
+            crate::theme::init(cx);
+        });
+        let (handle, workspace) = cx.update(|cx| {
+            let bounds = Bounds { origin: Point::default(), size: size(px(1300.), px(800.)) };
+            let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
+            gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| crate::workspace::Workspace::new(Vec::new(), Some(None), None, window, cx))).expect("a test window")
+        });
+        cx.update_window(handle.into(), |_, window, cx| workspace.update(cx, |w, cx| w.insights(0, window, cx))).unwrap();
+        let loaded = |cx: &mut gpui_kit::TestAppContext| {
+            workspace.read_with(cx, |w, cx| w.active_view().and_then(|v| v.read(cx).insights_tab()).is_some_and(|t| t.read(cx).read.is_some() && !t.read(cx).reading))
+        };
+        let wait = |cx: &mut gpui_kit::TestAppContext| {
+            for _ in 0..1000 {
+                cx.run_until_parked();
+                if loaded(cx) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            panic!("the tab read");
+        };
+        wait(cx);
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click("insights-refresh", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        wait(cx);
+        cx.update_window(handle.into(), |_, window, _| window.remove_window()).unwrap();
+        cx.run_until_parked();
         let _ = std::fs::remove_dir_all(&dir);
     }
 

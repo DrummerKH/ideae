@@ -1516,9 +1516,11 @@ impl ChatView {
     fn sign_in_in_terminal(&mut self, args: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
         let line = std::iter::once(self.spec.command.clone()).chain(args.iter().map(|a| crate::agents::quote(a))).collect::<Vec<_>>().join(" ");
         let env = self.spec.env.clone();
-        if let Some(task) = self.task.upgrade() {
-            task.update(cx, |t, cx| t.run_in_terminal(line, env, window, cx));
-        }
+        let task = self.task.clone();
+        // Out of this chat's update: the task focuses tabs and reads the one in front.
+        window.defer(cx, move |window, cx| {
+            let _ = task.update(cx, |t, cx| t.run_in_terminal(line, env, window, cx));
+        });
     }
 }
 
