@@ -787,6 +787,14 @@ fn pages(
                 |s| s.lsp_separate,
                 |s, v| s.lsp_separate = v,
             )),
+            SettingGroup::new().title("Start").item(switch(
+                draft,
+                "lsp_warm",
+                "Start before a file is opened",
+                "When you open a task, and when its agent ends a turn while you look at it, the servers of the languages it changed start and index the project, so the first file you open has its definitions and problems at once. Off, a server starts with the first file of its language. Not while language servers are off to save power, nor for a task on another machine.",
+                |s| s.lsp_warm,
+                |s, v| s.lsp_warm = v,
+            )),
             SettingGroup::new().title("Updates")
                 .item(switch(
                     draft,
@@ -2149,8 +2157,17 @@ mod tests {
             // The list's rows are "0-" and the page's place in it.
             window.scroll("0-0", ScrollDelta::Pixels(point(px(0.), px(-800.))), cx);
             window.render_frame(cx);
+            // Its title in the list's upper half, however long the pages before it are: the list scrolled
+            // where a row of it is in view (the first in view), as far as that.
+            let keys = format!("0-{}", super::KEYS_PAGE);
+            let lift = window.find(keys.clone()).bounds().top() - px(200.);
+            if lift > px(0.) {
+                let shown = (0..super::KEYS_PAGE).map(|ix| format!("0-{ix}")).find(|id| window.find(id.clone()).bounds().top() > px(0.)).expect("a row of the list in view");
+                window.scroll(shown, ScrollDelta::Pixels(point(px(0.), -lift)), cx);
+                window.render_frame(cx);
+            }
             // Its title, not the center: the rows of its groups are under it.
-            let row = window.find(format!("0-{}", super::KEYS_PAGE)).bounds();
+            let row = window.find(keys.clone()).bounds();
             let at = point(row.center().x, row.top() + px(14.));
             {
                 use gpui_kit::test::TestEventExt as _;

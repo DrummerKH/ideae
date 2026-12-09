@@ -385,8 +385,10 @@ impl TaskView {
             })
             .collect();
         if !on {
-            // Each lets go of its folder: its own server ends, a shared one goes on for the others.
+            // Each lets go of its folder: its own server ends, a shared one goes on for the others. How long each
+            // went unused goes with it: one started again is not let go of at once.
             self.lsp.clear();
+            self.lsp_unused.clear();
         }
         for file in files {
             let (path, editor) = {

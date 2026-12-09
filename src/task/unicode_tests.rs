@@ -221,6 +221,17 @@ fn a_language_server_s_log_cuts_long_lines_at_a_character() {
 }
 
 #[test]
+fn a_file_link_of_any_name() {
+    // A link's path cut at every place of a text in many scripts, with a line or not.
+    for at in places(TEXT) {
+        let (head, tail) = TEXT.split_at(at);
+        for url in [format!("file:///{head}"), format!("file:///{tail}:12"), format!("file:///{head}:3:{tail}"), format!("file:///{tail}#L{head}")] {
+            let _ = crate::deep_link::file_url_target(&url);
+        }
+    }
+}
+
+#[test]
 fn a_review_thread_s_first_words_at_its_line_s_end() {
     for at in places(TEXT) {
         let thread = crate::pr::Thread { comments: vec![("ревьюер".into(), TEXT[at..].to_string())], ..Default::default() };
