@@ -747,6 +747,9 @@ pub struct TaskView {
     /// When its agent last asked a language server through ideae's MCP
     /// server: that is use, as a file open is.
     lsp_asked: Option<std::time::Instant>,
+    /// Its servers were asked to start before a file is opened while git had not been read in full: they start
+    /// once it has.
+    lsp_warm_pending: bool,
     file_states: HashMap<String, git::FileState>,
     commit_input: Entity<gpui_kit::component::input::TextareaState>,
     /// The next commit replaces the last one, which is not pushed; with the
@@ -1059,6 +1062,10 @@ impl TaskView {
                     }
                     this.apply_branch(info, cx);
                     this.sync_pr_threads(cx);
+                    // Asked to start its servers before git was read in full: now it knows what changed (or asks again).
+                    if std::mem::take(&mut this.lsp_warm_pending) {
+                        this.warm_language_servers(cx);
+                    }
                 });
                 if applied.is_err() {
                     break;
@@ -1216,6 +1223,7 @@ impl TaskView {
             lsp: Arc::default(),
             lsp_unused: HashMap::new(),
             lsp_asked: None,
+            lsp_warm_pending: false,
             nav_back: Vec::new(),
             nav_forward: Vec::new(),
             navigating: false,
@@ -1399,6 +1407,8 @@ impl TaskView {
                 let cwd = state.read(cx).cwd().map(|p| p.to_path_buf());
                 this.open_terminal_path(target, cwd, window, cx);
             }
+            // An agent's link to a file (Claude Code's are `file://`) opens it here.
+            TerminalEvent::OpenUrl(url) if url.starts_with("file://") => this.open_file_url(url, window, cx),
             // A dev server's address opens in the task's Web tab, the rest as its links do.
             TerminalEvent::OpenUrl(url) if crate::browser::is_local(url) => this.show_url(url, window, cx),
             TerminalEvent::OpenUrl(url) => this.open_link(url, window, cx),
@@ -1570,6 +1580,26 @@ impl TaskView {
                         })),
                 )
         });
+    }
+
+    /// A `file://` link of a terminal: a file of this machine opens in the
+    /// editor, at its line if the link has one; a folder, a file not there,
+    /// another machine's or a remote task's goes to the system, as before.
+    pub(crate) fn open_file_url(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let target = crate::deep_link::file_url_target(url).filter(|_| !crate::hosts::is_remote(&self.root));
+        let Some((path, line)) = target else {
+            return self.open_link(url, window, cx);
+        };
+        let url = url.to_string();
+        cx.spawn_in(window, async move |this, cx| {
+            let probe = path.clone();
+            let is_file = cx.background_spawn(async move { probe.is_file() }).await;
+            let _ = this.update_in(cx, |t, window, cx| match is_file {
+                true => t.open_file(path, line.unwrap_or(1).saturating_sub(1), window, cx),
+                false => t.open_link(&url, window, cx),
+            });
+        })
+        .detach();
     }
 
     /// A link of the task's: in a tab of the user's own browser where its
@@ -4300,6 +4330,141 @@ mod review_push_tests {
         cx.run_until_parked();
         assert_eq!(marks(cx), [(false, false), (false, false)], "none viewed, each open");
         assert!(task.read_with(cx, |t, _| t.viewed.is_empty()), "no mark kept");
+        task.update(cx, |t, cx| t.shut_down(cx));
+        cx.update_window(handle.into(), |_, window, _| window.remove_window()).ok();
+        cx.run_until_parked();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A terminal's `file://` link: a file opens in the editor at the line
+    /// the link tells; a folder's is not the editor's.
+    #[gpui_kit::test]
+    fn a_file_link_opens_in_the_editor(cx: &mut TestAppContext) {
+        let _one = crate::workspace::variants::tests::ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
+        cx.executor().allow_parking();
+        let dir = std::env::temp_dir().join(format!("ideae-file-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sh = |script: &str| assert!(std::process::Command::new("bash").arg("-ec").arg(script).current_dir(&dir).status().unwrap().success(), "{script}");
+        sh("git init -q -b main repo; cd repo; git config user.email t@t; git config user.name t; mkdir -p 'тесты'; printf 'a\nb\nc\nd\n' > 'тесты/My Test.php'; git add .; git commit -qm base");
+        let repo = dir.join("repo").canonicalize().unwrap();
+        // SAFETY: set before anything of the app reads them, one window at a time.
+        unsafe {
+            std::env::set_var("IDEAE_STATE", dir.join("state.json"));
+            std::env::set_var("IDEAE_NO_DAEMON", "1");
+        }
+        let saved = State { projects: vec![ProjectState { path: repo.clone(), ..Default::default() }], ..Default::default() };
+        std::fs::write(dir.join("state.json"), serde_json::to_string(&saved).unwrap()).unwrap();
+        crate::state::set_settings(crate::state::Settings { notifications: false, pr_status: false, ..Default::default() });
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            gpui_cn::init(cx);
+            crate::theme::init(cx);
+        });
+        let (handle, workspace) = cx.update(|cx| {
+            let bounds = Bounds { origin: Point::default(), size: size(px(1300.), px(800.)) };
+            let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
+            gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(Vec::new(), Some(None), None, window, cx))).expect("a test window")
+        });
+        cx.update_window(handle.into(), |_, window, cx| workspace.update(cx, |w, cx| w.open_main(0, window, cx))).unwrap();
+        cx.run_until_parked();
+        let task: Entity<TaskView> = workspace.update(cx, |w, _| w.active_view().expect("the checkout in view"));
+        let files = |cx: &mut TestAppContext| task.read_with(cx, |t, cx| t.tabs.iter().filter_map(|tab| match &tab.kind {
+            super::TabKind::File(f) => Some((f.read(cx).path.clone(), f.read(cx).editor.read(cx).cursor_position().line)),
+            _ => None,
+        }).collect::<Vec<_>>());
+        let folder = format!("file://{}/%D1%82%D0%B5%D1%81%D1%82%D1%8B/", repo.display());
+        cx.update_window(handle.into(), |_, window, cx| task.update(cx, |t, cx| t.open_file_url(&folder, window, cx))).unwrap();
+        cx.run_until_parked();
+        assert!(files(cx).is_empty(), "a folder is not opened in the editor");
+        let file = format!("{folder}My%20Test.php#L3");
+        cx.update_window(handle.into(), |_, window, cx| task.update(cx, |t, cx| t.open_file_url(&file, window, cx))).unwrap();
+        for _ in 0..500 {
+            cx.run_until_parked();
+            if !files(cx).is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(files(cx), [(repo.join("тесты/My Test.php"), 2)], "opened at its third line");
+        task.update(cx, |t, cx| t.shut_down(cx));
+        cx.update_window(handle.into(), |_, window, _| window.remove_window()).ok();
+        cx.run_until_parked();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A review opened starts the language server of what it changed before any file is opened, once git has
+    /// been read; another task, or a review asleep, starts none. Passes without running where there is no
+    /// rust-analyzer.
+    #[gpui_kit::test]
+    #[ignore]
+    fn a_review_s_language_servers_start_before_a_file(cx: &mut TestAppContext) {
+        let _one = crate::workspace::variants::tests::ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
+        cx.executor().allow_parking();
+        let dir = std::env::temp_dir().join(format!("ideae-warm-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sh = |script: &str| assert!(std::process::Command::new("bash").arg("-ec").arg(script).current_dir(&dir).status().unwrap().success(), "{script}");
+        sh("git init -q -b main repo; cd repo; git config user.email t@t; git config user.name t; mkdir src
+            printf '[package]\\nname = \"demo\"\\nversion = \"0.1.0\"\\nedition = \"2021\"\\n' > Cargo.toml
+            printf 'pub fn answer() -> u32 {\\n    42\\n}\\n' > src/lib.rs; printf 'notes\\n' > README.md; git add .; git commit -qm base
+            printf 'pub fn ask() -> u32 {\\n    answer()\\n}\\n' >> src/lib.rs; printf 'more\\n' >> README.md");
+        let repo = dir.join("repo").canonicalize().unwrap();
+        if crate::lsp::server_for(&repo.join("src/lib.rs")).is_err() {
+            eprintln!("no rust-analyzer here: skipped");
+            return;
+        }
+        // SAFETY: set before anything of the app reads them, one window at a time.
+        unsafe {
+            std::env::set_var("IDEAE_STATE", dir.join("state.json"));
+            std::env::set_var("IDEAE_NO_DAEMON", "1");
+        }
+        let saved = State { projects: vec![ProjectState { path: repo.clone(), ..Default::default() }], ..Default::default() };
+        std::fs::write(dir.join("state.json"), serde_json::to_string(&saved).unwrap()).unwrap();
+        crate::state::set_settings(crate::state::Settings { notifications: false, pr_status: false, ..Default::default() });
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            gpui_cn::init(cx);
+            crate::theme::init(cx);
+        });
+        let (handle, workspace) = cx.update(|cx| {
+            let bounds = Bounds { origin: Point::default(), size: size(px(1300.), px(800.)) };
+            let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
+            gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(Vec::new(), Some(None), None, window, cx))).expect("a test window")
+        });
+        cx.update_window(handle.into(), |_, window, cx| workspace.update(cx, |w, cx| w.open_main(0, window, cx))).unwrap();
+        let task: Entity<TaskView> = workspace.update(cx, |w, _| w.active_view().expect("the checkout in view"));
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while task.read_with(cx, |t, _| t.tree_files.is_empty() || t.light.is_some()) {
+            assert!(std::time::Instant::now() < until, "git not read in 60 s");
+            cx.run_until_parked();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        for _ in 0..50 {
+            cx.run_until_parked();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(!task.read_with(cx, |t, _| t.has_language_servers()), "not a review, none started");
+        task.update(cx, |t, cx| {
+            t.review = true;
+            t.warm_language_servers(cx);
+        });
+        while !task.read_with(cx, |t, _| t.has_language_servers()) {
+            assert!(std::time::Instant::now() < until, "no server started in 60 s");
+            cx.run_until_parked();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let files = task.read_with(cx, |t, _| t.tabs.iter().filter(|tab| matches!(tab.kind, super::TabKind::File(_))).count());
+        assert_eq!(files, 0, "started with no file open");
+        task.update(cx, |t, cx| {
+            t.put_language_servers_to_sleep(cx);
+            t.warm_language_servers(cx);
+        });
+        for _ in 0..50 {
+            cx.run_until_parked();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(!task.read_with(cx, |t, _| t.has_language_servers()), "asleep, none started");
         task.update(cx, |t, cx| t.shut_down(cx));
         cx.update_window(handle.into(), |_, window, _| window.remove_window()).ok();
         cx.run_until_parked();

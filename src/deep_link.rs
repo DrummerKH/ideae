@@ -39,6 +39,70 @@ pub fn parse(line: &str) -> Option<Asked> {
     ok.then_some(Asked::Ticket(key))
 }
 
+/// A file a `file://` link of a terminal's output points to (an OSC 8
+/// hyperlink), and its 1-based line if the link tells it: `#L12`,
+/// `#L12-L20`, `#12`, or `:12` (`:12:5`) at the end of the path. Its query
+/// and fragment are not of the path; an escaped `#` or `?` is. One naming
+/// this machine (`ls --hyperlink`'s) is of here.
+pub fn file_url_target(url: &str) -> Option<(std::path::PathBuf, Option<u32>)> {
+    let (rest, fragment) = url.split_once('#').map_or((url, None), |(rest, fragment)| (rest, Some(fragment)));
+    let rest = rest.split_once('?').map_or(rest, |(rest, _)| rest);
+    let local = match rest.strip_prefix("file://").and_then(|after| after.split_once('/')) {
+        Some((host, path)) if !host.is_empty() && is_this_host(host) => format!("file:///{path}"),
+        _ => rest.to_string(),
+    };
+    let path = file_url_path(&local)?;
+    // Windows: `file:///C:/x` is `C:/x`.
+    #[cfg(windows)]
+    let path = match path.to_str().and_then(|p| p.strip_prefix('/')) {
+        Some(drive) if drive.as_bytes().get(1) == Some(&b':') => std::path::PathBuf::from(drive),
+        _ => path,
+    };
+    let number = |text: &str| -> Option<u32> {
+        let digits: String = text.chars().take_while(char::is_ascii_digit).collect();
+        digits.parse().ok().filter(|&n| n > 0)
+    };
+    if let Some(line) = fragment.and_then(|f| number(f.strip_prefix('L').unwrap_or(f))) {
+        return Some((path, Some(line)));
+    }
+    // `name:12` or `name:12:5`, a name with no such end being taken whole.
+    let text = path.to_string_lossy().into_owned();
+    let mut parts = text.rsplitn(3, ':');
+    let (last, middle) = (parts.next(), parts.next());
+    let all_digits = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit());
+    let (cut, line) = match (last, middle) {
+        (Some(col), Some(line)) if all_digits(col) && all_digits(line) && parts.next().is_some() => (col.len() + line.len() + 2, number(line)),
+        (Some(line), _) if all_digits(line) => (line.len() + 1, number(line)),
+        _ => return Some((path, None)),
+    };
+    let kept = text.len().checked_sub(cut).and_then(|end| text.get(..end)).filter(|kept| !kept.is_empty())?;
+    Some((std::path::PathBuf::from(kept), line))
+}
+
+/// Whether a link's host is this machine: its whole name, or one of the two
+/// is the other's first part (`mac` and `mac.local`), not `mac.example.com`
+/// for `mac.local`.
+fn is_this_host(named: &str) -> bool {
+    static HERE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    let Some(here) = HERE.get_or_init(host_name) else { return false };
+    let short = |long: &str, short: &str| !short.contains('.') && long.split('.').next().is_some_and(|first| first.eq_ignore_ascii_case(short));
+    named.eq_ignore_ascii_case(here) || short(here, named) || short(named, here)
+}
+
+#[cfg(unix)]
+fn host_name() -> Option<String> {
+    let mut name = [0u8; 256];
+    // SAFETY: gethostname writes at most `len` bytes into `name`.
+    (unsafe { libc::gethostname(name.as_mut_ptr().cast(), name.len()) } == 0).then_some(())?;
+    let end = name.iter().position(|&b| b == 0).unwrap_or(name.len());
+    std::str::from_utf8(&name[..end]).ok().map(str::to_string).filter(|host| !host.is_empty())
+}
+
+#[cfg(not(unix))]
+fn host_name() -> Option<String> {
+    None
+}
+
 /// The path of a `file://` URL a launcher passes (`%U`), its escapes
 /// decoded as UTF-8 bytes: `file:///home/u/%D0%BF%D1%80`, `file://localhost/x`.
 /// Another machine's (`file://host/x`) is none of ours.
@@ -206,6 +270,35 @@ mod tests {
         assert_eq!(path("file:///a/50%").as_deref(), Some("/a/50%"));
         assert_eq!(path("file://elsewhere/a"), None);
         assert_eq!(path("/home/u/app"), None);
+    }
+
+    #[test]
+    fn a_terminal_s_file_link() {
+        let target = |s: &str| file_url_target(s).map(|(p, line)| (p.to_string_lossy().into_owned(), line));
+        let at = |p: &str, line: Option<u32>| Some((p.to_string(), line));
+        let cyrillic = "file:///home/u/%D0%BF%D1%80%D0%BE%D0%B5%D0%BA%D1%82/My%20Test.php";
+        assert_eq!(target(cyrillic), at("/home/u/проект/My Test.php", None));
+        assert_eq!(target(&format!("{cyrillic}#L12")), at("/home/u/проект/My Test.php", Some(12)));
+        assert_eq!(target(&format!("{cyrillic}#L12-L20")), at("/home/u/проект/My Test.php", Some(12)));
+        assert_eq!(target(&format!("{cyrillic}#7")), at("/home/u/проект/My Test.php", Some(7)));
+        assert_eq!(target("file:///a/b.php:12"), at("/a/b.php", Some(12)));
+        assert_eq!(target("file:///a/b.php%3A12"), at("/a/b.php", Some(12)));
+        assert_eq!(target("file:///a/b.php:12:5"), at("/a/b.php", Some(12)));
+        assert_eq!(target("file:///a/b.php?x=1#L3"), at("/a/b.php", Some(3)));
+        assert_eq!(target("file:///a/c%23%3Fd.md"), at("/a/c#?d.md", None));
+        assert_eq!(target("file:///a/dir/"), at("/a/dir/", None));
+        assert_eq!(target("file:///a/b.php#top"), at("/a/b.php", None));
+        assert_eq!(target("file:///a/v:2:x"), at("/a/v:2:x", None));
+        assert_eq!(target("file:///12"), at("/12", None));
+        assert_eq!(target("file://elsewhere/a.php"), None);
+        if let Some(here) = super::host_name() {
+            assert_eq!(target(&format!("file://{here}/a/b.php#L2")), at("/a/b.php", Some(2)), "this machine named");
+            let first = here.split('.').next().unwrap_or(&here);
+            assert_eq!(target(&format!("file://{first}/a/b.php")), at("/a/b.php", None), "by its first part");
+            if here.contains('.') {
+                assert_eq!(target(&format!("file://{first}.elsewhere.example/a/b.php")), None, "another machine of that first part");
+            }
+        }
     }
 
     #[cfg(unix)]

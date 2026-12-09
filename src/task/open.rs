@@ -417,6 +417,75 @@ impl TaskView {
         }
     }
 
+    /// Starts, ahead of a file opened, a review's servers of the languages of the files its request changed (at
+    /// most three): when the task is opened and when its agent ends a turn while it is in view. A review's code is
+    /// read next; another task's files may never be opened, and its servers start with the first. Not asleep,
+    /// off, under power saving or for a task on another machine; a server so started is as one just used.
+    pub fn warm_language_servers(&mut self, cx: &mut Context<Self>) {
+        let saving = lsp::POWER_SAVING.load(std::sync::atomic::Ordering::Relaxed);
+        if !self.visible || !self.review || self.lsp_asleep || self.lsp_off || saving || crate::hosts::is_remote(&self.root) {
+            return;
+        }
+        // What it changed is known once git has been read in full: not before the first refresh, nor while the
+        // last was one of a task out of view (no branch diff read).
+        if self.tree_files.is_empty() || self.light.is_some() {
+            self.lsp_warm_pending = true;
+            return;
+        }
+        // The files changed, not committed or committed on the branch, one of each extension (a name without one):
+        // a server is found by a file's path, and one not installed is looked for once.
+        let mut kinds = std::collections::HashSet::new();
+        let changed: Vec<PathBuf> = self
+            .file_states
+            .keys()
+            .map(String::as_str)
+            .chain(self.branch_diff.iter().map(|f| f.path().as_ref()))
+            .map(std::path::Path::new)
+            .filter(|path| kinds.insert(path.extension().or(path.file_name())))
+            .map(|path| self.root.join(path))
+            .collect();
+        if changed.is_empty() {
+            return;
+        }
+        let (servers, root) = (self.lsp.clone(), self.root.clone());
+        cx.spawn(async move |this, cx| {
+            let warmed = cx
+                .background_spawn(crate::procs::on_thread(move || {
+                    let (mut tried, mut warmed): (Vec<&'static str>, Vec<(&'static str, PathBuf)>) = (Vec::new(), Vec::new());
+                    for at in changed {
+                        if tried.len() >= 3 {
+                            break;
+                        }
+                        let Ok(spec) = lsp::server_for(&at) else { continue };
+                        // One that indexes no project is up in under a second, and let go of a minute after its
+                        // last file: not started ahead.
+                        if lsp::starts_at_once(&spec.program) || tried.contains(&spec.program) {
+                            continue;
+                        }
+                        tried.push(spec.program);
+                        if let Ok(found) = servers.server_for(&root, &at) {
+                            warmed.push((found.program, found.project));
+                        }
+                    }
+                    warmed
+                }))
+                .await;
+            let _ = this.update(cx, |this, _| {
+                // Put to sleep or turned off while they started: one started after that is let go of too.
+                if this.lsp_asleep || this.lsp_off || lsp::POWER_SAVING.load(std::sync::atomic::Ordering::Relaxed) {
+                    this.lsp.clear();
+                    this.lsp_unused.clear();
+                    return;
+                }
+                // As one just used: its idle time starts now.
+                for key in warmed {
+                    this.lsp_unused.remove(&key);
+                }
+            });
+        })
+        .detach();
+    }
+
     /// Gives an open file its language server: found and started off the
     /// UI thread (the project's directory looked for, a process started),
     /// put to use here once there. `content` is the file's text to open it

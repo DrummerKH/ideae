@@ -449,6 +449,11 @@ all: what is removed stays under `refs/ideae/variants` for two weeks.
   proc-macro server and two threads for its first read, TypeScript with one
   tsserver and no typings downloaded, jdtls with a heap of at most 2 GB, and
   each with two of glibc's malloc arenas rather than one per thread.
+- A review's servers start before a file is opened, those of the languages
+  its request changed: when you open the review and when its agent ends a
+  turn in view, so the project is indexed by the time you read its code (not
+  under power saving, nor for a task on another machine). Another task's
+  start with its first file.
 - Types and parameter names from the server are shown in the code where it
   has them (most of the above; intelephense only with a licence).
 - With a language server: completion as you type, problems underlined (F2
@@ -668,8 +673,10 @@ requests to start from. While presenting, a request as it went is not shown.
 
 Terminals are built on libghostty-vt; Ctrl+click on paths, `file:line`, class
 and function names opens them in the editor; a folder written as one
-(`dir/`, `~/x`, `./x`, `/x/y`) opens in the system's file manager. They live in a daemon, so the
-agents keep running when the window restarts.
+(`dir/`, `~/x`, `./x`, `/x/y`) opens in the system's file manager. A
+`file://` link a program prints (Claude Code's, as a hyperlink) opens its
+file in the editor too, at the line it names (`#L12`, `:12`). They live in a
+daemon, so the agents keep running when the window restarts.
 
 Browser tabs are headless Chrome streamed into a tab, with as many pixels
 as the window's screen has (the Chrome installed, else Chromium, Edge or

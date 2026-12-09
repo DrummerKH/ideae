@@ -1652,6 +1652,7 @@ impl Workspace {
                 t.wake_agent(window, cx);
             }
             t.set_visible(true, window, cx);
+            t.warm_language_servers(cx);
             // Shown on a question's or a file's tab, what its agent did waits for its own.
             if t.agent_in_sight(crate::task::Who::Main) || t.agentless() {
                 t.unseen = false;
@@ -3128,6 +3129,8 @@ impl Workspace {
                 t.deliver_queued(crate::task::Who::Main, window, cx);
                 t.reload_own_pages(cx);
                 t.recheck_review(cx);
+                // In view, what it did is looked at next: a review's language servers index the project now.
+                t.warm_language_servers(cx);
             }
             (said != (t.agent.said.clone(), t.agent.asks.clone()), looping)
         });
