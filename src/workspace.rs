@@ -755,6 +755,8 @@ impl Workspace {
             // A restart leaves the daemon's terminals running for the next
             // window; any other quit ends them with everything else.
             cx.on_app_quit(|this: &mut Self, cx| {
+                // First, whatever comes after: a window started meanwhile opens the same profiles.
+                let browsers = std::thread::spawn(crate::browser::quit);
                 this.save(cx);
                 // Its changes to other machines' projects there before their links close.
                 crate::machine::flush_remote(std::time::Duration::from_secs(3));
@@ -806,7 +808,7 @@ impl Workspace {
                     }
                 }
                 crate::procs::end_child_sessions();
-                crate::browser::quit();
+                let _ = browsers.join();
                 crate::predict::quit();
                 crate::db::quit();
                 crate::procs::end_if_stuck();
@@ -4107,10 +4109,21 @@ impl Workspace {
         self.save(cx);
         self.keep_terminals = true;
         cx.spawn_in(window, async move |this, cx| {
-            let started = cx.background_spawn(crate::procs::on_thread(crate::desktop::spawn_again)).await;
+            // The new window's tabs open these Chromes' profiles: closed before it starts.
+            let started = cx
+                .background_spawn(crate::procs::on_thread(|| {
+                    crate::browser::quit();
+                    crate::desktop::spawn_again()
+                }))
+                .await;
             let _ = this.update_in(cx, |this, window, cx| match started {
                 Ok(()) => cx.quit(),
                 Err(e) => {
+                    // Their Chromes were closed for the window that did not come: the pages open again as they are shown.
+                    crate::browser::resume();
+                    for view in this.views() {
+                        view.update(cx, |t, cx| t.put_pages_to_sleep(cx));
+                    }
                     this.keep_terminals = false;
                     this.restarting = false;
                     cx.notify();

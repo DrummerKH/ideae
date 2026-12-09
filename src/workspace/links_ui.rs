@@ -62,7 +62,7 @@ impl Workspace {
         }
         self.switch(path, window, cx);
         match self.find(path).and_then(|(pi, ti)| self.projects[pi].tasks[ti].view.clone()) {
-            Some(view) => view.update(cx, |t, cx| t.open_user_browser(url, window, cx)),
+            Some(view) => view.update(cx, |t, cx| t.show_page(url, true, window, cx)),
             // Not open (its host away): the system's browser, not nothing.
             None => cx.open_url(url),
         }

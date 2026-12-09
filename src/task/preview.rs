@@ -363,9 +363,9 @@ impl FileView {
                 .xsmall()
                 .ghost()
                 .label("Open in Web tab")
-                .tooltip("The page as the browser shows it, as saved, in a new tab")
+                .tooltip("The page as the browser shows it, as saved, in a Web tab")
                 .on_click(move |_, window, cx| {
-                    let _ = task.update(cx, |t, cx| t.open_browser(&url, window, cx));
+                    let _ = task.update(cx, |t, cx| t.show_page(&url, false, window, cx));
                 })
                 .into_any_element(),
         )

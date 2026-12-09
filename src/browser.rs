@@ -87,6 +87,19 @@ pub fn set_user_mark(project: &Path, mark: UserMark) {
     USER_MARKS.write().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Default::default).insert(project.to_path_buf(), mark);
 }
 
+/// A tab at `shown` has the page `asked` for: the same address but for its
+/// fragment and a last slash, or one a step under it (a request's Files, a
+/// query of its own); not every page of a site for its first.
+pub fn same_page(shown: &str, asked: &str) -> bool {
+    let plain = |url: &str| url.split('#').next().unwrap_or_default().trim_end_matches('/').to_string();
+    let (shown, asked) = (plain(shown), plain(asked));
+    let step = |rest: &str| match rest.strip_prefix('/') {
+        Some(segment) => !segment.is_empty() && !segment.contains('/'),
+        None => rest.starts_with('?'),
+    };
+    !asked.is_empty() && shown.strip_prefix(asked.as_str()).is_some_and(|rest| rest.is_empty() || (!asked.contains('?') && step(rest)))
+}
+
 /// The browser of the project a task's root is of; the shared one when its project is not known.
 pub fn user_mark(root: &Path) -> UserMark {
     let project = crate::project_config::project_of(root);
@@ -502,10 +515,70 @@ fn task_profile(root: &Path) -> Result<PathBuf> {
     Ok(dir)
 }
 
-/// The owner's Chrome, started on first use, or again when it ended.
-fn chrome(owner: &Owner) -> Result<Arc<Chrome>> {
+/// Set as the app quits: its Chromes are closed, and none starts after.
+static QUITTING: AtomicBool = AtomicBool::new(false);
+
+/// The Chrome that has a profile open, as Chrome writes it in its lock
+/// (`host-pid`), while a Chrome of that number lives: another window's,
+/// one a window of before left, or ours of before still ending.
+#[cfg(unix)]
+fn profile_holder(profile: &Path) -> Option<u32> {
+    let lock = std::fs::read_link(profile.join("SingletonLock")).ok()?;
+    let pid: i32 = lock.to_string_lossy().rsplit('-').next()?.parse().ok()?;
+    // SAFETY: signal 0 only asks whether the process is there.
+    if pid <= 0 || unsafe { libc::kill(pid, 0) } != 0 {
+        return None;
+    }
+    // A number taken again since by another program: the lock is stale.
+    let out = crate::procs::command("ps").args(["-o", "comm=", "-p", &pid.to_string()]).stderr(Stdio::null()).output().ok()?;
+    let name = String::from_utf8_lossy(&out.stdout).to_lowercase();
+    ["chrom", "edge", "brave"].iter().any(|n| name.contains(n)).then_some(pid as u32)
+}
+
+#[cfg(not(unix))]
+fn profile_holder(_: &Path) -> Option<u32> {
+    None
+}
+
+/// The owner's Chrome, started on first use, or again when it ended. A
+/// profile another Chrome has open is waited for until it ends, however
+/// long: `waiting` is told which one (none once it is free), and ends the
+/// wait by saying the page is no longer wanted.
+fn chrome(owner: &Owner, waiting: &mut dyn FnMut(Option<u32>) -> bool) -> Result<Arc<Chrome>> {
     let slot = slot(owner);
+    // Waited for with the slot free: its other pages wait each with their own word, a Pause is not held up.
+    let profile = match owner {
+        Owner::Task(root) => Some(profile_of(root)),
+        Owner::User(browser) => Some(user_profile_path(browser)),
+        Owner::Pictures => None,
+    };
+    let mut held_by = None;
+    loop {
+        if QUITTING.load(Ordering::SeqCst) {
+            return Err(anyhow!("ideae is quitting"));
+        }
+        let ours = slot.chrome.lock().unwrap().as_ref().filter(|c| c.alive()).cloned();
+        let holder = if ours.is_some() { None } else { profile.as_deref().and_then(profile_holder) };
+        match holder {
+            Some(pid) if waiting(Some(pid)) => held_by = Some(pid),
+            Some(pid) => return Err(anyhow!("Chrome {pid} has this browser's profile open")),
+            None => {
+                if held_by.is_some() {
+                    waiting(None);
+                }
+                if let Some(chrome) = ours {
+                    return Ok(chrome);
+                }
+                break;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
     let mut held = slot.chrome.lock().unwrap();
+    // Not after quit() took what the slot held.
+    if QUITTING.load(Ordering::SeqCst) {
+        return Err(anyhow!("ideae is quitting"));
+    }
     if let Some(chrome) = held.as_ref().filter(|c| c.alive()) {
         return Ok(chrome.clone());
     }
@@ -841,7 +914,9 @@ fn wake_on_call(root: PathBuf, slot: Arc<Slot>) {
         // Counted while the call is carried: ended under it, a Chrome still
         // held here would keep the port, and the next tab start another on its profile.
         let open = OpenPage::new(&owner);
-        let Ok(chrome) = chrome(&owner) else { return };
+        // An agent's call is not held long: refused, it asks again.
+        let called = Instant::now();
+        let Ok(chrome) = chrome(&owner, &mut |_| called.elapsed() < Duration::from_secs(20)) else { return };
         let Ok(server) = TcpStream::connect(("127.0.0.1", chrome.port)) else { return };
         let (Ok(client_back), Ok(server_back)) = (client.try_clone(), server.try_clone()) else { return };
         let carry = |mut from: TcpStream, mut to: TcpStream| {
@@ -859,6 +934,7 @@ fn wake_on_call(root: PathBuf, slot: Arc<Slot>) {
 /// Ends every Chrome as the app quits: nothing else does where a child is
 /// not told of its parent's end (macOS), and its idle time is a minute.
 pub fn quit() {
+    QUITTING.store(true, Ordering::SeqCst);
     let Some(slots) = SLOTS.get() else { return };
     let slots: Vec<Arc<Slot>> = slots.lock().map(|s| s.values().cloned().collect()).unwrap_or_default();
     // Each closes on its own thread, whoever else holds it (a page's thread):
@@ -871,6 +947,30 @@ pub fn quit() {
     for closed in closing {
         let _ = closed.join();
     }
+}
+
+/// The Chrome that has the owner's profile open, ended at the user's word:
+/// only while it still has (its number not another program's since).
+fn end_holder(owner: &Owner, pid: u32) {
+    let profile = match owner {
+        Owner::Task(root) => profile_of(root),
+        Owner::User(browser) => user_profile_path(browser),
+        Owner::Pictures => return,
+    };
+    std::thread::spawn(move || {
+        if profile_holder(&profile) == Some(pid) {
+            #[cfg(unix)]
+            // SAFETY: a signal to the Chrome the user chose, still the profile's.
+            unsafe {
+                libc::kill(pid as i32, libc::SIGTERM);
+            }
+        }
+    });
+}
+
+/// Chromes start again: a restart that did not happen.
+pub fn resume() {
+    QUITTING.store(false, Ordering::SeqCst);
 }
 
 /// What a user's Chrome has for a task: the pages its tabs' pages opened, their downloads.
@@ -1290,6 +1390,8 @@ enum In {
     Select(SelectMenu),
     Picker(Picker),
     Problem(String),
+    /// Another Chrome has the profile open: the page waits for it to end.
+    Waiting(Option<u32>),
     /// A page of the user's browser asked for a passkey or a security key, and was refused.
     Passkey,
     Closed,
@@ -1786,7 +1888,14 @@ fn problem(method: &str, params: &Value) -> Option<String> {
 
 fn run_page(owner: Owner, source: Source, in_tx: &async_channel::Sender<In>, out_rx: mpsc::Receiver<Out>, ask: mpsc::Sender<Out>) -> Result<()> {
     let open = OpenPage::new(&owner);
-    let chrome = chrome(&owner)?;
+    let mut told = None;
+    let chrome = chrome(&owner, &mut |pid| {
+        if told != Some(pid) {
+            told = Some(pid);
+            let _ = in_tx.send_blocking(In::Waiting(pid));
+        }
+        !in_tx.is_closed()
+    })?;
     let mut socket = connect(&chrome)?;
     let mut aside = Vec::new();
 
@@ -2161,7 +2270,7 @@ fn write_page(
 /// thread.
 pub fn shot(url: &str, width: u32, height: u32, out: &std::path::Path) -> Result<()> {
     let _open = OpenPage::new(&Owner::Pictures);
-    let chrome = chrome(&Owner::Pictures)?;
+    let chrome = chrome(&Owner::Pictures, &mut |_| true)?;
     let mut socket = connect(&chrome)?;
     let mut aside = Vec::new();
     let target = socket.call("Target.createTarget", json!({ "url": "about:blank" }), &mut aside)?;
@@ -2764,6 +2873,8 @@ pub struct BrowserView {
     port: Option<u16>,
     frame: Option<Arc<RenderImage>>,
     error: Option<String>,
+    /// The Chrome whose end the page waits for.
+    waiting_for: Option<u32>,
     focus: FocusHandle,
     /// Where the page is drawn, for mapping the pointer, and the size the
     /// page was last told, to resize it only on change.
@@ -3101,6 +3212,7 @@ impl BrowserView {
             port: None,
             frame: None,
             error: None,
+            waiting_for: None,
             focus: cx.focus_handle(),
             bounds: Default::default(),
             sent_size: Default::default(),
@@ -3172,6 +3284,8 @@ impl BrowserView {
 
     fn wake(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.asleep = false;
+        // What its page of before ended with is not this one's.
+        self.error = None;
         let url = if self.url.is_empty() { "about:blank".to_string() } else { self.url.to_string() };
         let (out, frames) = Self::attach(Source::Url(url), self.owner.clone(), window, cx);
         (self.out, self._frames) = (out, frames);
@@ -3201,6 +3315,7 @@ impl BrowserView {
         match message {
             In::Frame(..) => {}
             In::Ready { port, target, major } => {
+                self.waiting_for = None;
                 // The user's Chrome has none: no DevTools served from one.
                 if let Some(root) = &self.task_root {
                     note_task_page(&self.owner, &target, root);
@@ -3286,7 +3401,11 @@ impl BrowserView {
                 self.problems.push(text);
             }
             In::Closed => cx.emit(BrowserEvent::Closed),
-            In::Error(e) => self.error = Some(e),
+            In::Waiting(pid) => self.waiting_for = pid,
+            In::Error(e) => {
+                self.waiting_for = None;
+                self.error = Some(e);
+            }
         }
     }
 
@@ -4950,6 +5069,22 @@ impl Render for BrowserView {
                         }))),
                 )
             })
+            .when_some(self.waiting_for, |this, pid| {
+                this.child(
+                    h_flex()
+                        .px_3()
+                        .py_1()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(format!("Another Chrome (process {pid}) has this browser's profile open, as a window of ideae of before or another one does: the page opens once it ends.")),
+                        )
+                        .child(Button::new("waiting-end").xsmall().ghost().label("End it").tooltip("Its pages close wherever they are shown").on_click(cx.listener(move |this, _, _, _| end_holder(&this.owner, pid)))),
+                )
+            })
             .when_some(self.error.clone(), |this, error| {
                 this.child(
                     h_flex()
@@ -5042,6 +5177,58 @@ mod tests {
     /// Ctrl, Meta (Cmd) on macOS.
     const NEW_TAB: u32 = if cfg!(target_os = "macos") { 4 } else { 2 };
     use super::*;
+
+    /// A profile's lock names a Chrome while that Chrome lives; not a program that took its number since.
+    #[cfg(unix)]
+    #[std::prelude::v1::test]
+    fn a_profile_is_held_by_the_chrome_of_its_lock() {
+        let dir = std::env::temp_dir().join(format!("ideae-holder-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sleep = crate::procs::which("sleep").unwrap();
+        // A copy, named so to ps on every system (a link is its target's name on macOS).
+        let chrome = dir.join("chrome-stand-in");
+        std::fs::copy(&sleep, &chrome).unwrap();
+        let lock = dir.join("SingletonLock");
+        let held = |program: &Path| {
+            // The copy just written is held open a moment by any fork of another test's thread until it execs.
+            let started = Instant::now();
+            let mut child = loop {
+                match std::process::Command::new(program).arg("30").spawn() {
+                    Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && started.elapsed() < Duration::from_secs(10) => std::thread::sleep(Duration::from_millis(20)),
+                    spawned => break spawned.unwrap(),
+                }
+            };
+            let _ = std::fs::remove_file(&lock);
+            std::os::unix::fs::symlink(format!("some-host-name-{}", child.id()), &lock).unwrap();
+            let holder = profile_holder(&dir);
+            child.kill().unwrap();
+            child.wait().unwrap();
+            (child.id(), holder, profile_holder(&dir))
+        };
+        let (pid, while_alive, after) = held(&chrome);
+        assert_eq!(while_alive, Some(pid));
+        assert_eq!(after, None);
+        let (_, other, _) = held(&sleep);
+        assert_eq!(other, None, "a lock's number taken by another program");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[std::prelude::v1::test]
+    fn a_tab_has_the_page_asked_for_or_one_under_it() {
+        let pr = "https://github.com/o/r/pull/61";
+        assert!(same_page(pr, pr));
+        assert!(same_page("https://github.com/o/r/pull/61/", pr));
+        assert!(same_page("https://github.com/o/r/pull/61#issuecomment-1", pr));
+        assert!(same_page("https://github.com/o/r/pull/61/files", pr));
+        assert!(same_page("https://github.com/o/r/pull/61?w=1", pr));
+        assert!(!same_page("https://github.com/o/r/pull/612", pr));
+        assert!(!same_page("https://github.com/o/r/pull", pr));
+        assert!(!same_page(pr, "https://github.com/o/r"), "a site's first page is not every page of it");
+        assert!(!same_page("https://example.com/?a=1&b=2", "https://example.com/?a=1"));
+        assert!(same_page("https://example.com/?a=1", "https://example.com/?a=1"));
+        assert!(!same_page("about:blank", ""));
+    }
 
     /// Ends the pictures' Chrome however a test ends: on macOS nothing else does.
     /// Ends the owner's Chrome as a test ends, failed or not, and only then

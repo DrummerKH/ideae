@@ -279,3 +279,16 @@ fn a_prompt_said_again_made_a_snippet_a_skill_a_name() {
         }
     }
 }
+
+#[test]
+fn a_page_s_tab_is_found_by_any_address() {
+    let all = places(TEXT);
+    for &at in &all {
+        let (head, tail) = (TEXT.get(..at).unwrap(), TEXT.get(at..).unwrap());
+        let asked = format!("https://пример.рф/{head}");
+        crate::browser::same_page(&format!("{asked}#{tail}"), &asked);
+        crate::browser::same_page(&format!("https://пример.рф/{tail}/"), &asked);
+        crate::browser::same_page(&asked, &format!("https://пример.рф/{tail}?{head}#🎉"));
+    }
+    assert!(crate::browser::same_page("https://пример.рф/страница/файлы", "https://пример.рф/страница#якорь"));
+}

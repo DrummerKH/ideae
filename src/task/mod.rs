@@ -1669,11 +1669,28 @@ impl TaskView {
         .detach();
     }
 
+    /// `url` in the tab of the user's browser (`user`) or the task's that
+    /// has it already, one gone further in too (a request's Files); else a new tab.
+    pub fn show_page(&mut self, url: &str, user: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let open = self.tabs.iter().position(|tab| matches!(&tab.kind, TabKind::Browser(v) if v.read(cx).is_user() == user && crate::browser::same_page(&v.read(cx).url(), url)));
+        match open {
+            Some(ix) => {
+                // A file shown as saved now; a place in the page (a comment's anchor) gone to.
+                if let (TabKind::Browser(view), true) = (&self.tabs[ix].kind, !user || url.contains('#')) {
+                    view.update(cx, |v, _| v.go(url));
+                }
+                self.activate(ix, window, cx)
+            }
+            None if user => self.open_user_browser(url, window, cx),
+            None => self.open_browser(url, window, cx),
+        }
+    }
+
     /// A link of the task's: in a tab of the user's own browser where its
     /// settings say so, else the system's browser.
     pub fn open_link(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
         if crate::browser::opens_in_tab(&self.root, url) {
-            self.open_user_browser(url, window, cx);
+            self.show_page(url, true, window, cx);
         } else {
             cx.open_url(url);
         }
