@@ -19,6 +19,28 @@ pub struct ShowView(pub usize);
 #[action(namespace = ideae_task, no_json)]
 pub struct ShowSidePanel(pub usize);
 
+/// How an editor shows its text, as the settings and the file's kind ask.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct EditorLook {
+    pub line_numbers: bool,
+    pub indent_guides: bool,
+    pub whitespace: bool,
+    pub wrap: bool,
+    pub minimap: bool,
+}
+
+impl EditorLook {
+    pub(super) fn now(path: &std::path::Path) -> Self {
+        crate::state::with_settings(|s| EditorLook {
+            line_numbers: s.line_numbers,
+            indent_guides: s.indent_guides,
+            whitespace: s.show_whitespace,
+            wrap: s.wraps(path),
+            minimap: s.minimap,
+        })
+    }
+}
+
 pub struct FileView {
     /// When it was last drawn, or seen shown: one unseen a while lets go of
     /// its syntax tree ([`TaskView::rest_unseen_files`]).
@@ -57,6 +79,9 @@ pub struct FileView {
     pub(super) _reload: Task<()>,
     /// Blame shown by every line, in the gutter; made from `blame` once.
     pub(super) annotate: bool,
+    /// How its editor shows the text, as last applied: a setting changed is applied at the next frame.
+    pub(super) look: EditorLook,
+    pub(super) minimap: super::minimap::Minimap,
     pub(super) annotations: Option<Rc<gpui_kit::base::input::GutterNotes>>,
     /// The line whose annotation the pointer is on, and where it is.
     pub(super) blame_hover: Option<(usize, Point<Pixels>)>,
@@ -587,8 +612,32 @@ impl FileView {
         }
     }
 
+    /// Its editor shows the text as `look` says.
+    pub(super) fn apply_look(&mut self, look: EditorLook, window: &mut Window, cx: &mut Context<Self>) {
+        let old = std::mem::replace(&mut self.look, look);
+        self.editor.update(cx, |e, cx| {
+            // The gutter stays without its numbers: blame of every line, bookmarks and its menu are in it.
+            if old.line_numbers != look.line_numbers {
+                e.set_numbers_hidden(!look.line_numbers, cx);
+            }
+            if old.indent_guides != look.indent_guides {
+                e.set_indent_guides(look.indent_guides, window, cx);
+            }
+            if old.whitespace != look.whitespace {
+                e.set_show_whitespaces(look.whitespace, window, cx);
+            }
+            if old.wrap != look.wrap {
+                e.set_soft_wrap(look.wrap, window, cx);
+            }
+        });
+        if !look.minimap {
+            self.minimap = Default::default();
+        }
+        cx.notify();
+    }
+
     pub(super) fn render_blame(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.dirty || crate::state::with_settings(|s| s.blame_at_line_end) {
+        if self.dirty || crate::state::with_settings(|s| s.blame_at_line_end || !s.line_blame) {
             return None;
         }
         let info = self.blame.get(self.cursor_line as usize)?.clone()?;
@@ -1314,13 +1363,86 @@ impl FileView {
                     ))
                 })
             })
+            .child(self.render_view_buttons(cx))
             .into_any_element()
+    }
+
+    /// Find in the file, and how its editor shows it: line numbers, wrapping, blame, the map beside it.
+    fn render_view_buttons(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        use crate::menu::{Switch, Toggle, ToggleWrap};
+        let editor = self.editor.clone();
+        let file = cx.weak_entity();
+        let kind = crate::state::wrap_kind(&self.path);
+        let annotating = self.annotate;
+        let muted = cx.theme().muted_foreground;
+        let mark = |path: &'static str| svg().path(path).size(px(14.)).text_color(muted);
+        h_flex()
+            .flex_none()
+            .gap_0p5()
+            .child(
+                Button::new("file-find")
+                    .xsmall()
+                    .ghost()
+                    .child(mark("side-icons/search.svg"))
+                    .tooltip(format!("Find in the file ({})", crate::keys::label("ctrl-f")))
+                    .on_click(move |_, window, cx| {
+                        let handle = editor.read(cx).focus_handle(cx);
+                        handle.focus(window, cx);
+                        window.dispatch_action(Box::new(gpui_kit::component::input::Search), cx);
+                    }),
+            )
+            .child(
+                Button::new("file-view")
+                    .xsmall()
+                    .ghost()
+                    .child(mark("side-icons/sliders-horizontal.svg"))
+                    .tooltip("How the editor shows the file")
+                    .dropdown_menu_with_anchor(gpui_kit::Anchor::TopRight, move |menu, _, _| {
+                        use gpui_kit::component::menu::PopupMenuItem;
+                        let s = crate::state::settings();
+                        let switch = |label: &str, on: bool, what: Switch| {
+                            PopupMenuItem::new(label.to_string()).checked(on).on_click(move |_, window, cx| window.dispatch_action(Box::new(Toggle(what)), cx))
+                        };
+                        let wrap_kind = kind.clone();
+                        let wrap_label = if kind.is_empty() { "Wrap Long Lines (files without an extension)".to_string() } else { format!("Wrap Long Lines (.{kind} files)") };
+                        let blame = |label: &str, on: bool, line: bool, at_end: bool| {
+                            PopupMenuItem::new(label.to_string()).checked(on).on_click(move |_, window, cx| {
+                                let now = crate::state::settings();
+                                if now.line_blame != line {
+                                    window.dispatch_action(Box::new(Toggle(Switch::LineBlame)), cx);
+                                }
+                                if line && now.blame_at_line_end != at_end {
+                                    window.dispatch_action(Box::new(Toggle(Switch::BlameAtLineEnd)), cx);
+                                }
+                            })
+                        };
+                        let file = file.clone();
+                        menu.item(switch("Line Numbers", s.line_numbers, Switch::LineNumbers))
+                            .item(PopupMenuItem::new(wrap_label).checked(s.wrap_kinds.contains(&kind)).on_click(move |_, window, cx| window.dispatch_action(Box::new(ToggleWrap(wrap_kind.clone())), cx)))
+                            .item(switch("Minimap", s.minimap, Switch::Minimap))
+                            .item(switch("Indent Guides", s.indent_guides, Switch::IndentGuides))
+                            .item(switch("Spaces and Tabs", s.show_whitespace, Switch::ShowWhitespace))
+                            .item(switch("Type Hints", s.inlay_hints, Switch::TypeHints))
+                            .separator()
+                            .label("Who changed the line")
+                            .item(blame("Off", !s.line_blame, false, false))
+                            .item(blame("In the Header", s.line_blame && !s.blame_at_line_end, true, false))
+                            .item(blame("At the Line's End", s.line_blame && s.blame_at_line_end, true, true))
+                            .item(PopupMenuItem::new("Every Line, Beside Its Number").checked(annotating).on_click(move |_, _, cx| {
+                                let _ = file.update(cx, |f, cx| f.toggle_blame(cx));
+                            }))
+                    }),
+            )
     }
 }
 
 impl Render for FileView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.drawn_at = std::time::Instant::now();
+        let look = EditorLook::now(&self.path);
+        if look != self.look {
+            cx.defer_in(window, move |this, window, cx| this.apply_look(look, window, cx));
+        }
         let veil = self.veiled && crate::workspace::present::on() && crate::state::with_settings(|s| s.present_veil);
         let warning = hsla(0.08, 0.9, 0.55, 1.);
         v_flex()
@@ -1424,6 +1546,7 @@ impl Render for FileView {
             .when(!veil, |this| {
                 let look = if self.preview_kind().is_some() { self.preview.look } else { super::preview::Look::Code };
                 let preview = (look != super::preview::Look::Code).then(|| self.render_preview(window, cx));
+                let minimap = self.render_minimap(cx);
                 if look == super::preview::Look::Preview {
                     return this.children(preview);
                 }
@@ -1470,6 +1593,7 @@ impl Render for FileView {
                         }
                     }))
                     .child(crate::zoom::wheel(crate::zoom::Kind::Editor)).child(
+                    h_flex().size_full().child(
                     Editor::new(&self.editor)
                         // Replaces the built-in menu, so its items are listed again.
                         .context_menu({
@@ -1529,8 +1653,12 @@ impl Render for FileView {
                         .bordered(false)
                         .p_0()
                         .h_full()
+                        .flex_1()
+                        .min_w_0()
                         .font_family(cx.theme().mono_font_family.clone())
                         .text_size(crate::zoom::size(crate::zoom::Kind::Editor, cx)),
+                    )
+                    .children(minimap),
                 ),
                 )
                 .when_some(kind.zip(preview), |split, (kind, preview)| {

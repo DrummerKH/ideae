@@ -592,6 +592,7 @@ impl Workspace {
         match asked {
             Asked::Closed(n) => self.close_question(&root, *n, window, cx),
             Asked::ToTask(n) => self.question_to_task(&root, *n, window, cx),
+            Asked::Renamed(n) => self.rename_question_dialog(&root, *n, window, cx),
             Asked::Seen(n) => {
                 if let Some(q) = self.entry_mut(&root).and_then(|e| e.questions.iter_mut().find(|q| q.id == *n)) {
                     q.unread = false;

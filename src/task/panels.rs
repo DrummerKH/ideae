@@ -102,7 +102,6 @@ impl TaskView {
         };
         // Air: the task's own, each a tab as the open ones, then a line of the frame's color: what is open after it.
         let frame = crate::theme::air_frame(cx);
-        let context_on_tab = crate::state::with_settings(|s| s.context_on_tab);
         let task_block = (look.tab_heads && !views.is_empty()).then(|| {
             h_flex()
                 .id("task-views")
@@ -116,14 +115,13 @@ impl TaskView {
                     let (id, front, label) = (tab.id, shown == Some(tab.id), self.tab_label(tab));
                     let menu_tab = self.menu_tab.clone();
                     let content: AnyElement = if tab.agent == Some(Who::Main) {
-                        let (root, who, fill) = (self.root.clone(), self.agent.session_ref(), self.context_fill);
+                        let (root, who) = (self.root.clone(), self.agent.session_ref());
                         let asleep = matches!(tab.kind, TabKind::Asleep);
                         h_flex()
                             .id("agent-usage")
                             .gap_1p5()
                             .when(asleep, |agent| agent.text_color(cx.theme().muted_foreground))
                             .child(label.clone())
-                            .when(fill > 0. && context_on_tab, |agent| agent.child(crate::sidebar::context_dial(fill, px(12.), cx)))
                             .tooltip(move |_, cx| cx.new(|cx| crate::usage::UsageTooltip::new(root.clone(), who.clone(), cx)).into())
                             .into_any_element()
                     } else {
@@ -325,14 +323,11 @@ impl TaskView {
                 let item = if tab.agent == Some(Who::Main) {
                     let root = self.root.clone();
                     let who = self.agent.session_ref();
-                    let fill = self.context_fill;
-                    let dialed = fill > 0. && crate::state::with_settings(|s| s.context_on_tab);
                     Tab::new().child(wrap(
                         h_flex()
                             .id("agent-usage")
                             .gap_1p5()
                             .child(label)
-                            .when(dialed, |tab| tab.child(crate::sidebar::context_dial(fill, px(12.), cx)))
                             .tooltip(move |_, cx| cx.new(|cx| crate::usage::UsageTooltip::new(root.clone(), who.clone(), cx)).into())
                             .into_any_element(),
                     ))
@@ -350,13 +345,6 @@ impl TaskView {
                     let asleep = matches!(tab.kind, TabKind::Asleep);
                     let color = cx.theme().muted_foreground;
                     let status = tab.agent.and_then(|who| self.agent_of(who)).and_then(|a| status_glyph(&a.status)).filter(|_| !asleep);
-                    // As on the agent's tab, for whoever keeps the dial there: a question started
-                    // from a long conversation is full from its first message.
-                    let fill = match tab.agent {
-                        Some(Who::Question(n)) => self.questions.iter().find(|q| q.id == n).map_or(0., |q| q.context_fill),
-                        _ => 0.,
-                    };
-                    let dialed = fill > 0. && crate::state::with_settings(|s| s.context_on_tab);
                     let (root, who) = (self.root.clone(), tab.agent.and_then(|who| self.agent_of(who)).and_then(|a| a.session_ref()));
                     Tab::new().child(wrap(
                         h_flex()
@@ -366,7 +354,6 @@ impl TaskView {
                             .child(svg().path("side-icons/message-circle-question-mark.svg").size(px(14.)).flex_none().text_color(color))
                             .children(status.map(|(glyph, mark)| div().text_color(mark).child(glyph)))
                             .child(div().when(asleep, |d| d.text_color(color)).child(name))
-                            .when(dialed, |tab| tab.child(crate::sidebar::context_dial(fill, px(12.), cx)))
                             .into_any_element(),
                     ))
                 } else if matches!(tab.kind, TabKind::Asleep) {

@@ -80,7 +80,17 @@ pub enum Switch {
     BlameAtLineEnd,
     IgnoreWhitespace,
     DiffFiles,
+    LineBlame,
+    LineNumbers,
+    ShowWhitespace,
+    IndentGuides,
+    Minimap,
 }
+
+/// Files of this kind (an extension) wrap their long lines, or no longer.
+#[derive(Clone, PartialEq, gpui_kit::Action)]
+#[action(namespace = ideae, no_json)]
+pub struct ToggleWrap(pub String);
 
 #[derive(Clone, PartialEq, gpui_kit::Action)]
 #[action(namespace = ideae, no_json)]
@@ -118,6 +128,11 @@ fn toggle(what: Switch, w: &mut Workspace, cx: &mut Context<Workspace>) {
         Switch::BlameAtLineEnd => new.blame_at_line_end = !new.blame_at_line_end,
         Switch::IgnoreWhitespace => new.diff_ignore_whitespace = !new.diff_ignore_whitespace,
         Switch::DiffFiles => new.diff_files = !new.diff_files,
+        Switch::LineBlame => new.line_blame = !new.line_blame,
+        Switch::LineNumbers => new.line_numbers = !new.line_numbers,
+        Switch::ShowWhitespace => new.show_whitespace = !new.show_whitespace,
+        Switch::IndentGuides => new.indent_guides = !new.indent_guides,
+        Switch::Minimap => new.minimap = !new.minimap,
     }
     w.apply_settings(new, cx);
     cx.refresh_windows();
@@ -287,6 +302,18 @@ pub fn init(cx: &mut App) {
     cx.on_action(|a: &Toggle, cx| {
         let what = a.0;
         in_window(cx, move |w, _, cx| toggle(what, w, cx))
+    });
+    cx.on_action(|a: &ToggleWrap, cx| {
+        let kind = a.0.clone();
+        in_window(cx, move |w, _, cx| {
+            let mut new = state::settings();
+            match new.wrap_kinds.iter().position(|k| *k == kind) {
+                Some(at) => _ = new.wrap_kinds.remove(at),
+                None => new.wrap_kinds.push(kind),
+            }
+            w.apply_settings(new, cx);
+            cx.refresh_windows();
+        })
     });
     cx.on_action(|_: &FindAndReplace, cx| in_window(cx, |_, window, cx| window.dispatch_action(Box::new(input::Replace), cx)));
     cx.on_action(|a: &Unkeyed, cx| {

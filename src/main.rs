@@ -153,6 +153,8 @@ impl Render for Workspace {
             .bg(cx.theme().background)
             .child(
                 TitleBar::new()
+                    // No line under it: its color sets it apart from what is below.
+                    .border_b_0()
                     // Air: the title bar as high as before it was made lower (34, not 24), its buttons in its middle.
                     .when_some(crate::style::look().title_bar, |bar, height| bar.h(px(height)))
                     .on_close_window({

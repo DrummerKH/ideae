@@ -571,24 +571,14 @@ fn pages(
                 |s| s.agent_lsp,
                 |s, v| s.agent_lsp = v,
             ),
-            [
-                switch(
-                    draft,
-                    "context_dial",
-                    "Context dial on tasks",
-                    "A dial next to each task in the sidebar showing how full its agent's context is.",
-                    |s| s.context_dial,
-                    |s, v| s.context_dial = v,
-                ),
-                switch(
-                    draft,
-                    "context_on_tab",
-                    "Context dial on the agent's tab",
-                    "A dial on the agent tab of the open task showing how full its context is.",
-                    |s| s.context_on_tab,
-                    |s, v| s.context_on_tab = v,
-                ),
-            ],
+            switch(
+                draft,
+                "context_dial",
+                "Context dial on tasks",
+                "A dial next to each task in the sidebar showing how full its agent's context is.",
+                |s| s.context_dial,
+                |s, v| s.context_dial = v,
+            ),
             token_warn,
         ),
         SettingPage::new("Tasks").default_open(true).group(
@@ -1121,7 +1111,7 @@ pub const BROWSER_PAGE: usize = 3;
 pub const INTEGRATIONS_PAGE: usize = 11;
 
 /// The Agents page: the profiles, the default, the one for quick questions.
-fn agents_page(draft: &Draft, layers: &LayersDraft, lsp_switch: SettingItem, dials: [SettingItem; 2], token_warn: SettingField<SharedString>) -> SettingPage {
+fn agents_page(draft: &Draft, layers: &LayersDraft, lsp_switch: SettingItem, dial: SettingItem, token_warn: SettingField<SharedString>) -> SettingPage {
     let list = {
         let draft = draft.clone();
         SettingItem::render(move |_, _, cx| {
@@ -1269,7 +1259,7 @@ fn agents_page(draft: &Draft, layers: &LayersDraft, lsp_switch: SettingItem, dia
         )))
         .group(SettingGroup::new().title("Claude Code").item(lsp_switch))
         .group(
-            SettingGroup::new().title("Context and tokens").items(dials).item(
+            SettingGroup::new().title("Context and tokens").item(dial).item(
                 SettingItem::new("Tell me when a session has used", token_warn)
                     .description("A notification, once per session, when its agent has used this many tokens: input not read from the cache, plus output. The agent is not stopped."),
             ),

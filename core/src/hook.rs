@@ -24,6 +24,7 @@ pub fn activity(payload: &Value) -> Option<String> {
     let file = |key: &str| {
         input[key].as_str().map(|p| Path::new(p).file_name().map_or(p.to_string(), |n| n.to_string_lossy().into_owned()))
     };
+    // Cut where no window is that wide: where it is shown, it is cut again to the room there.
     let short = |s: &str, n: usize| {
         let s = s.lines().next().unwrap_or_default().trim();
         if s.chars().count() > n { format!("{}…", s.chars().take(n).collect::<String>()) } else { s.to_string() }
@@ -32,13 +33,13 @@ pub fn activity(payload: &Value) -> Option<String> {
         "Edit" | "MultiEdit" | "Write" | "NotebookEdit" => format!("Editing {}", file("file_path").or_else(|| file("notebook_path"))?),
         "Read" => format!("Reading {}", file("file_path")?),
         "Bash" => match input["description"].as_str().filter(|d| !d.is_empty()) {
-            Some(description) => short(description, 60),
-            None => format!("Running {}", short(input["command"].as_str()?, 50)),
+            Some(description) => short(description, 240),
+            None => format!("Running {}", short(input["command"].as_str()?, 240)),
         },
-        "Grep" => format!("Searching \"{}\"", short(input["pattern"].as_str()?, 40)),
-        "Glob" => format!("Finding {}", short(input["pattern"].as_str()?, 40)),
+        "Grep" => format!("Searching \"{}\"", short(input["pattern"].as_str()?, 120)),
+        "Glob" => format!("Finding {}", short(input["pattern"].as_str()?, 120)),
         "WebFetch" | "WebSearch" => "Browsing the web".into(),
-        "Task" | "Agent" => format!("Delegating: {}", short(input["description"].as_str().unwrap_or("a subtask"), 50)),
+        "Task" | "Agent" => format!("Delegating: {}", short(input["description"].as_str().unwrap_or("a subtask"), 120)),
         "TodoWrite" => "Planning".into(),
         other if other.starts_with("mcp__") => format!("Using {}", other.trim_start_matches("mcp__").replace("__", " ")),
         other => format!("Using {other}"),

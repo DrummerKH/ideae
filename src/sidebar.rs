@@ -1971,13 +1971,17 @@ impl Workspace {
                 false => s
                     .pl_3()
                     .pr_1()
+                    // Its name in the middle of a ground of its own: apart from its tasks without being brighter than
+                    // their agents' bars.
                     .map(|s| match density() {
-                        Density::Compact => s.pt_1().pb_0p5(),
-                        Density::Default => s.pt_2().pb_1(),
-                        Density::Comfortable => s.pt_3().pb_1p5(),
+                        Density::Compact => s.py(px(3.)),
+                        Density::Default => s.py_1p5(),
+                        Density::Comfortable => s.py(px(9.)),
                     })
+                    .bg(cx.theme().foreground.opacity(0.04))
                     .gap_1()
-                    .when(!first, |s| s.mt_1().border_t_1().border_color(cx.theme().border))
+                    // One thin line from what is above, no room before it: two folded projects, two grounds a line apart.
+                    .when(!first, |s| s.border_t_1().border_color(cx.theme().border))
                     .child(div().flex_1().min_w_0().truncate().child(name.clone())),
             })
             // On another machine: which, and how its link is.
@@ -2274,31 +2278,47 @@ impl Workspace {
                         card.child(div().pl(spx(AIR_UNDER)).h(spx(16.)).min_w_0().truncate().text_size(spx(11.)).line_height(spx(16.)).text_color(muted).child(second.join(" · ")))
                     })
             } else {
-                h_flex()
+                // As a task's row under its task: its status, its kind's mark, its title as large as a task's, whose
+                // and what it does on a line under it; an answer not read yet, a bar of the question's color.
+                let compact = density() == Density::Compact;
+                let tint = Kind::Question.tint(cx);
+                let whose = Some(if t.main { "main".to_string() } else { self.task_title(pi, ti, cx) }).filter(|_| !nested);
+                let second: Vec<String> = [whose, doing].into_iter().flatten().collect();
+                let stripe = if in_hand { Some(cx.theme().primary) } else { q.unread.then_some(tint) };
+                v_flex()
                     .id(group.clone())
                     .group(group.clone())
                     .test_support()
                     .when(closed, |s| s.opacity(0.6))
                     .pl(spx(26.))
-                    .pr_1()
-                    // Room of its own, as a task's row has: not stuck to the line above.
+                    .pr_3()
                     .map(|s| match density() {
-                        Density::Compact => s,
-                        Density::Default => s.py_0p5(),
-                        Density::Comfortable => s.py_1(),
+                        Density::Compact => s.py_0p5(),
+                        Density::Default => s.py_1(),
+                        Density::Comfortable => s.py_1p5(),
                     })
-                    .gap_1p5()
-                    .items_center()
-                    .text_xs()
-                    .text_color(muted)
+                    .border_l_4()
+                    .border_color(stripe.unwrap_or(transparent_black()))
                     .cursor_pointer()
-                    .when(in_hand, |s| s.bg(cx.theme().accent).text_color(cx.theme().foreground))
-                    .hover(|s| s.text_color(cx.theme().foreground))
-                    .child(svg().path(Kind::Question.icon()).size(spx(12.)).flex_none().text_color(if q.unread { cx.theme().primary } else { muted }))
-                    .children(glyph.filter(|(_, _)| !q.unread).map(|(glyph, color)| div().flex_none().text_color(color).child(glyph)))
-                    .child(div().flex_1().min_w_0().truncate().child(q.title.clone()))
-                    .children(doing.map(|doing| div().flex_shrink_0().max_w(spx(140.)).truncate().child(doing)))
-                    .child(closer)
+                    .when(in_hand, |s| s.bg(cx.theme().accent))
+                    .hover(|s| s.bg(cx.theme().accent.opacity(0.6)))
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .min_w_0()
+                            .items_center()
+                            .child(div().flex_none().w(spx(10.)).text_xs().children(glyph.map(|(glyph, color)| div().text_color(color).child(glyph))))
+                            .child(kind_mark(Kind::Question, cx))
+                            .child(div().flex_1().min_w_0().truncate().text_size(spx(13.)).line_height(spx(18.)).child(q.title.clone()))
+                            // Compact, a row of one line: what it does at its end.
+                            .when(compact && !second.is_empty(), |row| {
+                                row.child(div().flex_shrink_0().max_w(spx(140.)).truncate().text_xs().text_color(muted).child(second.join(" · ")))
+                            })
+                            .child(closer),
+                    )
+                    .when(!compact && !second.is_empty(), |row| {
+                        row.child(div().pl(spx(18.)).h(spx(15.)).min_w_0().truncate().text_size(spx(11.)).line_height(spx(15.)).text_color(muted).child(second.join(" · ")))
+                    })
             };
             list = list.child(
                 row
@@ -3577,3 +3597,4 @@ pub(crate) async fn menu_waited_out(cx: &mut AsyncApp) -> bool {
 pub(crate) fn menu_icon(name: &str) -> gpui_kit::component::Icon {
     gpui_kit::component::Icon::empty().path(SharedString::from(format!("side-icons/{name}.svg")))
 }
+

@@ -46,6 +46,7 @@ src/task/          one task, a module: what is private to it is seen by all of i
   lookups.rs       outline, usages and places, installing a language server
   resources.rs     the Processes tab: the load readout's all, every process the app started, followed while drawn, text selected across rows
   file.rs          an open file: editor, save and reload, blame, the language server's bridge
+  minimap.rs       a map of the whole file beside its text: strokes read after a pause in typing, a click or drag to go
   changes.rs       the Changes tab: the diff, review notes, single changes, review by keys (J/K, N/P, V, S, R, C)
   change_popup.rs  a change of an open file, from its mark in the gutter: what was there, Revert, Stage
   term.rs          a terminal tab

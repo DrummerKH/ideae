@@ -52,6 +52,7 @@ impl AssetSource for Assets {
             "external-link", "rotate-ccw", "git-compare", "eye", "clock", "bot", "git-fork", "minus", "scissors", "clipboard-paste", "lightbulb", "send", "bookmark", "wand-sparkles", "database", "table", "layers", "notepad-text", "chevron-down", "chevron-right", "ellipsis", "search", "server", "check", "loader-circle", "file-x", "activity",
             "git-pull-request", "git-pull-request-draft", "git-pull-request-closed", "git-merge", "message-square", "git-branch",
             "maximize-2", "minimize-2", "panel-right-close", "panel-bottom-close", "panel-right", "chevrons-up-down", "check-check",
+            "sliders-horizontal",
         );
         Ok(Some(ours.into()))
     }

@@ -243,6 +243,8 @@ pub enum Asked {
     ToTask(u32),
     /// Its tab came to the front: its answer is read.
     Seen(u32),
+    /// Rename…, from its head.
+    Renamed(u32),
 }
 
 // ---------------------------------------------------------------- questions
@@ -732,7 +734,13 @@ impl TaskView {
                         .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(name.clone()).build(window, cx)),
                 )
                 // The task's name, as in the list: the head's words now the agent's name is a mark.
+                .group("agent-head")
+                // Renamed here as in the list: a double click on its name, or the pencil beside it.
                 .when(!title.is_empty(), |head| {
+                    let told: SharedString = match own {
+                        Some(own) => format!("The agent calls it: {own}. A double click renames the task").into(),
+                        None => "A double click renames the task".into(),
+                    };
                     head.child(
                         div()
                             .id("agent-head-title")
@@ -741,27 +749,35 @@ impl TaskView {
                             .max_w(relative(0.6))
                             .truncate()
                             .child(title)
-                            .when_some(own, |title, own| title.tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(format!("The agent calls it: {own}")).build(window, cx))),
+                            .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(told.clone()).build(window, cx))
+                            .on_click(cx.listener(|_, event: &ClickEvent, _, cx| {
+                                if event.click_count() > 1 {
+                                    cx.emit(TaskEvent::Rename);
+                                }
+                            })),
                     )
+                    .child(rename_button("agent-head-rename", "agent-head", "Rename the task", cx.listener(|_, _, _, cx| cx.emit(TaskEvent::Rename)), cx))
                 })
                 .map(|head| match ended {
                     // Ended, that and Restart in place of what it does.
                     Some(ended) => head.child(div().flex_1()).child(ended),
-                    None => head.child(div().flex_1().min_w_0().truncate().text_color(tint).text_right().child(doing)),
+                    // Cut to the room it has, whole under the pointer.
+                    None => {
+                        let whole: SharedString = doing.into();
+                        head.child(
+                            div()
+                                .id("agent-head-doing")
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(tint)
+                                .text_right()
+                                .child(whole.clone())
+                                .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(whole.clone()).build(window, cx)),
+                        )
+                    }
                 })
-                .when(fill > 0., |head| {
-                    head.child(
-                        h_flex()
-                            .id("agent-head-context")
-                            .flex_none()
-                            .gap_1p5()
-                            .items_center()
-                            .text_color(muted)
-                            .child(crate::sidebar::context_dial(fill, px(12.), cx))
-                            .child(format!("{:.0}%", fill * 100.))
-                            .tooltip(move |_, cx| cx.new(|cx| crate::usage::UsageTooltip::new(root.clone(), who.clone(), cx)).into()),
-                    )
-                })
+                .children(context_readout("agent-head-context", fill, root, who, cx))
                 .into_any_element(),
         )
     }
@@ -794,14 +810,21 @@ impl TaskView {
     pub(super) fn render_question_bar(&self, ix: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
         let Some(Who::Question(id)) = self.tabs.get(ix)?.agent else { return None };
         let question = self.questions.iter().find(|q| q.id == id)?;
-        let (title, lost) = (question.title.clone(), question.lost);
+        let (title, lost, fill) = (question.title.clone(), question.lost, question.context_fill);
         let ended = self.render_ended(ix, Who::Question(id), cx);
+        // A question started from a long conversation is full from its first message.
+        let context = context_readout("question-head-context", fill, self.root.clone(), question.agent.session_ref(), cx);
         Some(
             head_line()
+                .group("question-head")
                 .child(svg().path("side-icons/message-circle-question-mark.svg").size(px(14.)).flex_none().text_color(cx.theme().muted_foreground))
-                .child(div().flex_1().min_w_0().truncate().text_color(cx.theme().muted_foreground).child(crate::copying::text("question-title", title)))
+                .child(div().flex_shrink_1().min_w_0().truncate().text_color(cx.theme().muted_foreground).child(crate::copying::text("question-title", title)))
+                // Its name is text to select: renamed by the pencil beside it.
+                .child(rename_button("question-rename", "question-head", "Rename the question", cx.listener(move |_, _, _, cx| cx.emit(TaskEvent::Asked(Asked::Renamed(id)))), cx))
+                .child(div().flex_1())
                 .when(lost, |bar| bar.child(div().flex_none().text_color(cx.theme().warning).child("Its earlier conversation was not found: this one starts over")))
                 .children(ended)
+                .children(context)
                 .child(
                     Button::new("question-to-task")
                         .xsmall()
@@ -821,6 +844,34 @@ impl TaskView {
                 .into_any_element(),
         )
     }
+}
+
+/// A pencil beside a name in a tab's head, seen while the pointer is over the head.
+fn rename_button(id: &'static str, group: &'static str, tooltip: &'static str, on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static, cx: &App) -> impl IntoElement {
+    div().flex_none().opacity(0.).group_hover(group, |s| s.opacity(1.)).child(
+        Button::new(id)
+            .xsmall()
+            .ghost()
+            .child(svg().path("side-icons/pencil.svg").size(px(12.)).text_color(cx.theme().muted_foreground))
+            .tooltip(tooltip)
+            .on_click(on_click),
+    )
+}
+
+/// How full an agent's context is, in its tab's head: a dial and the percent, what it used under the pointer.
+fn context_readout(id: &'static str, fill: f32, root: PathBuf, who: Option<crate::agents::SessionRef>, cx: &App) -> Option<AnyElement> {
+    (fill > 0.).then(|| {
+        h_flex()
+            .id(id)
+            .flex_none()
+            .gap_1p5()
+            .items_center()
+            .text_color(cx.theme().muted_foreground)
+            .child(crate::sidebar::context_dial(fill, px(12.), cx))
+            .child(format!("{:.0}%", fill * 100.))
+            .tooltip(move |_, cx| cx.new(|cx| crate::usage::UsageTooltip::new(root.clone(), who.clone(), cx)).into())
+            .into_any_element()
+    })
 }
 
 impl TaskView {

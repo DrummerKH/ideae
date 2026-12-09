@@ -3517,7 +3517,7 @@ impl Workspace {
             theme::choose(&new.theme, new.dark_theme(), cx);
             theme::apply_everywhere(self.appearance, cx);
         }
-        if old.inlay_hints != new.inlay_hints || old.blame_at_line_end != new.blame_at_line_end {
+        if old.inlay_hints != new.inlay_hints || old.blame_at_line_end != new.blame_at_line_end || old.line_blame != new.line_blame {
             for view in self.views() {
                 view.update(cx, |t, cx| t.code_settings_changed(cx));
             }

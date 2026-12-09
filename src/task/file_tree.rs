@@ -335,6 +335,10 @@ impl TaskView {
             tree(&self.tree, move |ix, entry, selected, _, cx| {
                 let item = entry.item();
                 let row = ListItem::new(ix).w_full().map(|row| if roomy { row.py_1() } else { row.py_0p5() }).px_2().pl(px(16.) * entry.depth() + px(4.)).selected(selected);
+                // Its lines are put in its content, which starts after its indent and stops short of its padding.
+                let depth = entry.depth();
+                let pad = if roomy { px(4.) } else { px(2.) };
+                let row = row.children(tree_guides(depth, 8. - 16. * depth as f32, 16., pad, pad, cx));
                 // "…" while a folder is read, or what more it has than is shown.
                 if item.id.ends_with('\0') {
                     return row.child(h_flex().text_sm().pl(px(40.)).text_color(cx.theme().muted_foreground).child(item.label.clone()));

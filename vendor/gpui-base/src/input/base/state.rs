@@ -608,6 +608,8 @@ pub struct InputBaseState<M: InputModeKind> {
     /// ideae patch: the highlighter let go of by [`Self::sleep_highlighter`],
     /// built again when the editor is drawn.
     highlighter_slept: bool,
+    /// ideae patch: the gutter without its numbers: its notes, bookmarks, marks and menu stay.
+    pub(super) numbers_hidden: bool,
     /// Where the sticky lines were drawn last, and the line each stands for.
     pub(super) sticky_hits: Vec<(Bounds<Pixels>, usize)>,
     pub(super) clean_on_escape: bool,
@@ -1114,6 +1116,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             sticky_scopes: Default::default(),
             folds_to_restore: Vec::new(),
             highlighter_slept: false,
+            numbers_hidden: false,
             sticky_hits: Vec::new(),
             clean_on_escape: false,
             submit_on_enter: false,
@@ -12696,6 +12699,20 @@ impl InputBaseState<crate::input::EditorMode> {
         self.folds_to_restore.clear();
     }
 
+    /// ideae patch: how many rows are shown, folds and wrapping counted; the line of the text a row shows, and
+    /// the first row a line is shown in (a folded one's, the nearest shown).
+    pub fn display_rows(&self) -> usize {
+        self.display_map.display_row_count()
+    }
+
+    pub fn line_of_display_row(&self, row: usize) -> usize {
+        self.display_map.display_row_to_buffer_line(row)
+    }
+
+    pub fn display_row_of_line(&self, line: usize) -> usize {
+        self.display_map.buffer_line_to_display_row(line)
+    }
+
     /// ideae patch: the first lines of what is folded now.
     pub fn folded_lines(&self) -> Vec<usize> {
         self.display_map.folded_ranges().iter().map(|f| f.start_line).collect()
@@ -12793,6 +12810,14 @@ impl InputBaseState<crate::input::EditorMode> {
             *l = line_number;
         }
         cx.notify();
+    }
+
+    /// ideae patch: the line numbers left out of the gutter, which keeps its notes, bookmarks and marks.
+    pub fn set_numbers_hidden(&mut self, hidden: bool, cx: &mut Context<Self>) {
+        if self.numbers_hidden != hidden {
+            self.numbers_hidden = hidden;
+            cx.notify();
+        }
     }
 
     /// Set enable/disable automatic closing brackets and quotes.

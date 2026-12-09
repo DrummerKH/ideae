@@ -14,7 +14,8 @@ pub(crate) const SHADOW_SIZE: Pixels = px(0.0);
 // shows as a dark frame around the window.
 #[cfg(target_os = "linux")]
 pub(crate) const SHADOW_SIZE: Pixels = px(0.0);
-const BORDER_SIZE: Pixels = px(1.0);
+// ideae patch: no frame line either: the window's own edge is its edge.
+const BORDER_SIZE: Pixels = px(0.0);
 /// Half-width of the resize hit band on each side of the visible frame (inner border).
 const RESIZE_HIT_SIZE: Pixels = px(4.0);
 ///

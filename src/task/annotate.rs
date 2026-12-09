@@ -100,7 +100,7 @@ impl FileView {
             .get(line)
             .cloned()
             .flatten()
-            .filter(|_| !self.dirty && crate::state::with_settings(|s| s.blame_at_line_end));
+            .filter(|_| !self.dirty && crate::state::with_settings(|s| s.blame_at_line_end && s.line_blame));
         let color = cx.theme().muted_foreground.opacity(0.75);
         self.editor.update(cx, |state, cx| {
             let inlays = info

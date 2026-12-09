@@ -250,8 +250,6 @@ pub struct Settings {
     pub show_tokens: bool,
     /// A task in the sidebar shows how full its agent's context is.
     pub context_dial: bool,
-    /// So does the agent's tab of the task in view.
-    pub context_on_tab: bool,
     /// The language server's completions come up as you type, not only
     /// when asked for; its colors for names are drawn; a file is
     /// reformatted when saved by hand.
@@ -263,6 +261,15 @@ pub struct Settings {
     /// Who last changed the cursor's line is told at the end of that line;
     /// off, in the file's header.
     pub blame_at_line_end: bool,
+    /// Who last changed the cursor's line is told at all (where, blame_at_line_end says).
+    pub line_blame: bool,
+    /// An editor's line numbers, its spaces and tabs drawn, its indent guides, a map of the whole file beside it.
+    pub line_numbers: bool,
+    pub show_whitespace: bool,
+    pub indent_guides: bool,
+    pub minimap: bool,
+    /// Files with these extensions (lowercase, no dot; "" for none) wrap their long lines.
+    pub wrap_kinds: Vec<String>,
     pub format_on_save: bool,
     /// A command with keys, chosen with the pointer, says its keys (learn.rs).
     pub learn_keys: bool,
@@ -473,11 +480,16 @@ impl Default for Settings {
             show_load: false,
             show_tokens: false,
             context_dial: true,
-            context_on_tab: true,
             complete_as_typed: true,
             semantic_colors: true,
             inlay_hints: true,
             blame_at_line_end: true,
+            line_blame: true,
+            line_numbers: true,
+            show_whitespace: false,
+            indent_guides: true,
+            minimap: false,
+            wrap_kinds: Vec::new(),
             notices_at: "bottom-right".into(),
             format_on_save: false,
             learn_keys: false,
@@ -548,6 +560,12 @@ impl Settings {
         self.terminal_line_height = self.terminal_line_height.clamp(SPACING.0, SPACING.1);
         self.terminal_padding = self.terminal_padding.clamp(TERMINAL_PADDING.0, TERMINAL_PADDING.1);
         self.grip_room = self.grip_room.clamp(GRIP_ROOM.0, GRIP_ROOM.1);
+    }
+
+    /// Whether a file at `path` wraps its long lines.
+    pub fn wraps(&self, path: &std::path::Path) -> bool {
+        let kind = wrap_kind(path);
+        self.wrap_kinds.iter().any(|k| *k == kind)
     }
 
     pub fn dark_theme(&self) -> &str {
@@ -1411,4 +1429,9 @@ mod layers_tests {
         assert_eq!(state.projects[0].space_id.as_deref(), Some("s1"));
         assert_eq!(state.projects[1].space_id, None, "a space that is not there: in none");
     }
+}
+
+/// A file's kind for wrapping its lines: its extension, lowercase.
+pub fn wrap_kind(path: &std::path::Path) -> String {
+    path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default()
 }

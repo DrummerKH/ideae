@@ -477,6 +477,11 @@ all: what is removed stays under `refs/ideae/variants` for two weeks.
   scrollbar, for the whole file: a click there scrolls to it. A right click on the
   line numbers annotates the file with git blame. Bookmarks (F11) follow
   their text and are listed for the whole task (Shift+F11).
+- A file's header has Find (Ctrl+F) and a menu of how the editor shows it:
+  line numbers, a minimap (the whole file in the theme's colors beside it, a
+  click or a drag there to go), indent guides, spaces and tabs, type hints,
+  long lines wrapped (by file extension), and who changed the cursor's line
+  (off, in the header, at the line's end) or every line beside its number.
 - Find in files lists matches in code before those in comments and prose
   (Markdown, text), within a file and among files.
 - Replace in files (Ctrl+Shift+R) shows every match with what it becomes.

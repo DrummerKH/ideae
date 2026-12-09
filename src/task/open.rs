@@ -123,15 +123,18 @@ impl TaskView {
         };
         let language = lsp::language_for(&path);
         let veiled = self.ignores(&path);
+        let look = super::file::EditorLook::now(&path);
         let editor = cx.new(|cx| {
             EditorState::new(window, cx)
                 .tab_size(gpui_kit::component::input::TabSize { tab_size: indent.size, hard_tabs: indent.tabs })
                 .language(language)
                 .line_number(true)
-                .indent_guides(true)
-                .soft_wrap(false)
+                .indent_guides(look.indent_guides)
+                .soft_wrap(look.wrap)
+                .show_whitespaces(look.whitespace)
         });
         editor.update(cx, |state, cx| {
+            state.set_numbers_hidden(!look.line_numbers, cx);
             state.set_value(content, window, cx);
             state.jump_to_position(Position::new(line, col), JUMP_AT, window, cx);
         });
@@ -218,6 +221,8 @@ impl TaskView {
             _reload: Task::ready(()),
             annotate: false,
             annotations: None,
+            look,
+            minimap: Default::default(),
             blame_hover: None,
             lsp_status: SharedString::default(),
             lsp_ok: Some(false),

@@ -446,6 +446,8 @@ impl TaskView {
                         h_flex()
                             .id(SharedString::from(format!("dir-{key}")))
                             .group(group.clone())
+                            .relative()
+                            .children(tree_guides(depth, 16., 14., px(0.), px(0.), cx))
                             .pl(px(12. + 14. * depth as f32))
                             .pr_3()
                             .py_0p5()
@@ -457,12 +459,9 @@ impl TaskView {
                             .child(div().w(px(12.)).text_xs().child(if folded { "▸" } else { "▾" }))
                             .child(div().flex_1().min_w_0().truncate().child(label))
                             .child(
-                                div().opacity(0.).group_hover(group, |s| s.opacity(1.)).child(
-                                    Button::new(SharedString::from(format!("dir-stage-{key}")))
-                                        .xsmall()
-                                        .ghost()
-                                        .label(if in_staged { "−" } else { "+" })
-                                        .tooltip(if in_staged { "Unstage the folder" } else { "Stage the folder" })
+                                // As a file's: the same sign at the same place.
+                                div().flex_none().self_stretch().mr(px(-6.)).opacity(0.).group_hover(group, |s| s.opacity(1.)).child(
+                                    stage_sign(SharedString::from(format!("dir-stage-{key}")).into(), in_staged, if in_staged { "Unstage the folder" } else { "Stage the folder" }, cx)
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             cx.stop_propagation();
                                             // Looked up on the click, not for every folder on every frame.
@@ -639,6 +638,8 @@ impl TaskView {
             .border_color(if keyboard { cx.theme().primary } else { gpui_kit::transparent_black() })
             .group("change-row")
             .relative()
+            // Its mark's border is before the lines' place.
+            .children(tree_guides(depth, 14., 14., px(0.), px(0.), cx))
             .pl(px(10. + 14. * depth as f32))
             .pr_3()
             .py_0p5()
@@ -668,41 +669,34 @@ impl TaskView {
             )
             .children(self.agent_mark(&file.path))
             .when(viewed, |row| row.child(div().text_xs().text_color(gpui_kit::green()).child("✓")))
-            .child(div().text_xs().text_color(gpui_kit::green()).child(format!("+{}", file.additions)))
-            .child(div().text_xs().text_color(gpui_kit::red()).child(format!("-{}", file.deletions)))
-            // Stage, over the row's end while the pointer or the keyboard is on it: it keeps no room of its own.
-            // Viewed is marked in the diff, and from the row's menu.
+            // Its counts, and in their place while the pointer or the keyboard is on the row, Stage: no room kept for
+            // it, nothing drawn over the other. Viewed is marked in the diff, and from the row's menu.
             .child(
                 h_flex()
-                    .absolute()
-                    .right_0()
-                    .top_0()
-                    .bottom_0()
-                    .pl_2()
-                    .pr_1()
-                    .bg(cx.theme().accent)
-                    .when(!keyboard, |actions| actions.invisible().group_hover("change-row", |s| s.visible()))
+                    .relative()
+                    .flex_none()
+                    .self_stretch()
+                    .items_center()
                     .child(
-                        // A sign to hit, not a letter of the row's size.
-                        div()
-                            .id(("stage", id))
-                            .w(px(26.))
-                            .h_full()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded_sm()
-                            .text_size(px(18.))
-                            .line_height(px(18.))
-                            .font_semibold()
-                            .cursor_pointer()
-                            .hover(|sign| sign.bg(cx.theme().secondary))
-                            .child(if in_staged { "−" } else { "+" })
-                            .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(if in_staged { "Unstage the file" } else { "Stage the file" }).build(window, cx))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.stage_paths(vec![stage_path.clone()], !in_staged, window, cx)
-                            })),
+                        h_flex()
+                            .gap_2()
+                            .map(|counts| if keyboard { counts.invisible() } else { counts.group_hover("change-row", |s| s.invisible()) })
+                            .child(div().text_xs().text_color(gpui_kit::green()).child(format!("+{}", file.additions)))
+                            .child(div().text_xs().text_color(gpui_kit::red()).child(format!("-{}", file.deletions))),
+                    )
+                    .child(
+                        h_flex()
+                            .absolute()
+                            .right(px(-6.))
+                            .top_0()
+                            .bottom_0()
+                            .when(!keyboard, |actions| actions.invisible().group_hover("change-row", |s| s.visible()))
+                            .child(
+                                stage_sign(("stage", id).into(), in_staged, if in_staged { "Unstage the file" } else { "Stage the file" }, cx).on_click(cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.stage_paths(vec![stage_path.clone()], !in_staged, window, cx)
+                                })),
+                            ),
                     ),
             )
             .on_drag(DraggedFiles::new(vec![open_path.clone()], !deleted, self.root.clone()), |dragged, _, _, cx| {
@@ -1447,4 +1441,24 @@ pub(super) fn truncate(s: &str, max: usize) -> String {
     } else {
         s.chars().take(max).collect::<String>() + "…"
     }
+}
+
+/// Stage or Unstage of a row of the changed files: a sign to hit, not a letter of the row's size.
+fn stage_sign(id: ElementId, in_staged: bool, tooltip: &'static str, cx: &App) -> Stateful<Div> {
+    div()
+        .id(id)
+        .w(px(26.))
+        .h_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_sm()
+        .text_size(px(18.))
+        .line_height(px(18.))
+        .font_semibold()
+        .text_color(cx.theme().foreground)
+        .cursor_pointer()
+        .hover(|sign| sign.bg(cx.theme().secondary))
+        .child(if in_staged { "−" } else { "+" })
+        .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tooltip).build(window, cx))
 }

@@ -10,6 +10,15 @@ pub(super) struct ParsedPatch {
     pub(super) marked: Vec<(String, u32)>,
 }
 
+/// Lines down a tree's rows, one for each folder a row is in, at the middle of that folder's chevron: how deep a row
+/// is, seen. `first` is the first chevron's middle from the row's left, `step` a level's indent; `top` and `bottom` how
+/// far the row's own room reaches past the element the lines are put in.
+pub(super) fn tree_guides(depth: usize, first: f32, step: f32, top: Pixels, bottom: Pixels, cx: &App) -> impl Iterator<Item = Div> {
+    // Of the text's brightness, faint: there to follow, not to read.
+    let color = cx.theme().muted_foreground.opacity(0.22);
+    (0..depth).map(move |level| div().absolute().left(px(first + step * level as f32)).top(-top).bottom(-bottom).w(px(1.)).bg(color))
+}
+
 pub(super) fn text_hash(text: &str) -> u64 {
     use std::hash::{Hash as _, Hasher as _};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();

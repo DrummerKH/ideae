@@ -99,6 +99,7 @@ mod outline;
 mod term;
 mod chat;
 mod file;
+mod minimap;
 mod preview;
 mod http;
 mod sql;

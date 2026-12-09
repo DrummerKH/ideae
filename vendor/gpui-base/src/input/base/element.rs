@@ -1259,7 +1259,9 @@ impl<M: InputModeKind> TextElement<M> {
                 .as_ref()
                 .map_or(px(0.), |notes| char_width * notes.chars as f32 + super::gutter::NOTE_GAP);
             mark_width = if state.gutter.bookmarks.is_some() { super::gutter::MARK_WIDTH } else { px(0.) };
-            empty_line_number.width + LINE_NUMBER_RIGHT_MARGIN + notes_width + mark_width
+            // ideae patch: numbers hidden, their room goes; the notes' and marks' stays.
+            let numbers = if state.numbers_hidden { px(0.) } else { empty_line_number.width };
+            numbers + LINE_NUMBER_RIGHT_MARGIN + notes_width + mark_width
         } else if state.is_code_editor() {
             LINE_NUMBER_RIGHT_MARGIN
         } else {
@@ -2319,7 +2321,7 @@ impl<M: InputModeKind> TextElement<M> {
                 let aligned = align_runs_to_char_boundaries(&shown, &runs);
                 let runs = aligned.as_deref().unwrap_or(&runs);
                 let shaped = window.text_system().shape_line(shown.into(), text_size, runs, None);
-                let number = state.mode.line_number().then(|| {
+                let number = (state.mode.line_number() && !state.numbers_hidden).then(|| {
                     let number: SharedString = format!("{:>width$}", displayed_line_number(line + 1), width = line_number_len).into();
                     let run = TextRun { len: number.len(), font: style.font(), color: state.editor_style.muted_foreground, background_color: None, underline: None, strikethrough: None };
                     window.text_system().shape_line(number, text_size, &[run], None)
@@ -3530,11 +3532,16 @@ impl<M: InputModeKind> Element for TextElement<M> {
                 };
 
                 let mut sub_lines: SmallVec<[ShapedLine; 1]> = SmallVec::new();
-                sub_lines.push(
-                    window
-                        .text_system()
-                        .shape_line(line_no, text_size, &runs, None),
-                );
+                // ideae patch: numbers hidden, an empty line in each one's place.
+                if state.numbers_hidden {
+                    sub_lines.push(ShapedLine::default());
+                } else {
+                    sub_lines.push(
+                        window
+                            .text_system()
+                            .shape_line(line_no, text_size, &runs, None),
+                    );
+                }
                 for _ in 0..line.wrapped_lines.len().saturating_sub(1) {
                     sub_lines.push(ShapedLine::default());
                 }
