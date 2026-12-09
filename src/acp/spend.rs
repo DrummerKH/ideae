@@ -2,7 +2,8 @@
 //! `usage_update` cost of a session, in USD): for a profile's daily limit.
 //! Kept in `spend.json` next to the state; a session's cost is counted by
 //! what it grew since last seen, so one that ran while no window was open
-//! is counted when a window sees it again.
+//! is counted when a window sees it again. Each day's is kept too, by the
+//! task's folder and profile, for a project's Insights: the last days only.
 
 use std::collections::BTreeMap;
 use std::sync::{Mutex, OnceLock};
@@ -11,6 +12,8 @@ use serde::{Deserialize, Serialize};
 
 /// Sessions remembered, the last ones: their cost grows from there.
 const SESSIONS_KEPT: usize = 500;
+/// Days of history kept.
+const DAYS_KEPT: u64 = 120;
 
 #[derive(Serialize, Deserialize, Default, Clone)]
 #[serde(default)]
@@ -20,6 +23,8 @@ struct Book {
     by_profile: BTreeMap<String, f64>,
     /// A session's cost when last seen, and when (for keeping the last).
     seen: BTreeMap<String, (f64, u64)>,
+    /// By day: by the task's folder and profile (`folder\nprofile`).
+    days: BTreeMap<u64, BTreeMap<String, f64>>,
 }
 
 fn path() -> std::path::PathBuf {
@@ -48,9 +53,10 @@ pub fn preload() {
 /// A cost as the host shows it ("$0.42"), in USD; None for another currency.
 pub use ideae_core::acp::usd;
 
-/// A session of `profile` now costs `cost` (USD, all of it so far): its
-/// growth is added to today's. Returns today's total for the profile.
-pub fn record(profile: &str, session: &str, cost: f64) -> f64 {
+/// A session of `profile` in the task at `root` now costs `cost` (USD,
+/// all of it so far): its growth is added to today's. Returns today's
+/// total for the profile.
+pub fn record(profile: &str, session: &str, cost: f64, root: &std::path::Path) -> f64 {
     let mut book = book().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let day = today();
     if book.day != day {
@@ -66,6 +72,11 @@ pub fn record(profile: &str, session: &str, cost: f64) -> f64 {
         if let Some(oldest) = oldest {
             book.seen.remove(&oldest);
         }
+    }
+    if grown > 0.0 {
+        *book.days.entry(day).or_default().entry(format!("{}\n{profile}", root.display())).or_default() += grown;
+        let first = day.saturating_sub(DAYS_KEPT);
+        book.days.retain(|d, _| *d >= first);
     }
     let total = book.by_profile.entry(profile.to_string()).or_default();
     *total += grown;
@@ -84,6 +95,22 @@ pub fn spent_today(profile: &str) -> f64 {
         return 0.0;
     }
     book.by_profile.get(profile).copied().unwrap_or(0.0)
+}
+
+/// What chat agents of the tasks `mine` says are a project's cost, by
+/// day and profile.
+pub fn by_day(mine: impl Fn(&std::path::Path) -> bool) -> Vec<(u32, String, f64)> {
+    let book = book().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut out = Vec::new();
+    for (day, by) in &book.days {
+        for (key, usd) in by {
+            let Some((root, profile)) = key.rsplit_once('\n') else { continue };
+            if mine(std::path::Path::new(root)) {
+                out.push((*day as u32, profile.to_string(), *usd));
+            }
+        }
+    }
+    out
 }
 
 fn write(book: &Book) {
@@ -105,11 +132,16 @@ mod tests {
         assert_eq!(super::usd("0.42 EUR"), None);
         let profile = format!("p{}", std::process::id());
         let start = super::spent_today(&profile);
-        super::record(&profile, "s1", 0.10);
-        super::record(&profile, "s1", 0.25);
+        let root = std::path::Path::new("/w/spend-test");
+        super::record(&profile, "s1", 0.10, root);
+        super::record(&profile, "s1", 0.25, root);
         // Seen again later, unchanged: nothing more.
-        super::record(&profile, "s1", 0.25);
-        let total = super::record(&profile, "s2", 0.05);
+        super::record(&profile, "s1", 0.25, root);
+        let total = super::record(&profile, "s2", 0.05, root);
         assert!((total - start - 0.30).abs() < 1e-9, "{total}");
+        let days = super::by_day(|r| r == root);
+        let mine: f64 = days.iter().filter(|(_, p, _)| *p == profile).map(|(_, _, usd)| usd).sum();
+        assert!((mine - 0.30).abs() < 1e-9, "{days:?}");
+        assert!(super::by_day(|r| r == std::path::Path::new("/elsewhere")).is_empty());
     }
 }

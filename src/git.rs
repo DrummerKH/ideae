@@ -291,7 +291,7 @@ pub fn back_on_branch(worktree: &Path, own: &str) -> Result<String, String> {
     Ok(format!("On {own} again{kept}"))
 }
 
-const DIFF_ARGS: &[&str] = &[
+pub const DIFF_ARGS: &[&str] = &[
     "--no-color",
     "--no-ext-diff",
     "--no-textconv",

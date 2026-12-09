@@ -634,6 +634,10 @@ impl Workspace {
     /// Asks what to tell one more agent about a task that is there
     /// already: a task on its own becomes variant A of a group.
     pub fn another_variant_dialog(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        // A chat is tried once: variants are of a project's work.
+        if self.find(path).is_some_and(|(pi, _)| self.projects[pi].chats) {
+            return;
+        }
         let Some(entry) = self.entry_mut(path) else { return };
         if entry.main || entry.busy.is_some() {
             return;
@@ -1295,12 +1299,30 @@ impl Workspace {
                     if state != RunState::Stopped {
                         this.notify_ready(&job_group, window);
                     }
+                    if state == RunState::Passed {
+                        this.note_verdict(&job_group);
+                    }
                 }
                 cx.notify();
             });
         });
         self.judging.insert(group, (slot, task));
         cx.notify();
+    }
+
+    /// Every variant of the group has finished, for the first time since
+    /// The judge's pick of `group`, by its agent's name among the group's,
+    /// in the project's log for Insights.
+    fn note_verdict(&self, group: &str) {
+        let Some(pick) = self.judges.get(group).and_then(|run| judge_pick(&run.output)) else { return };
+        let members = self.members(group);
+        let Some(&(pi, _)) = members.first() else { return };
+        let agent = |pi: usize, ti: usize| self.projects[pi].tasks[ti].session_ref().map(|who| who.profile.name);
+        let among: Vec<String> = members.iter().filter_map(|&(pi, ti)| agent(pi, ti)).collect();
+        let picked = members.iter().find(|&&(pi, ti)| letter(self.projects[pi].tasks[ti].variant) == pick).and_then(|&(pi, ti)| agent(pi, ti));
+        if let Some(picked) = picked {
+            crate::insights::note(&self.projects[pi].path, crate::insights::events::Event::Judged { group: group.to_string(), picked, among });
+        }
     }
 
     /// Every variant of the group has finished, for the first time since

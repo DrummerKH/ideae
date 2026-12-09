@@ -204,11 +204,18 @@ struct Rollout {
 impl Rollout {
     fn take(&mut self, line: &[u8]) {
         let has = |word: &[u8]| line.windows(word.len()).any(|w| w == word);
-        if !has(b"token_count") && !has(b"turn_context") {
+        let plan = has(b"update_plan") || has(b"plan_update");
+        if !has(b"token_count") && !has(b"turn_context") && !plan {
             return;
         }
         let Ok(v) = serde_json::from_slice::<serde_json::Value>(line) else { return };
         let payload = &v["payload"];
+        if plan {
+            if let Some(steps) = plan_of_line(&v) {
+                self.usage.plan = Some(steps);
+            }
+            return;
+        }
         let usage = &mut self.usage;
         if v["type"] == "turn_context" {
             if let Some(model) = payload["model"].as_str() {
@@ -244,7 +251,19 @@ impl Rollout {
         self.spent.retain(|(at, _)| *at >= day_ago);
         let mut usage = self.usage.clone();
         usage.recent = self.spent.iter().map(|(_, n)| n).sum();
-        self.seen.then_some(usage)
+        (self.seen || usage.plan.is_some()).then_some(usage)
+    }
+}
+
+/// The plan of a rollout's line, when it gives one: the update_plan call
+/// the model made (its arguments a JSON text: `plan`, each a `step` and its
+/// `status`), or the event Codex records of it.
+fn plan_of_line(v: &serde_json::Value) -> Option<Vec<(String, String)>> {
+    let payload = &v["payload"];
+    match (v["type"].as_str()?, payload["type"].as_str()?) {
+        ("response_item", "function_call") if payload["name"] == "update_plan" => crate::task::steps::plan_of(payload["arguments"].as_str()?),
+        ("event_msg", "plan_update") => crate::task::steps::plan_in(payload),
+        _ => None,
     }
 }
 
@@ -374,6 +393,20 @@ mod tests {
         let grown = read_rollout(&file).unwrap();
         assert_eq!((grown.input, grown.output, grown.answers, grown.recent), (u.input, u.output, u.answers, u.recent));
         let _ = std::fs::remove_file(file);
+    }
+
+    #[test]
+    fn a_plan_is_read_from_its_rollout() {
+        let text = concat!(
+            r#"{"timestamp":"2026-11-17T10:00:00.000Z","type":"response_item","payload":{"type":"function_call","name":"update_plan","arguments":"{\"explanation\":\"x\",\"plan\":[{\"step\":\"Read the schema\",\"status\":\"completed\"},{\"step\":\"Add the migration\",\"status\":\"in_progress\"}]}","call_id":"c1"}}"#,
+            "\n",
+            r#"{"timestamp":"2026-11-17T10:00:01.000Z","type":"response_item","payload":{"type":"function_call","name":"shell","arguments":"{\"command\":[\"ls\"]}","call_id":"c2"}}"#,
+            "\n",
+        );
+        let plan = rollout_usage(text.as_bytes()).and_then(|u| u.plan).unwrap();
+        assert_eq!(plan, vec![("Read the schema".into(), "completed".into()), ("Add the migration".into(), "in_progress".into())]);
+        let event = r#"{"timestamp":"2026-11-17T10:00:02.000Z","type":"event_msg","payload":{"type":"plan_update","explanation":null,"plan":[{"step":"Ship it","status":"pending"}]}}"#;
+        assert_eq!(rollout_usage(event.as_bytes()).and_then(|u| u.plan), Some(vec![("Ship it".into(), "pending".into())]));
     }
 
     #[test]

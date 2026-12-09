@@ -8,6 +8,9 @@ pub enum DiffScope {
     Uncommitted,
     /// The worktree against where the branch forked from its base.
     Branch,
+    /// One step of its agent's plan: the worktree when it was done against
+    /// the step before (steps.rs).
+    Step,
 }
 
 pub struct ChangesView {
@@ -51,6 +54,8 @@ pub struct ChangesView {
     /// `git::Hunk` line and side) the keys act on.
     pub(super) review_file: Option<SharedString>,
     pub(super) review_change: Option<(u32, bool)>,
+    /// The step By step shows, of the task's steps done.
+    pub(super) step: usize,
 }
 
 actions!(ideae_review, [NextChange, PrevChange, NextChangedFile, PrevChangedFile, ToggleFileViewed, StageChange, RevertChange, CommentOnChange, JumpToSource]);
@@ -197,6 +202,7 @@ impl ChangesView {
             staged: Rc::default(),
             review_file: None,
             review_change: None,
+            step: 0,
             pr_threads: Rc::default(),
         }
     }
@@ -274,10 +280,31 @@ impl ChangesView {
     /// still as it was after the agent's turn. They stay, marked sent, to
     /// be looked at again when its turn ends ([`Self::recheck_review`]).
     pub(super) fn send_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(message) = self.review_message() else { return };
+        cx.notify();
+        // Once this view's own update is over: the task may show this view
+        // a newer diff on the way, which reads it.
+        let task = self.task.clone();
+        window.defer(cx, move |window, cx| {
+            let _ = task.update(cx, |t, cx| t.paste_to_agent(message, window, cx));
+        });
+    }
+
+    /// The reviewer's findings not kept yet, kept, and with the other open
+    /// comments the message that goes to the agent by itself, after `lead`.
+    pub(super) fn findings_to_send(&mut self, lead: &str) -> Option<String> {
+        for note in self.review.iter_mut().filter(|n| n.proposed) {
+            note.proposed = false;
+        }
+        self.review_message().map(|message| format!("{lead}{message}"))
+    }
+
+    /// The open comments as one message, marked sent; none when none is open.
+    fn review_message(&mut self) -> Option<String> {
         let item = |n: usize, c: &crate::state::ReviewNote| format!("\n{n}. {}\n```{}\n{}\n```\n{}\n", c.location, c.language, c.code.trim_end_matches('\n'), c.text);
         let (new, again): (Vec<&crate::state::ReviewNote>, Vec<&crate::state::ReviewNote>) = self.review.iter().filter(|c| c.open()).partition(|c| c.sent == 0);
         if new.is_empty() && again.is_empty() {
-            return;
+            return None;
         }
         let mut message = String::new();
         if !new.is_empty() {
@@ -297,13 +324,7 @@ impl ChangesView {
             c.sent += 1;
             c.changed = None;
         }
-        cx.notify();
-        // Once this view's own update is over: the task may show this view
-        // a newer diff on the way, which reads it.
-        let task = self.task.clone();
-        window.defer(cx, move |window, cx| {
-            let _ = task.update(cx, |t, cx| t.paste_to_agent(message, window, cx));
-        });
+        Some(message)
     }
 
     /// The agent's turn ended (`again` false): each comment sent is looked
@@ -380,6 +401,15 @@ impl ChangesView {
             })
             .selected(self.scope == DiffScope::Branch)
             .on_click(cx.listener(|this, _, _, cx| this.set_scope(DiffScope::Branch, cx)));
+        let steps = self.task.upgrade().map_or(0, |t| t.read(cx).steps.done.len());
+        let by_step = Button::new("scope-step")
+            .small()
+            .ghost()
+            .disabled(steps == 0)
+            .label(if steps == 0 { "By step".to_string() } else { format!("By step ({steps})") })
+            .tooltip("The diff of each step its agent marked done in its plan, one after another")
+            .selected(self.scope == DiffScope::Step)
+            .on_click(cx.listener(|this, _, _, cx| this.set_scope(DiffScope::Step, cx)));
         let base_pick = self.render_base_pick(cx).into_any_element();
         // Both named, the one in use lit: one word alone read as a label, not as a switch.
         let modes = [("mode-split", "Split", DiffMode::Split, "Old and new side by side"), ("mode-unified", "Unified", DiffMode::Unified, "Old and new one under the other")].map(|(id, label, to, tip)| {
@@ -465,7 +495,7 @@ impl ChangesView {
                 .px(px(8.))
                 .py(px(2.))
                 .child(files_button("changes-files"))
-                .child(group().child(uncommitted).child(h_flex().child(branch).child(base_pick)))
+                .child(group().child(uncommitted).child(h_flex().child(branch).child(base_pick)).child(by_step))
                 .child(group().children(modes))
                 .child(group().child(whitespace_button("changes-whitespace")))
                 // The commands at the end, as far right as the line goes; on a line of their own when it is narrow.
@@ -485,7 +515,7 @@ impl ChangesView {
             .border_b_1()
             .border_color(cx.theme().border)
             .child(files_button("changes-files"))
-            .child(group().child(uncommitted).child(branch).child(base_pick))
+            .child(group().child(uncommitted).child(branch).child(base_pick).child(by_step))
             .child(group().children(modes))
             .child(whitespace_button("changes-whitespace"))
             .child(h_flex().ml_auto().gap_1().items_center().children(folds).child(all_viewed).child(hint).children(threads).children(self.render_post_review(request_open)).children(open_at))
@@ -542,7 +572,7 @@ impl ChangesView {
                                         .xsmall()
                                         .primary()
                                         .disabled(open == 0)
-                                        .label(if open == self.review.len() { "Send to agent".to_string() } else { format!("Send {open} to agent") })
+                                        .label(send_label(open, self.review.len(), self.review.iter().any(|c| c.proposed)))
                                         .tooltip("New comments, and those sent before whose code the agent has not changed")
                                         .on_click(cx.listener(|this, _, window, cx| this.send_review(window, cx)))
                                 }),
@@ -561,17 +591,18 @@ impl ChangesView {
                         .on_click(cx.listener(move |this, _, _, cx| this.diff.update(cx, |d, cx| d.scroll_to_line_in_view(at.clone(), cx))))
                         .child(div().flex_none().font_family(cx.theme().mono_font_family.clone()).text_xs().text_color(muted).child(c.location.clone()))
                         // A finding's title alone: the whole is under its line.
-                        .child(div().flex_1().min_w_0().truncate().child(if c.from_agent { c.text.lines().next().unwrap_or_default().to_string() } else { c.text.clone() }))
-                        .when(c.from_agent, |row| {
-                            let mark = if c.severity.is_empty() { "agent".to_string() } else { format!("agent · {}", c.severity) };
-                            row.child(div().flex_none().text_xs().text_color(muted).child(mark))
-                        })
+                        .child(div().flex_1().min_w_0().truncate().child(if c.from_agent || !c.reviewer.is_empty() { c.text.lines().next().unwrap_or_default().to_string() } else { c.text.clone() }))
+                        .children(note_author(c).map(|mark| div().flex_none().text_xs().text_color(muted).child(mark)))
                         .children(note_state(c, cx).map(|(state, color)| div().flex_none().text_xs().text_color(color).child(state)))
+                        .children(c.proposed.then(|| keep_button(("review-keep", i), cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.keep_note(i, cx);
+                        }))))
                         .child(
                             Button::new(("review-remove", i))
                                 .xsmall()
                                 .ghost()
-                                .label("×")
+                                .label(if c.proposed { "Drop" } else { "×" })
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
                                     if i < this.review.len() {
@@ -763,16 +794,20 @@ impl ChangesView {
                                     h_flex()
                                         .gap_2()
                                         .child(div().flex_1().min_w_0().truncate().font_family(cx.theme().mono_font_family.clone()).text_xs().text_color(muted).child(c.location.clone()))
-                                        .when(c.from_agent, |row| {
-                                            let mark = if c.severity.is_empty() { "agent".to_string() } else { format!("agent · {}", c.severity) };
-                                            row.child(div().flex_none().text_xs().text_color(muted).child(mark))
-                                        })
+                                        .children(note_author(c).map(|mark| div().flex_none().text_xs().text_color(muted).child(mark)))
                                         .children(note_state(c, cx).map(|(state, color)| div().flex_none().text_xs().text_color(color).child(state)))
+                                        .children(c.proposed.then(|| {
+                                            keep_button(("review-keep", i), change(|notes, i| {
+                                                if let Some(note) = notes.get_mut(i) {
+                                                    note.proposed = false;
+                                                }
+                                            }, i))
+                                        }))
                                         .child(
                                             Button::new(("review-remove", i))
                                                 .xsmall()
                                                 .ghost()
-                                                .label("×")
+                                                .label(if c.proposed { "Drop" } else { "×" })
                                                 .tooltip("Drop this comment")
                                                 .on_click(change(|notes, i| {
                                                     if i < notes.len() {
@@ -790,7 +825,7 @@ impl ChangesView {
             .small()
             .primary()
             .disabled(open == 0)
-            .label(if open == count { "Send to agent".to_string() } else { format!("Send {open} to agent") })
+            .label(send_label(open, count, self.review.iter().any(|c| c.proposed)))
             .tooltip("New comments, and those sent before whose code the agent has not changed")
             .on_click(cx.listener(|this, _, window, cx| this.send_review(window, cx)));
         Some(h_flex().flex_none().gap_1().items_center().child(list).child(send).into_any_element())
@@ -844,10 +879,15 @@ impl ChangesView {
         // The other scope's files: those viewed fold there too.
         let diff = self.diff.clone();
         let task = self.task.clone();
+        let step = (scope == DiffScope::Step).then_some(self.step);
         cx.defer(move |cx| {
             let _ = task.update(cx, |task, cx| {
                 task.folded_viewed.clear();
                 task.fold_viewed(&diff, cx);
+                // Its diff read when it is first asked for.
+                if let Some(step) = step {
+                    task.load_step(step, cx);
+                }
             });
         });
         cx.notify();
@@ -1050,7 +1090,7 @@ impl ChangesView {
 
     fn act_on_change(&mut self, revert: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(hunk) = self.review_hunk(cx) else { return };
-        if !revert && self.scope != DiffScope::Uncommitted {
+        if !revert && self.scope != DiffScope::Uncommitted || self.scope == DiffScope::Step {
             return;
         }
         let staged = self.staged.contains(&staged_key(&hunk.path, &hunk.changes));
@@ -1091,6 +1131,7 @@ impl Render for ChangesView {
             .when(look.plates, |view| view.bg(crate::theme::air_ground(cx)))
             // Air: the toolbar is the head of its tab, in the pane's card (`render_head`).
             .when(!look.tab_heads, |view| view.child(self.render_toolbar(mode, request_open, cx)).children(self.render_review(cx)))
+            .when(self.scope == DiffScope::Step, |view| view.children(self.render_step_head(cx)))
             .child(div().id("changes-diff").key_context("Changes").relative().flex_1().min_h_0()
                 .when(self.outdated, |this| this.opacity(0.5))
                 // Air: the files' frames off the edges, as far as the pane's card is, as the sidebar's blocks are off its edge.
@@ -1122,6 +1163,7 @@ impl Render for ChangesView {
                         .child(match self.scope {
                             DiffScope::Uncommitted => "No uncommitted changes",
                             DiffScope::Branch => "The branch changes nothing",
+                            DiffScope::Step => "No step chosen, or it changed nothing",
                         })
                 } else {
                     let notes = Rc::new(self.review.clone());
@@ -1165,6 +1207,8 @@ impl Render for ChangesView {
                                 }
                                 let text = notes.get(i).map(|n| n.text.clone()).unwrap_or_default();
                                 let state = notes.get(i).and_then(|n| note_state(n, cx));
+                                let author = notes.get(i).and_then(note_author);
+                                let proposed = notes.get(i).is_some_and(|n| n.proposed);
                                 let view = view.clone();
                                 let theme = cx.theme();
                                 // Air: a plate of its own in the file's frame, framed as the cards are, the
@@ -1195,10 +1239,17 @@ impl Render for ChangesView {
                                         v_flex()
                                             .flex_1()
                                             .min_w_0()
+                                            .children(author.map(|author| div().text_xs().text_color(theme.muted_foreground).child(author)))
                                             .child(text)
                                             .children(state.map(|(state, color)| div().text_xs().text_color(color).child(state))),
                                     )
-                                    .child(Button::new(("review-note-remove", i)).xsmall().ghost().label("×").tooltip("Done with it").on_click(move |_, _, cx| {
+                                    .children(proposed.then(|| {
+                                        let view = view.clone();
+                                        keep_button(("review-note-keep", i), move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                                            let _ = view.update(cx, |c, cx| c.keep_note(i, cx));
+                                        })
+                                    }))
+                                    .child(Button::new(("review-note-remove", i)).xsmall().ghost().label(if proposed { "Drop" } else { "×" }).tooltip(if proposed { "Not kept: gone" } else { "Done with it" }).on_click(move |_, _, cx| {
                                         let _ = view.update(cx, |c, cx| {
                                             if i < c.review.len() {
                                                 c.review.remove(i);
@@ -1240,15 +1291,19 @@ impl Render for ChangesView {
                             })
                             .render_header_status({
                                 let task = self.task.clone();
+                                // A step's files are of then: what git says of them now is not.
+                                let now = self.scope != DiffScope::Step;
                                 move |file, _, cx| {
-                                    let task = task.upgrade()?;
+                                    let task = task.upgrade().filter(|_| now)?;
                                     let untracked = task.read(cx).file_states.get(file.path().as_ref()).is_some_and(|s| s.change == git::Change::Untracked);
                                     untracked.then(|| SharedString::new_static("Untracked"))
                                 }
                             })
                             // What can be done with each change alone, on the row of its hunk.
                             .render_hunk_suffix({
-                                let (hunks, hunks_of, task, in_index) = (self.hunks.clone(), self.hunks_of.clone(), self.task.clone(), self.staged.clone());
+                                // A step's changes are of then: none is reverted or staged from here.
+                                let then = self.scope == DiffScope::Step;
+                                let (hunks, hunks_of, task, in_index) = (if then { Rc::default() } else { self.hunks.clone() }, if then { Rc::default() } else { self.hunks_of.clone() }, self.task.clone(), self.staged.clone());
                                 move |file, original, modified, _, _| hunk_actions(file, original, modified, &hunks, &hunks_of, &task, &in_index, staging)
                             })
                             .on_line_click({
@@ -1450,6 +1505,42 @@ pub(super) fn ask_text<T: 'static>(
                     .child(Button::new(button_id).primary().label(button_label).on_click(move |_, window, cx| add(window, cx))),
             )
     });
+}
+
+/// Who wrote a note, when not you: the task's reviewer, or its agent's
+/// review; with how much it matters.
+fn note_author(note: &crate::state::ReviewNote) -> Option<String> {
+    let who = if !note.reviewer.is_empty() {
+        format!("reviewer ({})", note.reviewer)
+    } else if note.from_agent {
+        "agent".to_string()
+    } else {
+        return None;
+    };
+    Some(if note.severity.is_empty() { who } else { format!("{who} · {}", note.severity) })
+}
+
+/// Send's words: how many go, or that a reviewer's findings go once kept.
+fn send_label(open: usize, all: usize, proposed: bool) -> String {
+    match open {
+        0 if proposed => "Keep to send".to_string(),
+        n if n == all => "Send to agent".to_string(),
+        n => format!("Send {n} to agent"),
+    }
+}
+
+/// Keep on a reviewer's finding: it goes with the next Send then.
+fn keep_button(id: (&'static str, usize), on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Button {
+    Button::new(id).xsmall().primary().label("Keep").tooltip("Kept: it goes to the agent with the next Send").on_click(on_click)
+}
+
+impl ChangesView {
+    pub(super) fn keep_note(&mut self, i: usize, cx: &mut Context<Self>) {
+        if let Some(note) = self.review.get_mut(i) {
+            note.proposed = false;
+        }
+        cx.notify();
+    }
 }
 
 /// What became of a comment sent to the agent, in the theme's colors: the

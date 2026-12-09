@@ -161,7 +161,8 @@ impl Workspace {
     /// changed is read, not as the list is drawn.
     pub(super) fn find_shared(&mut self) {
         let mut pairs = Vec::new();
-        for project in &self.projects {
+        // Chats are no project: what two of them wrote is their own (chats.rs).
+        for project in self.projects.iter().filter(|p| !p.chats) {
             for (ix, a) in project.tasks.iter().enumerate() {
                 let Some(mine) = self.touched.get(&a.path).filter(|mine| !mine.is_empty()) else { continue };
                 for b in &project.tasks[ix + 1..] {
@@ -220,6 +221,7 @@ impl Workspace {
             let Some(found) = found else { return };
             let _ = this.update(cx, |this, cx| {
                 if found != this.clashes {
+                    this.note_clashes(&found);
                     this.clashes = found;
                     this.find_shared();
                     cx.notify();

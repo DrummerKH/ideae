@@ -268,26 +268,71 @@ by the terminal profile, as before.
 
 ## What you repeat
 
-A prompt you send a task's agent (a Claude Code agent's, by its hook; a
-chat agent's, from its input) is compared with what you sent in the
-project's other tasks. Said in three other tasks on two days, it is offered
-over the agent's tab: "You wrote this in 3 other tasks since Tue 2 Dec: keep
-it as a rule?". **In CLAUDE.md…** (AGENTS.md for an agent that reads that)
-adds it at the end of the task's worktree's file, where it is reviewed and
-committed with the task; **My rule…** to your own file of that agent
-(`~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`,
-`~/.config/opencode/AGENTS.md`). Either shows the rule to word and the
-file's end with it before anything is written. **Not again** keeps it, and
-what is like it, from being offered.
+A prompt you send a task's agent or one of its questions (a Claude Code
+agent's, by its hook; a chat agent's, from its input) is compared with what
+you sent in the project's other tasks. A task is counted once with its
+variants and its questions. Said in three other tasks on two days, it is
+offered over the tab of the agent you said it to: "You wrote this in 3
+other tasks since Tue 2 Dec: keep it as a rule?". In a chat it is offered
+before you send it, half a second after you stop typing.
+
+How it is kept is told by its shape, with no model asked: a **rule** if
+nothing in it changes from task to task and it reads as a standing
+instruction ("never", "before", "always", "не", …); a **skill** if it is a
+procedure (two or more steps in a list, or 60 words or more); else a
+**snippet**, its changing parts made `$1`…`$n`. That kind is offered first,
+the others after it:
+
+- **In CLAUDE.md…** (AGENTS.md for an agent that reads that) adds the rule
+  at the end of the task's worktree's file, where it is reviewed and
+  committed with the task; **My rule…** to your own file of that agent
+  (`~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`,
+  `~/.config/opencode/AGENTS.md`). Either shows the rule to word and the
+  file's end with it before anything is written.
+- **Skill…** opens `.claude/skills/<name>/SKILL.md` of the worktree
+  (`.agents/skills/` for other agents) in the editor, unsaved: its name and
+  description up front as Claude Code reads them, the prompt after. The
+  name is made of its words; a folder that is there already is never
+  written over, the next name is taken. It is written when you save it.
+- **Snippet…** shows the snippet to word, its name, and where it goes: your
+  Settings (every project), the project's space, the project alone, or the
+  team's `.ideae.toml` in the worktree, under `[prompts]`, reviewed and
+  committed with the task. What is written is shown before.
+
+**Not again** keeps it, and what is like it, from being offered.
 
 Nothing of a prompt's text is kept: only hashes of its runs of three
 words, with its task and day, by project, in `prompts/` beside the state.
 Code, links, paths and numbers are left out before, so "fix #12" and "fix
 #14" are one; commands (`/compact`), prompts under eight words or over 4000
-characters, and what ideae put in the input itself (a new task's prompt, a
-ticket's, a review asked, a failed check) are not counted. What the
-worktree's CLAUDE.md or AGENTS.md says already is not offered. Settings →
-Agents → "Offer to keep what you repeat" turns it off.
+characters, prompts ideae sends itself (`[Sent by ideae, not typed: …]`)
+and what ideae put in the input (a new task's prompt, a ticket's, a review
+asked, a failed check, a question an agent asked, a snippet inserted) are
+not counted. What is kept already is not offered: the worktree's CLAUDE.md
+or AGENTS.md, a snippet that applies to the project, a skill in the
+worktree's `.claude/skills` or `.agents/skills`, or yours in
+`~/.claude/skills` or `~/.agents/skills`. Settings → Agents → "Offer to
+keep what you repeat" turns it off.
+
+### Snippets
+
+Prompts kept to insert again, for any agent. **Insert snippet…** in the
+palette lists those of the task's project and puts the one chosen into its
+agent's input, to finish and send; its `$1`…`$n` are asked first, and one
+left empty (or **Leave them to fill**) stays in the text. The new-task
+dialog has **Insert snippet ▾** under its prompt. They come in layers, as
+other settings do: Settings → Agents → Snippets, a space's and a project's
+settings (each lists those under it, to change or turn off there), and a
+team's `.ideae.toml`:
+
+```toml
+[prompts]
+review-checklist = "Review $1 for the migrations, the error paths and the tests"
+```
+
+A layer's snippet of a name another has replaces it there; one of empty
+text takes it out. The team's are read from the main checkout, as the rest
+of its `.ideae.toml` is.
 
 ## Keys
 

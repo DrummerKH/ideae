@@ -27,6 +27,7 @@ impl TaskView {
         let slot = self.port_slot;
         let mut env = crate::services::task_env(&self.services, slot);
         env.extend(service.env(&self.services, slot));
+        env.extend(crate::workspace::chats::ceiling_env(&self.root));
         let command = service.expand(&service.command, &self.services, slot);
         let cwd = service.cwd.as_ref().map_or_else(|| self.root.clone(), |c| self.root.join(c));
         self.terminal_seq += 1;
@@ -143,7 +144,9 @@ impl TaskView {
 
     /// The task's ports as its terminals have them, for what else runs in it.
     pub fn service_env(&self) -> Vec<(String, String)> {
-        crate::services::task_env(&self.services, self.port_slot)
+        let mut env = crate::services::task_env(&self.services, self.port_slot);
+        env.extend(crate::workspace::chats::ceiling_env(&self.root));
+        env
     }
 
     /// Where the task's site is: the first service that has an address.

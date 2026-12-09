@@ -419,6 +419,9 @@ pub struct Workspace {
     send_next_prompt: bool,
     /// Tasks named by a ticket's key alone, named once from their agent.
     naming_tasks: std::collections::HashSet<PathBuf>,
+    /// A chat is being dragged: the spaces it can be dropped into show
+    /// (sidebar). Set when its drag begins, read while one is on.
+    pub chat_dragged: Rc<std::cell::Cell<bool>>,
     /// Conversations copied for a question to start from, until it has.
     fork_copies: std::collections::HashMap<(PathBuf, u32), Vec<PathBuf>>,
     /// What questions' sessions were last read at, for how full they are.
@@ -462,6 +465,8 @@ pub struct Workspace {
     /// Of those pairs, the files a merge of the two would leave in conflict.
     clashes: std::collections::HashMap<(PathBuf, PathBuf), std::sync::Arc<Vec<String>>>,
     clash_read: std::sync::Arc<std::sync::Mutex<git::ClashCache>>,
+    /// What Insights follows as it happens, and its new findings by project.
+    pub(crate) insight: insights::Watch,
     /// When each project's base branch was last fetched in the background.
     fetched: std::collections::HashMap<PathBuf, std::time::Instant>,
     /// Integrations whose reading went wrong this run: told once, and left
@@ -937,6 +942,10 @@ impl Workspace {
                     if n % 28_800 == 5 {
                         this.clean_up_archives(cx);
                     }
+                    // Hourly, the first two minutes after start: new insights of each project.
+                    if n % 1_200 == 40 {
+                        this.count_new_insights(cx);
+                    }
                     // Hourly, the first soon after start: deferred tasks whose day came.
                     if n % 1_200 == 7 {
                         this.wake_deferred(window, cx);
@@ -1048,6 +1057,7 @@ impl Workspace {
             more_elsewhere: Default::default(),
             send_next_prompt: false,
             naming_tasks: Default::default(),
+            chat_dragged: Default::default(),
             fork_copies: Default::default(),
             question_usage: Default::default(),
             answer_hover: Task::ready(()),
@@ -1069,6 +1079,7 @@ impl Workspace {
             pairs: Default::default(),
             clashes: Default::default(),
             clash_read: Default::default(),
+            insight: Default::default(),
             fetched: Default::default(),
             ticket_trouble: Default::default(),
             build: crate::build_watch::BuildWatch::new(),
@@ -1350,8 +1361,9 @@ impl Workspace {
         self.projects[pi].tasks[ti].view.clone()
     }
 
+    /// The project of the task in view; a chat's is none (chats.rs).
     pub fn active_project(&self) -> Option<usize> {
-        self.active.as_ref().and_then(|a| self.find(a)).map(|(pi, _)| pi)
+        self.active.as_ref().and_then(|a| self.find(a)).map(|(pi, _)| pi).filter(|&pi| !self.projects[pi].chats)
     }
 
     // ------------------------------------------------------------ state
@@ -1529,7 +1541,7 @@ impl Workspace {
         let chat = self.find(path).is_some_and(|(pi, _)| self.projects[pi].chats);
         let kept: Vec<String> = self.find(path).map(|(pi, _)| self.projects[pi].hints_off.iter().filter_map(|key| key.strip_prefix(automation::KEPT_BRANCH)).map(str::to_string).collect()).unwrap_or_default();
         let lsp_off = self.find(path).is_some_and(|(pi, _)| !self.projects[pi].values().language_servers);
-        let review_before_push = self.find(path).is_some_and(|(pi, _)| self.projects[pi].values().review_before_push);
+        let review_steps = self.find(path).map(|(pi, _)| (crate::task::reviewer::ReviewWhen::of(&self.projects[pi].values().review_steps), self.projects[pi].values().review_to_agent));
         let hint = self.find(path).filter(|_| !main).and_then(|(pi, _)| base_hint(pr.as_ref(), &self.projects[pi].values().base));
         // Its agent goes on as the task opens when it ran when this was saved
         // (the last run's, coming back) or the task is new; paused or asleep,
@@ -1554,10 +1566,12 @@ impl Workspace {
             t.pr = pr;
             t.review = review;
             t.main_thread = main;
-            t.chat = chat;
+            t.set_chat(chat, cx);
             t.kept_branches = kept;
             t.lsp_off = lsp_off;
-            t.review_before_push = review_before_push;
+            if let Some((when, rounds)) = review_steps {
+                t.set_review(when, rounds);
+            }
             t
         });
         cx.subscribe_in(&view, window, |this, view, event: &TaskEvent, window, cx| this.on_task_event(view, event, window, cx)).detach();
@@ -1703,7 +1717,7 @@ impl Workspace {
         let mut reviewed = Vec::new();
         // A remote project's too, once its host is connected: gh is asked here,
         // of the repository its origin there names.
-        for p in self.projects.iter_mut().filter(|p| p.values().pull_requests && crate::hostfs::reachable(&p.path)) {
+        for p in self.projects.iter_mut().filter(|p| !p.chats && p.values().pull_requests && crate::hostfs::reachable(&p.path)) {
             // One task of the repository due, and those still open are asked with it, in
             // the one question for its branches: else each falls due on a tick of its own.
             let mut stale = Vec::with_capacity(p.tasks.len());
@@ -1776,6 +1790,7 @@ impl Workspace {
                     }
                 }
                 for (path, pr) in found {
+                    this.note_ci(&path, pr.as_ref());
                     if let Some(old) = this.find(&path).and_then(|(pi, ti)| this.projects[pi].tasks[ti].pr.clone()) {
                         this.request_changed(&path, &old, pr.as_ref(), window, cx);
                     }
@@ -2168,6 +2183,7 @@ impl Workspace {
     /// New task, its title and prompt filled in: a follow-up of a ticket's task.
     pub fn new_task_dialog_with(&mut self, project: usize, filled: Option<(String, String)>, window: &mut Window, cx: &mut Context<Self>) {
         use gpui_kit::component::input::{Textarea, TextareaState};
+        use gpui_kit::component::menu::DropdownMenu as _;
         let prefill = filled;
         let Some(p) = self.projects.get(project) else { return };
         let name = p.name.clone();
@@ -2274,6 +2290,7 @@ impl Workspace {
         let repo = p.path.clone();
         let integrations = crate::integrations::of_resolved(&p.resolved);
         let template = p.values().branch.clone();
+        let snippets: Rc<Vec<crate::layers::Snippet>> = Rc::new(p.resolved.prompts.iter().map(|(s, _)| s.clone()).collect());
         let keyed_history = p.keys_in_history == Some(true);
         // origin's branches as last fetched, read once as the dialog opens, no
         // network: what Create will start from is said before it. origin is asked
@@ -2465,7 +2482,7 @@ impl Workspace {
         window.open_dialog(cx, move |dialog, _, cx| {
             let (input, prompt, submit, focused) = (input.clone(), prompt.clone(), submit.clone(), focused.clone());
             let (same, go) = (existing.borrow().clone(), this_for_existing.clone());
-            let (template, on_origin) = (template.clone(), on_origin.clone());
+            let (template, on_origin, snippets) = (template.clone(), on_origin.clone(), snippets.clone());
             let clipboard = from_clipboard.clone().filter(|_| input.read(cx).value().trim().is_empty());
             let (count, notes, agents) = (count.clone(), notes.clone(), agents.clone());
             let _ = &listening;
@@ -2529,6 +2546,30 @@ impl Workspace {
                                 )
                             })
                             .child(Textarea::new(&prompt))
+                            .when(!snippets.is_empty(), |form| {
+                                let (snippets, prompt) = (snippets.clone(), prompt.clone());
+                                form.child(
+                                    h_flex().child(
+                                        Button::new("new-task-snippet")
+                                            .xsmall()
+                                            .ghost()
+                                            .label("Insert snippet ▾")
+                                            .tooltip("A prompt kept, at the cursor; its $1…$n are yours to fill")
+                                            .dropdown_menu(move |mut menu, _, _| {
+                                                for snippet in snippets.iter() {
+                                                    let (prompt, text) = (prompt.clone(), snippet.text.clone());
+                                                    menu = menu.item(gpui_kit::component::menu::PopupMenuItem::new(snippet.id.clone()).on_click(move |_, window, cx| {
+                                                        prompt.update(cx, |p, cx| {
+                                                            p.insert(text.clone(), window, cx);
+                                                            p.focus(window, cx);
+                                                        });
+                                                    }));
+                                                }
+                                                menu
+                                            }),
+                                    ),
+                                )
+                            })
                             .when(many == 1 && (several || agents_ui::model_picker("probe", agents[0].clone()).is_some()), |form| {
                                 form.child(
                                     h_flex()
@@ -2846,8 +2887,9 @@ impl Workspace {
     // ------------------------------------------------------------ projects
 
     /// Adds a repository (by any path inside it) and returns its index.
+    /// Not the chats' folder: it is no project (chats.rs).
     pub fn add_project(&mut self, path: &Path) -> Option<usize> {
-        Some(self.add_project_root(project_root(path)?))
+        Some(self.add_project_root(project_root(path).filter(|root| !chats::holds(root))?))
     }
 
     fn add_project_root(&mut self, root: PathBuf) -> usize {
@@ -2882,9 +2924,17 @@ impl Workspace {
                 }
             };
             let picked_any = !paths.is_empty();
-            let roots = cx.background_spawn(async move { paths.iter().filter_map(|path| project_root(path)).inspect(|root| { git::adopt(root); }).collect::<Vec<_>>() }).await;
+            // The chats' folder is not one to add: a chat goes into a project from its line over the tabs.
+            let (roots, of_chats) = cx
+                .background_spawn(async move {
+                    let (of_chats, rest): (Vec<PathBuf>, Vec<PathBuf>) = paths.into_iter().partition(|path| chats::holds(path));
+                    (rest.iter().filter_map(|path| project_root(path)).filter(|root| !chats::holds(root)).inspect(|root| { git::adopt(root); }).collect::<Vec<_>>(), !of_chats.is_empty())
+                })
+                .await;
             let _ = this.update_in(cx, |this, window, cx| {
-                if picked_any && roots.is_empty() {
+                if of_chats {
+                    window.push_notification(Notification::info("That is ideae's own folder of chats, not a project: a chat goes on in a project from To a project… over its tabs.").title("Add project"), cx);
+                } else if picked_any && roots.is_empty() {
                     window.push_notification(Notification::error("Not in a git repository: a project is a git repository's folder.").title("Add project"), cx);
                 }
                 for root in roots {
@@ -3132,7 +3182,10 @@ impl Workspace {
         }
         // What you sent: said again across the project's tasks, offered to keep.
         if let (true, None, Some(prompt)) = (event.event == "UserPromptSubmit", event.replayed, event.said.as_deref()) {
-            self.prompt_sent(&event.task.clone(), prompt, cx);
+            self.prompt_sent(&event.task.clone(), crate::task::Who::Main, prompt, false, cx);
+        }
+        if event.replayed.is_none() {
+            self.watch_permission(&event);
         }
         let Some(status) = event.status() else { return };
         let Some((pi, ti)) = self.find(&event.task) else { return };
@@ -3289,14 +3342,13 @@ impl Workspace {
     }
 
     /// The agent reported its session id: kept as the task's latest
-    /// session's, the one resumed. Claude Code's `/clear` starts another.
+    /// session's, the one resumed. Claude Code's `/clear` starts another:
+    /// the one before stays in the task's history, for Insights.
     fn learn_session(&mut self, task: &Path, id: &str, cx: &mut Context<Self>) {
         let Some(entry) = self.entry_mut(task) else { return };
-        let Some(session) = entry.sessions.last_mut() else { return };
-        if session.id.as_deref() == Some(id) {
+        if !ideae_core::store::records::learn_session(&mut entry.sessions, id, state::now()) {
             return;
         }
-        session.id = Some(id.to_string());
         if let Some(view) = entry.view.clone() {
             view.update(cx, |t, _| t.agent.learned_session(id));
         }
@@ -3347,7 +3399,7 @@ impl Workspace {
                         .filter_map(|(path, n, who, before)| {
                             let transcript = who.own_transcript(&path)?;
                             let written = std::fs::metadata(&transcript).and_then(|m| m.modified()).ok();
-                            (written != before).then(|| who.profile.adapter().usage(&transcript)).flatten().map(|usage| (path, n, written, usage.fill()))
+                            (written != before).then(|| who.profile.adapter().usage(&transcript)).flatten().map(|usage| (path, n, written, usage.fill(), usage.spent()))
                         })
                         .collect::<Vec<_>>()
                 })
@@ -3376,9 +3428,16 @@ impl Workspace {
                 crate::project_config::retain_tasks(&listed);
                 this.last_in_space.retain(|_, path| listed.contains(path));
                 this.question_usage.retain(|(path, n), _| this.projects.iter().flat_map(|p| &p.tasks).any(|t| t.path == *path && t.questions.iter().any(|q| q.id == *n && q.closed == 0)));
-                for (path, n, written, fill) in fills {
+                for (path, n, written, fill, spent) in fills {
                     if let Some(view) = this.find(&path).and_then(|(pi, ti)| this.projects[pi].tasks[ti].view.clone()) {
-                        view.update(cx, |t, cx| t.set_question_fill(n, fill, cx));
+                        view.update(cx, |t, cx| {
+                            t.set_question_fill(n, fill, cx);
+                            // A reviewer's run counts with the task's reviews.
+                            if t.reviewer_used(n, Some(spent), None) {
+                                cx.emit(crate::task::TaskEvent::Changed);
+                                cx.notify();
+                            }
+                        });
                     }
                     this.question_usage.insert((path, n), written);
                 }
@@ -3402,6 +3461,10 @@ impl Workspace {
                             if t.context_fill != fill {
                                 t.context_fill = fill;
                                 cx.notify();
+                            }
+                            // An agent whose plan comes in its transcript (Codex's): its steps followed.
+                            if let Some(plan) = usage.plan.clone() {
+                                t.plan_changed(plan, cx);
                             }
                         });
                     }
@@ -4199,7 +4262,7 @@ mod base_hint_tests {
     /// default).
     #[test]
     fn a_task_s_base_is_its_request_s_then_its_project_s() {
-        let pr = |target: &str| Pr { number: 1, url: "u".into(), state: PrState::Open, checks: Checks::None, open_feedback: 0, open_threads: 0, review: Default::default(), conflicts: false, target: target.into() };
+        let pr = |target: &str| Pr { number: 1, url: "u".into(), state: PrState::Open, checks: Checks::None, open_feedback: 0, open_threads: 0, review: Default::default(), conflicts: false, target: target.into(), failed: Vec::new() };
         assert_eq!(super::base_hint(Some(&pr("production")), "develop").as_deref(), Some("production"));
         assert_eq!(super::base_hint(Some(&pr("")), " develop ").as_deref(), Some("develop"), "a request that does not say");
         assert_eq!(super::base_hint(None, "develop").as_deref(), Some("develop"));

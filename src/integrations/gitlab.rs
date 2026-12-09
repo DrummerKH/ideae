@@ -96,12 +96,12 @@ const BRANCHES_A_QUERY: usize = 50;
 /// What its reviewers decided and a conflict, for Air's mark of a request: fields an older GitLab does not
 /// know (`detailedMergeStatus` is of 15.6, `approved` of 16.3 on the free edition), which fail the whole query
 /// there. Such a server is asked without them, from then on.
-const REVIEW_FIELDS: &str = "conflicts detailedMergeStatus approved approvedBy{nodes{username}}";
+const REVIEW_FIELDS: &str = "conflicts detailedMergeStatus approved approvedBy{nodes{username}} headPipeline{jobs(statuses:[FAILED],first:20){nodes{name allowFailure retried}}}";
 
 /// Whether GraphQL's errors say it does not know one of `REVIEW_FIELDS` ("Field 'approved' doesn't exist on type
-/// 'MergeRequest'"), rather than anything else that went wrong.
+/// 'MergeRequest'", an argument of `jobs` an older server has not), rather than anything else that went wrong.
 fn refuses_review_fields(answer: &Value) -> bool {
-    let named = |message: &str| ["conflicts", "detailedMergeStatus", "approved", "approvedBy"].iter().any(|field| message.contains(&format!("'{field}'")));
+    let named = |message: &str| ["conflicts", "detailedMergeStatus", "approved", "approvedBy", "jobs", "statuses", "allowFailure", "retried"].iter().any(|field| message.contains(&format!("'{field}'")));
     answer["errors"].as_array().into_iter().flatten().any(|error| error["message"].as_str().is_some_and(named))
 }
 
@@ -119,9 +119,10 @@ impl CodeHost for GitLab {
     /// Each comment a discussion on its line; the text a note of its own;
     /// Approve an approval. GitLab has no "request changes" of a review:
     /// that is said in the text.
-    fn post_review(&self, _root: &Path, pr: &Pr, refs: &super::ReviewRefs, event: super::ReviewEvent, body: &str, comments: &[super::ReviewComment]) -> Result<String, IntError> {
+    /// One call each: failed at one, those before it are told as posted.
+    fn post_review(&self, _root: &Path, pr: &Pr, refs: &super::ReviewRefs, event: super::ReviewEvent, body: &str, comments: &[super::ReviewComment]) -> Result<String, super::ReviewFailed> {
         let mr = format!("{}/merge_requests/{}", self.project(), pr.number);
-        for c in comments {
+        for (posted, c) in comments.iter().enumerate() {
             let old_path = if c.old_path.is_empty() { &c.path } else { &c.old_path };
             let mut position = serde_json::json!({
                 "position_type": "text",
@@ -137,18 +138,21 @@ impl CodeHost for GitLab {
                     position["old_line"] = old.into();
                 }
             }
-            self.api_json("POST", &format!("{mr}/discussions"), &serde_json::json!({ "body": c.body, "position": position }))?;
+            self.api_json("POST", &format!("{mr}/discussions"), &serde_json::json!({ "body": c.body, "position": position }))
+                .map_err(|error| super::ReviewFailed { error, comments_posted: posted, text_posted: false })?;
         }
+        let all = |error| super::ReviewFailed { error, comments_posted: comments.len(), text_posted: false };
         let body = match event {
             super::ReviewEvent::RequestChanges if body.trim().is_empty() => "Changes requested.".to_string(),
             super::ReviewEvent::RequestChanges => format!("Changes requested.\n\n{body}"),
             _ => body.to_string(),
         };
-        if !body.trim().is_empty() {
-            self.api_json("POST", &format!("{mr}/notes"), &serde_json::json!({ "body": body }))?;
+        let text = !body.trim().is_empty();
+        if text {
+            self.api_json("POST", &format!("{mr}/notes"), &serde_json::json!({ "body": body })).map_err(all)?;
         }
         if event == super::ReviewEvent::Approve {
-            self.api("POST", &format!("{mr}/approve"), &[])?;
+            self.api("POST", &format!("{mr}/approve"), &[]).map_err(|error| super::ReviewFailed { text_posted: text, ..all(error) })?;
         }
         Ok(pr.url.clone())
     }
@@ -361,7 +365,15 @@ fn parse_listed(v: &Value) -> Option<Pr> {
         Review::Waiting
     };
     let conflicts = v["conflicts"].as_bool() == Some(true);
-    Some(Pr { number, url: v["webUrl"].as_str()?.to_string(), state, checks: checks(v["headPipeline"]["status"].as_str()), open_feedback, open_threads: open_feedback, review, conflicts, target: v["targetBranch"].as_str().unwrap_or_default().to_string() })
+    // A job allowed to fail, or retried and passed since, failed at nothing.
+    let failed = v["headPipeline"]["jobs"]["nodes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|j| j["allowFailure"].as_bool() != Some(true) && j["retried"].as_bool() != Some(true))
+        .filter_map(|j| j["name"].as_str().map(str::to_string))
+        .collect();
+    Some(Pr { number, url: v["webUrl"].as_str()?.to_string(), state, checks: checks(v["headPipeline"]["status"].as_str()), open_feedback, open_threads: open_feedback, review, conflicts, target: v["targetBranch"].as_str().unwrap_or_default().to_string(), failed })
 }
 
 /// One as the REST API tells of it.
@@ -376,6 +388,7 @@ fn parse_rest(v: &Value) -> Option<Pr> {
         review: if v["detailed_merge_status"].as_str() == Some("requested_changes") { Review::ChangesRequested } else { Review::Waiting },
         conflicts: v["has_conflicts"].as_bool() == Some(true),
         target: v["target_branch"].as_str().unwrap_or_default().to_string(),
+        failed: Vec::new(),
     })
 }
 
@@ -494,14 +507,26 @@ mod tests {
         assert_eq!(query_value("feature/DEV-1 ä"), "feature%2FDEV-1%20%C3%A4");
     }
 
+    /// An older server that knows no `jobs` of a pipeline, or not its
+    /// arguments, is asked again without them; another error is not.
+    #[test]
+    fn an_older_server_refuses_the_fields_it_does_not_know() {
+        let said = |m: &str| serde_json::json!({ "data": { "project": null }, "errors": [{ "message": m }] });
+        assert!(refuses_review_fields(&said("Field 'jobs' doesn't exist on type 'Pipeline'")));
+        assert!(refuses_review_fields(&said("Field 'jobs' doesn't accept argument 'statuses'")));
+        assert!(refuses_review_fields(&said("Field 'approved' doesn't exist on type 'MergeRequest'")));
+        assert!(!refuses_review_fields(&said("The resource that you are attempting to access does not exist")));
+    }
+
     #[test]
     fn merge_requests_of_branches() {
         let v: Value = serde_json::from_str(
             r#"{"iid":"12","webUrl":"https://gitlab.example.com/g/s/a/-/merge_requests/12","state":"opened","draft":true,"sourceBranch":"fix",
-            "headPipeline":{"status":"FAILED"},"discussions":{"nodes":[{"resolvable":true,"resolved":false},{"resolvable":true,"resolved":true},{"resolvable":false,"resolved":false}]}}"#,
+            "headPipeline":{"status":"FAILED","jobs":{"nodes":[{"name":"rspec"},{"name":"lint","allowFailure":true},{"name":"flaky","retried":true}]}},"discussions":{"nodes":[{"resolvable":true,"resolved":false},{"resolvable":true,"resolved":true},{"resolvable":false,"resolved":false}]}}"#,
         )
         .unwrap();
         let pr = parse_listed(&v).unwrap();
+        assert_eq!(pr.failed, ["rspec"], "a job allowed to fail or retried is no failure");
         assert_eq!((pr.number, pr.state, pr.checks, pr.open_feedback), (12, PrState::Draft, Checks::Failed, 1));
         assert_eq!(pr.label(), "#12 draft");
         let merged: Value = serde_json::from_str(r#"{"iid":"3","webUrl":"u","state":"merged","draft":false,"headPipeline":null}"#).unwrap();
@@ -655,6 +680,7 @@ esac
             review: crate::pr::Review::Waiting,
             conflicts: false,
             target: "main".into(),
+            failed: Vec::new(),
         });
         let refs = gl.review_refs(root, &pr).unwrap();
         assert_eq!(refs, super::super::ReviewRefs { base: "b1".into(), start: "s1".into(), head: "h1".into() });
@@ -678,6 +704,47 @@ esac
         std::fs::remove_file(&log).unwrap();
         gl.post_review(root, &pr, &refs, super::super::ReviewEvent::Approve, "", &[]).unwrap();
         assert_eq!(std::fs::read_to_string(&log).unwrap().trim(), "POST projects/g%2Fa/merge_requests/9/approve", "no empty note, an approval");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A review whose second comment is refused: the first is told as
+    /// posted, so a retry sends the others alone; one refused after all its
+    /// comments went on tells them all.
+    #[cfg(unix)]
+    #[test]
+    fn a_review_failed_part_way_tells_what_was_posted() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = std::env::temp_dir().join(format!("ideae-glab-part-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (script, log) = (dir.join("glab"), dir.join("calls"));
+        std::fs::write(
+            &script,
+            format!(
+                r#"#!/bin/sh
+body=""
+case " $* " in *" --input - "*) body=$(cat) ;; esac
+case "$body" in *refused*) echo "500 Internal Server Error" >&2; exit 1 ;; esac
+printf '%s %s %s\n' "$5" "$6" "$body" >> '{}'
+echo '{{}}'
+"#,
+                log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let gl = GitLab { program: script.display().to_string(), host: "gitlab.example.com".into(), path: "g/a".into() };
+        let pr = Pr { number: 9, url: "https://gitlab.example.com/g/a/-/merge_requests/9".into(), state: crate::pr::PrState::Open, failed: Default::default(), checks: Checks::None, open_feedback: 0, open_threads: 0, review: crate::pr::Review::Waiting, conflicts: false, target: "main".into() };
+        let refs = super::super::ReviewRefs { base: "b".into(), start: "s".into(), head: "h".into() };
+        let comment = |line: usize, body: &str| super::super::ReviewComment { path: "a.rs".into(), line, body: body.into(), note: line, ..Default::default() };
+        let comments = [comment(1, "first"), comment(2, "refused here"), comment(3, "third")];
+        let failed = gl.post_review(Path::new("/nowhere"), &pr, &refs, super::super::ReviewEvent::Comment, "", &comments).unwrap_err();
+        assert_eq!(failed.comments_posted, 1);
+        assert_eq!(std::fs::read_to_string(&log).unwrap().lines().count(), 1, "the third not tried after the second failed");
+        let failed = gl.post_review(Path::new("/nowhere"), &pr, &refs, super::super::ReviewEvent::Comment, "refused text", &comments[2..]).unwrap_err();
+        assert_eq!(failed.comments_posted, 1, "its comment on, its text refused");
+        let calls = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(calls.matches("\"first\"").count(), 1, "{calls}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

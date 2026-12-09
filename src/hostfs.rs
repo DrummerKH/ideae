@@ -122,6 +122,15 @@ pub fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     }
 }
 
+/// Makes the folder `path` and those above it that are not there.
+pub fn create_dir_all(path: &Path) -> io::Result<()> {
+    if let Some((host, there)) = crate::hosts::split(path) {
+        let out = run(&crate::hosts::join(&host, Path::new("/")), "mkdir", &["-p", &there.to_string_lossy()], &[], None)?;
+        return if out.success() { Ok(()) } else { Err(io::Error::other(out.stderr)) };
+    }
+    std::fs::create_dir_all(path)
+}
+
 /// Removes the file at `path`; one not there is no error.
 pub fn remove(path: &Path) -> io::Result<()> {
     if let Some((host, there)) = crate::hosts::split(path) {

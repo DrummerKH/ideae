@@ -42,7 +42,7 @@ impl Workspace {
         for pi in 0..self.projects.len() {
             // A remote project's once its host is connected: git runs there, its code host is asked here.
             let p = &self.projects[pi];
-            if !p.values().pull_requests || !crate::hostfs::reachable(&p.path) || p.merged_checked.is_some_and(|at| at.elapsed() < EVERY) {
+            if p.chats || !p.values().pull_requests || !crate::hostfs::reachable(&p.path) || p.merged_checked.is_some_and(|at| at.elapsed() < EVERY) {
                 continue;
             }
             self.projects[pi].merged_checked = Some(std::time::Instant::now());

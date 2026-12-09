@@ -42,6 +42,9 @@ pub struct Usage {
     pub recent: u64,
     /// The model's context window, when the session says; else guessed.
     pub window: u64,
+    /// The plan its agent last gave in it, each step's text and status:
+    /// for an agent whose plan comes no other way (Codex's update_plan).
+    pub plan: Option<Vec<(String, String)>>,
 }
 
 impl Usage {

@@ -560,15 +560,26 @@ fn finding_note(root: &std::path::Path, finding: &serde_json::Value) -> Result<c
     } else {
         path.trim_start_matches("./").to_string()
     };
-    let line = finding["line"].as_u64().filter(|l| *l > 0).ok_or_else(|| format!("{path}: a finding without its line"))? as usize;
-    let start = finding["start_line"].as_u64().map(|s| s as usize).filter(|s| *s > 0 && *s < line).unwrap_or(line);
-    let title = finding["title"].as_str().map(str::trim).filter(|t| !t.is_empty()).ok_or_else(|| format!("{path}:{line}: a finding without its title"))?;
+    // ThinkRail's names (startLine, endLine) or ours (start_line, line).
+    let number = |keys: &[&str]| keys.iter().find_map(|k| finding[*k].as_u64()).filter(|n| *n > 0).map(|n| n as usize);
+    let line = number(&["endLine", "line", "startLine", "start_line"]).ok_or_else(|| format!("{path}: a finding without its line"))?;
+    let start = number(&["startLine", "start_line"]).filter(|s| *s < line).unwrap_or(line);
+    let body = finding["body"].as_str().map(str::trim).unwrap_or_default();
+    // Without a title its body's first line is one, and the rest its body.
+    let (title, body) = match finding["title"].as_str().map(str::trim).filter(|t| !t.is_empty()) {
+        Some(title) => (title, body),
+        None => body.split_once('\n').map_or((body, ""), |(first, rest)| (first.trim(), rest.trim())),
+    };
+    if title.is_empty() {
+        return Err(format!("{path}:{line}: a finding without its title or body"));
+    }
     let text = crate::hostfs::read_to_string(&root.join(&path)).map_err(|e| format!("{path}: {e}"))?;
     let code: Vec<&str> = text.lines().skip(start - 1).take(line + 1 - start).collect();
     if code.is_empty() {
         return Err(format!("{path} has no line {line}"));
     }
-    let body = finding["body"].as_str().map(str::trim).unwrap_or_default();
+    // A reviewer's kind of finding stands for its weight when it gives none.
+    let kind = ["BUG", "RISK", "DEBT"].into_iter().find(|k| title.strip_prefix(k).is_some_and(|rest| rest.starts_with(':'))).map(str::to_lowercase);
     Ok(crate::state::ReviewNote {
         location: if start < line { format!("{path}:{start}-{line}") } else { format!("{path}:{line}") },
         code: code.join("\n"),
@@ -578,31 +589,49 @@ fn finding_note(root: &std::path::Path, finding: &serde_json::Value) -> Result<c
         modified_side: true,
         line,
         from_agent: true,
-        severity: finding["severity"].as_str().unwrap_or_default().to_string(),
+        severity: finding["severity"].as_str().map(str::to_string).or(kind).unwrap_or_default(),
         ..Default::default()
     })
 }
 
+/// What a reviewer says with its findings, its review's end: none when
+/// it said no verdict (findings only, more to come).
+pub(super) fn verdict_of(args: &serde_json::Value) -> Option<(String, String, Vec<String>)> {
+    let verdict = args["verdict"].as_str().map(str::trim).filter(|v| !v.is_empty())?.to_lowercase();
+    let summary = args["summary"].as_str().map(str::trim).unwrap_or_default().to_string();
+    let order = args["readingOrder"].as_array().or_else(|| args["reading_order"].as_array()).into_iter().flatten().filter_map(|p| p.as_str()).map(str::to_string).take(50).collect();
+    Some((verdict, summary, order))
+}
+
 impl TaskView {
-    /// The agent's review findings (`report_findings`), as comments in
-    /// Changes on their lines.
-    pub fn mcp_findings(&mut self, findings: serde_json::Value, answer: async_channel::Sender<crate::mcp::Answer>, cx: &mut Context<Self>) {
-        let list = findings.as_array().cloned().unwrap_or_default();
-        if list.is_empty() {
+    /// Findings reported through `report_findings`, as comments in Changes
+    /// on their lines. The task's reviewer's (`who`, the question it
+    /// asks) are marked its own and wait to be kept; with its verdict its
+    /// review ends (steps.rs).
+    pub fn mcp_findings(&mut self, args: serde_json::Value, who: Who, answer: async_channel::Sender<crate::mcp::Answer>, window: &mut Window, cx: &mut Context<Self>) {
+        let list = args["findings"].as_array().cloned().unwrap_or_default();
+        let reviewer = self.reviewer_name(who);
+        let verdict = reviewer.as_ref().and_then(|_| verdict_of(&args));
+        if list.is_empty() && verdict.is_none() {
             let _ = answer.try_send(crate::mcp::Answer::error("No findings given."));
             return;
         }
         let root = self.root.clone();
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let read: Vec<Result<crate::state::ReviewNote, String>> = cx.background_spawn(async move { list.iter().map(|f| finding_note(&root, f)).collect() }).await;
-            let _ = this.update(cx, |this, cx| {
+            let _ = this.update_in(cx, |this, window, cx| {
                 let (mut put, mut refused) = (0, Vec::new());
                 this.changes.update(cx, |c, cx| {
                     for note in read {
                         match note {
                             // The same said again on the same lines: once.
                             Ok(note) if c.review.iter().any(|n| n.location == note.location && n.text == note.text) => {}
-                            Ok(note) => {
+                            Ok(mut note) => {
+                                if let Some(name) = &reviewer {
+                                    note.from_agent = false;
+                                    note.reviewer = name.clone();
+                                    note.proposed = true;
+                                }
                                 c.review.push(note);
                                 put += 1;
                             }
@@ -611,11 +640,23 @@ impl TaskView {
                     }
                     cx.notify();
                 });
-                let mut text = format!("{put} finding{} put on their lines in the task's Changes, for the user to read and post.", if put == 1 { "" } else { "s" });
+                let mut text = match &reviewer {
+                    Some(_) => format!("{put} finding{} put on their lines in the task's Changes, for the user to keep or drop.", if put == 1 { "" } else { "s" }),
+                    None => format!("{put} finding{} put on their lines in the task's Changes, for the user to read and post.", if put == 1 { "" } else { "s" }),
+                };
                 if !refused.is_empty() {
                     text.push_str(&format!("\nNot put: {}", refused.join("; ")));
                 }
-                let _ = answer.try_send(if put == 0 && !refused.is_empty() { crate::mcp::Answer::error(text) } else { crate::mcp::Answer::ok(text) });
+                let failed = put == 0 && !refused.is_empty();
+                if reviewer.is_some() {
+                    let over = verdict.is_some();
+                    this.reviewer_found(who, put, verdict, window, cx);
+                    if !failed {
+                        // Findings without a verdict are a part: the review ends with one.
+                        text.push_str(if over { " Your review is over: stop here." } else { " Call report_findings again with your verdict (and any findings left) to end your review." });
+                    }
+                }
+                let _ = answer.try_send(if failed { crate::mcp::Answer::error(text) } else { crate::mcp::Answer::ok(text) });
                 cx.notify();
             });
         })
@@ -634,7 +675,9 @@ impl TaskView {
     /// click; those off its diff go into the text.
     pub(super) fn post_review_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(pr) = self.pr.clone().filter(|pr| matches!(pr.state, crate::pr::PrState::Open | crate::pr::PrState::Draft)) else { return };
-        let notes: Rc<Vec<crate::state::ReviewNote>> = Rc::new(self.changes.read(cx).review.clone());
+        // A reviewer's finding not kept is the user's to decide on, not posted.
+        let notes: Rc<Vec<crate::state::ReviewNote>> = Rc::new(self.changes.read(cx).review.iter().filter(|n| !n.proposed).cloned().collect());
+        let unkept = self.changes.read(cx).review.iter().filter(|n| n.proposed).count();
         let body = cx.new(|cx| gpui_kit::component::input::TextareaState::new(window, cx).auto_grow(3, 10).placeholder("The review's text (Markdown), optional"));
         let view = cx.weak_entity();
         let what = if pr.url.contains("/-/merge_requests/") { "MR" } else { "PR" };
@@ -654,6 +697,10 @@ impl TaskView {
                 0 => "No comments in Changes: the text and the verdict alone.".to_string(),
                 1 => "1 comment goes on its line; one outside the request's diff goes into the text.".to_string(),
                 n => format!("{n} comments go on their lines; those outside the request's diff go into the text."),
+            };
+            let said = match unkept {
+                0 => said,
+                n => format!("{said} The reviewer's {n} finding{} not kept stay{} in Changes, not posted.", if n == 1 { "" } else { "s" }, if n == 1 { "s" } else { "" }),
             };
             dialog
                 .title(title.clone())
@@ -716,15 +763,22 @@ impl TaskView {
                 this.action = Some(match &done {
                     Ok((_, 0)) if posted.is_empty() => (true, format!("Review posted: {}", event.label())),
                     Ok((_, on_lines)) => (true, format!("Review posted: {}, {on_lines} of {} comments on their lines", event.label(), posted.len())),
-                    Err(e) => (false, format!("The review was not posted: {e}")),
+                    Err(e) if e.posted.is_empty() => (false, format!("The review was not posted: {}", e.why)),
+                    Err(e) => (false, format!("The review was posted in part: {} of its comments went on and left Changes, the rest stay to post again: {}", e.posted.len(), e.why)),
                 });
-                if done.is_ok() {
-                    // Those posted, not any written since the dialog opened.
+                // Those posted, not any written since the dialog opened; failed part way, those that went on all the same.
+                let gone: Vec<&crate::state::ReviewNote> = match &done {
+                    Ok(_) => posted.iter().collect(),
+                    Err(e) => e.posted.iter().filter_map(|&ix| posted.get(ix)).collect(),
+                };
+                if !gone.is_empty() {
                     this.changes.update(cx, |c, cx| {
                         // By what they say, not where: a turn ending meanwhile may have moved one (recheck_review).
-                        c.review.retain(|n| !posted.iter().any(|p| p.path == n.path && p.modified_side == n.modified_side && p.code == n.code && p.text == n.text));
+                        c.review.retain(|n| !gone.iter().any(|p| p.path == n.path && p.modified_side == n.modified_side && p.code == n.code && p.text == n.text));
                         cx.notify();
                     });
+                }
+                if done.is_ok() || !gone.is_empty() {
                     this.pr_threads.read_at = None;
                     this.sync_pr_threads(cx);
                 }
@@ -901,5 +955,31 @@ impl TaskView {
             let start = self.commit_start();
             self.commit_input.update(cx, |i, cx| i.set_value(start, window, cx));
         }
+    }
+}
+
+#[cfg(test)]
+mod finding_tests {
+    use super::{finding_note, verdict_of};
+
+    /// ThinkRail's strict answer and ours: lines either way, a title from
+    /// the body's first line, its kind as its weight.
+    #[test]
+    fn a_reviewer_s_findings_are_read_either_way() {
+        let dir = std::env::temp_dir().join(format!("ideae-findings-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.rs"), "fn a() {}\nfn b() {}\nfn c() {}\n").unwrap();
+        let strict = serde_json::json!({"path": "a.rs", "startLine": 2, "endLine": 3, "body": "BUG: b and c never run\n\nCalled from nowhere."});
+        let note = finding_note(&dir, &strict).unwrap();
+        assert_eq!((note.location.as_str(), note.line, note.code.as_str()), ("a.rs:2-3", 3, "fn b() {}\nfn c() {}"));
+        assert_eq!(note.text, "BUG: b and c never run\n\nCalled from nowhere.");
+        assert_eq!(note.severity, "bug");
+        let ours = serde_json::json!({"path": "a.rs", "line": 1, "title": "Unused", "severity": "nit"});
+        assert_eq!(finding_note(&dir, &ours).unwrap().location, "a.rs:1");
+        assert!(finding_note(&dir, &serde_json::json!({"path": "a.rs", "line": 1})).is_err(), "nothing said");
+        let args = serde_json::json!({"verdict": "Changes", "summary": "s", "readingOrder": ["a.rs", "b.rs"], "findings": []});
+        assert_eq!(verdict_of(&args), Some(("changes".into(), "s".into(), vec!["a.rs".into(), "b.rs".into()])));
+        assert_eq!(verdict_of(&serde_json::json!({"findings": []})), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

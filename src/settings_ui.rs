@@ -575,7 +575,7 @@ fn pages(
                 draft,
                 "offer_rules",
                 "Offer to keep what you repeat",
-                "A prompt you wrote in three other tasks of the project, on two days, is offered over the agent's tab to keep as a rule (its CLAUDE.md or AGENTS.md, or yours), written only when you click and see it. Only hashes of prompts are kept, no text.",
+                "A prompt you wrote in three other tasks of the project, on two days (a task's variants and questions are one), is offered over the agent's tab to keep as a rule (its CLAUDE.md or AGENTS.md, or yours), a skill or a snippet, written only when you click and see it; in a chat, as typing pauses, before it is sent. Only hashes of prompts are kept, no text.",
                 |s| s.offer_rules,
                 |s, v| s.offer_rules = v,
             ),
@@ -1265,6 +1265,7 @@ fn agents_page(draft: &Draft, layers: &LayersDraft, lsp_switch: SettingItem, off
             |s| s.agents_start_agents,
             |s, v| s.agents_start_agents = v,
         )).item(offer_rules))
+        .group(crate::layers_ui::snippets_group(draft, layers, crate::layers_ui::Scope::Global))
         .group(SettingGroup::new().title("Claude Code").item(lsp_switch))
         .group(
             SettingGroup::new().title("Context and tokens").item(dial).item(
@@ -1878,7 +1879,7 @@ fn open_layered(
                 // The dialog is as tall as the window lets it; the pages scroll inside.
                 let height = (window.viewport_size().height - px(260.)).clamp(px(200.), px(620.));
                 let now = scope.get();
-                let layered = !layers.borrow().spaces.is_empty() || !layers.borrow().projects.is_empty();
+                let layered = !layers.borrow().spaces.is_empty() || layers.borrow().projects.iter().any(|p| !p.chats);
                 // Each layer its own pages, and its own place in them.
                 let (id, pages): (SharedString, Vec<SettingPage>) = match now {
                     Scope::Global => ("settings".into(), pages(&draft, &layers, &look, dark_now, &recording, &catcher, &sizes, fonts, code_size, &fill)),
@@ -2145,7 +2146,7 @@ mod tests {
             window.render_frame(cx);
             assert!(!learn(window), "scrolled past it");
             // The list's rows are "0-" and the page's place in it.
-            window.scroll("0-0", ScrollDelta::Pixels(point(px(0.), px(-800.))), cx);
+            window.scroll("0-0", ScrollDelta::Pixels(point(px(0.), px(-1000.))), cx);
             window.render_frame(cx);
             // Its title, not the center: the rows of its groups are under it.
             let row = window.find(format!("0-{}", super::KEYS_PAGE)).bounds();
@@ -2291,6 +2292,7 @@ mod tests {
                 space: Some("w".into()),
                 settings: Overrides { pull_requests: Some(false), ..Default::default() },
                 team: Overrides::default(),
+                chats: false,
             }],
         };
         cx.update_window(handle, |_, window, cx| {

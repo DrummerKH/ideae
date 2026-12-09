@@ -310,8 +310,9 @@ impl Workspace {
         let this = cx.weak_entity();
         // The projects and the space each is of, as the window draws them:
         // read again after every change, not while drawing.
-        type Sorted = std::rc::Rc<std::cell::RefCell<Vec<(String, Option<String>)>>>;
-        let sorted = |w: &Workspace| w.projects.iter().map(|p| (p.name.clone(), p.space.clone())).collect::<Vec<_>>();
+        // Each by its place in the list; not the chats' (a chat has a space of its own).
+        type Sorted = std::rc::Rc<std::cell::RefCell<Vec<(usize, String, Option<String>)>>>;
+        let sorted = |w: &Workspace| w.projects.iter().enumerate().filter(|(_, p)| !p.chats).map(|(pi, p)| (pi, p.name.clone(), p.space.clone())).collect::<Vec<_>>();
         let projects: Sorted = std::rc::Rc::new(std::cell::RefCell::new(sorted(self)));
         // Kept as it is typed: there is no Save to forget.
         let keep = {
@@ -330,7 +331,7 @@ impl Workspace {
                 }
                 let now = this.update(cx, |w, cx| {
                     w.set_spaces(spaces, window, cx);
-                    w.projects.iter().map(|p| (p.name.clone(), p.space.clone())).collect::<Vec<_>>()
+                    sorted(w)
                 });
                 if let Ok(now) = now {
                     *projects.borrow_mut() = now;
@@ -421,7 +422,8 @@ impl Workspace {
                     })
                     .collect();
                 let mut table = v_flex().id("space-projects").gap_0p5().max_h(px(260.)).overflow_y_scroll();
-                for (pi, (project, its)) in projects.borrow().iter().enumerate() {
+                for (at, (pi, project, its)) in projects.borrow().iter().enumerate() {
+                    let pi = *pi;
                     let mut row = h_flex().gap_1p5().child(div().flex_1().min_w_0().truncate().text_sm().child(project.clone()));
                     // One of them is chosen, as of a row of radio buttons: all (in no space, so in every one), or one space.
                     let choices = std::iter::once((None, "all".to_string(), ALL.to_string(), 7)).chain(spaces.iter().map(|(id, name, mark, color)| (Some(id.clone()), name.clone(), mark.clone(), *color)));
@@ -431,12 +433,13 @@ impl Workspace {
                         row = row.child(
                             div()
                                 .id(SharedString::from(format!("sort-{pi}-{name}")))
+                                .test_support()
                                 .cursor_pointer()
                                 .when(!on, |chip| chip.opacity(0.3))
                                 .child(chip(&mark, if color == 0 { 7 } else { color }))
                                 .on_click(move |_, window, cx| {
                                     let to = to.clone();
-                                    projects.borrow_mut()[pi].1 = to.clone();
+                                    projects.borrow_mut()[at].2 = to.clone();
                                     let _ = sort.update(cx, |w, cx| w.set_project_space(pi, to, window, cx));
                                     window.refresh();
                                 }),

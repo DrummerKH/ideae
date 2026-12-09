@@ -152,8 +152,8 @@ impl Workspace {
             "ask_agent" | "start_task" | "wait_for" | "tell_agent" | "agent_changes" => self.on_crew(request, answer, window, cx),
             "ticket" => self.mcp_ticket(request, answer, window, cx),
             "report_findings" => {
-                let findings = request.args.get("findings").cloned().unwrap_or_default();
-                view.update(cx, |t, cx| t.mcp_findings(findings, answer, cx));
+                let who = crate::task::Who::of_tag(request.agent.as_deref());
+                view.update(cx, |t, cx| t.mcp_findings(request.args, who, answer, window, cx));
             }
             "present_files" => {
                 let paths: Vec<String> = request.args.get("paths").and_then(serde_json::Value::as_array).into_iter().flatten().filter_map(|p| p.as_str().map(str::to_string)).collect();
@@ -177,7 +177,11 @@ impl Workspace {
     /// `then` with whether the commands may run: those kept for yourself
     /// may; a file's once you said so for that version of them, asked the
     /// first time.
+    /// A chat's never: its folder is whatever its agent wrote (chats.rs).
     fn trusting(&mut self, path: &Path, resolved: &Resolved, window: &mut Window, cx: &mut Context<Self>, then: impl FnOnce(&mut Self, bool, &mut Window, &mut Context<Self>) + 'static) {
+        if self.is_chat(path) {
+            return then(self, false, window, cx);
+        }
         let key = project_config::trust_key(&resolved.config.task).filter(|_| resolved.from_file);
         let Some((key, pi)) = key.zip(self.find(path).map(|(pi, _)| pi)) else {
             return then(self, true, window, cx);
@@ -234,7 +238,7 @@ impl Workspace {
         cx.notify();
     }
 
-    fn view_of(&self, path: &Path) -> Option<Entity<TaskView>> {
+    pub(super) fn view_of(&self, path: &Path) -> Option<Entity<TaskView>> {
         let (pi, ti) = self.find(path)?;
         self.projects[pi].tasks[ti].view.clone()
     }
@@ -243,7 +247,7 @@ impl Workspace {
     /// next to the agent. Without one, a project that installs something
     /// is told it could.
     pub(super) fn task_made(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((pi, _)) = self.find(path) else { return };
+        let Some((pi, _)) = self.find(path).filter(|&(pi, _)| !self.projects[pi].chats) else { return };
         let (root, project) = (path.to_path_buf(), self.projects[pi].path.clone());
         cx.spawn_in(window, async move |this, cx| {
             let job_root = root.clone();
@@ -272,13 +276,17 @@ impl Workspace {
     /// An agent's turn ended: the project's check runs on what it left.
     pub(super) fn after_turn(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
         let Some((pi, ti)) = self.find(path) else { return };
-        if self.projects[pi].tasks[ti].side.is_some() {
+        if self.projects[pi].tasks[ti].side.is_some() || self.projects[pi].chats {
             return;
         }
         let variant = !self.projects[pi].tasks[ti].group.is_empty();
         let fixes = self.projects[pi].values().check_to_agent;
         if let Some(view) = &self.projects[pi].tasks[ti].view {
-            view.update(cx, |t, _| t.set_check_to_agent(fixes));
+            view.update(cx, |t, cx| {
+                t.set_check_to_agent(fixes);
+                // Its reviewer's rounds counted, a review of the turn asked.
+                t.main_turn_over(cx);
+            });
         }
         let root = path.to_path_buf();
         self.resolved(path, window, cx, move |this, resolved, window, cx| {
@@ -355,17 +363,29 @@ impl Workspace {
             self.save_later(cx);
             return cx.notify();
         }
+        if let TaskEvent::Checked { failed, command, line } = event {
+            let root = view.read(cx).root.clone();
+            return self.note_check(&root, *failed, command, line);
+        }
         if let TaskEvent::ReviewBeforePush = event {
             let root = view.read(cx).root.clone();
             return self.review_before_push(&root, window, cx);
+        }
+        if let TaskEvent::Review { prompt, title } = event {
+            let root = view.read(cx).root.clone();
+            return self.start_reviewer(&root, prompt.clone(), title.clone(), true, window, cx);
         }
         if let TaskEvent::ToProject = event {
             let root = view.read(cx).root.clone();
             return self.to_project_dialog(&root, window, cx);
         }
-        if let TaskEvent::Typed(text) = event {
+        if let TaskEvent::Typed(who, text) | TaskEvent::Drafted(who, text) = event {
             let root = view.read(cx).root.clone();
-            return self.prompt_sent(&root, text, cx);
+            return self.prompt_sent(&root, *who, text, matches!(event, TaskEvent::Drafted(..)), cx);
+        }
+        if let TaskEvent::KeepSnippet { layer, snippet } = event {
+            let root = view.read(cx).root.clone();
+            return self.keep_snippet(&root, *layer, snippet.clone(), cx);
         }
         if let TaskEvent::Rename = event {
             let root = view.read(cx).root.clone();
@@ -402,7 +422,7 @@ impl Workspace {
     pub(super) fn teardown(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
         let Some((pi, ti)) = self.find(path) else { return };
         let t = &self.projects[pi].tasks[ti];
-        if t.main || t.side.is_some() || self.auto.tearing.contains_key(path) {
+        if t.main || t.side.is_some() || self.projects[pi].chats || self.auto.tearing.contains_key(path) {
             return;
         }
         let slot = t.port_slot;
@@ -458,7 +478,7 @@ impl Workspace {
     /// is there to ask.
     pub(super) fn teardown_at_quit(&mut self) {
         let mut runs = Vec::new();
-        for p in &self.projects {
+        for p in self.projects.iter().filter(|p| !p.chats) {
             // A remote task whose host cannot be asked now is left: nobody waits on a dead link.
             for t in p.tasks.iter().filter(|t| t.view.is_some() && !t.main && t.side.is_none() && !self.auto.tearing.contains_key(&t.path) && crate::hostfs::reachable(&t.path)) {
                 let (root, trusted, slot) = (t.path.clone(), p.trusted.clone(), t.port_slot);

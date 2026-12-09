@@ -498,6 +498,7 @@ impl Workspace {
                 let head = if cards { air_head(label, Some(chats.len()), cx).when(collapsed, |s| s.mb(px(0.))) } else { section_header(SharedString::from(format!("{label} · {}", chats.len())), first, cx) };
                 list = list.child(
                     head.id("chats-header")
+                        .test_support()
                         .cursor_pointer()
                         .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Chats: work begun with no project, each in a folder of its own; taken into a project from its line over the tabs").build(window, cx))
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -508,6 +509,13 @@ impl Workspace {
                             cx.notify();
                         })),
                 );
+                // A chat dragged: the spaces to drop it into, as a project is put into one; All for none of them.
+                if !cx.has_active_drag() {
+                    self.chat_dragged.set(false);
+                }
+                if self.chat_dragged.get() && !self.spaces.is_empty() {
+                    list = list.child(self.render_chat_spaces(cx));
+                }
                 for ti in chats {
                     if collapsed {
                         list = self.render_questions(list, ci, ti, QuestionRows::Live, &query, cx);
@@ -924,7 +932,7 @@ impl Workspace {
             SortBy::Path => self.order_projects(|p| p.path.to_string_lossy().to_lowercase(), cx),
             SortBy::Used => self.order_projects(used, cx),
             SortBy::Active => {
-                let paths: Vec<std::path::PathBuf> = self.projects.iter().map(|p| p.path.clone()).collect();
+                let paths: Vec<std::path::PathBuf> = self.projects.iter().filter(|p| !p.chats).map(|p| p.path.clone()).collect();
                 cx.spawn(async move |this, cx| {
                     let counts: std::collections::HashMap<std::path::PathBuf, u64> = cx
                         .background_spawn(async move {
@@ -1819,6 +1827,17 @@ impl Workspace {
         let closed_questions = p.tasks.iter().any(|t| t.main && t.questions.iter().any(|q| q.closed > 0));
         let chats = p.chats;
         let menu = move |menu: PopupMenu, this: WeakEntity<Workspace>| {
+            // Chats: no main checkout, review, branches or settings of a project to speak of.
+            if chats {
+                let new = this.clone();
+                return menu
+                    .item(PopupMenuItem::new("New chat").icon(menu_icon("square-plus")).on_click(move |_, window, cx| {
+                        let _ = new.update(cx, |w, cx| w.new_chat(String::new(), String::new(), String::new(), window, cx));
+                    }))
+                    .item(PopupMenuItem::new("From an archived chat…").icon(menu_icon("archive-restore")).on_click(move |_, window, cx| {
+                        let _ = this.update(cx, |w, cx| w.archived_dialog(Some(pi), window, cx));
+                    }));
+            }
             let (profiles, project_agent, agent_w, inherited) = (profiles.clone(), project_agent.clone(), this.clone(), inherited.clone());
             let (settings, insights) = (this.clone(), this.clone());
             let (a, b, d) = (this.clone(), this.clone(), this.clone());
@@ -1863,7 +1882,7 @@ impl Workspace {
             })
             .separator()
             .when(!chats, |menu| {
-                menu.item(PopupMenuItem::new("Insights…").icon(menu_icon("lightbulb")).on_click(move |_, window, cx| {
+                menu.item(PopupMenuItem::new("Insights").icon(menu_icon("lightbulb")).on_click(move |_, window, cx| {
                     let _ = insights.update(cx, |w, cx| w.insights(pi, window, cx));
                 }))
             })
@@ -1901,7 +1920,7 @@ impl Workspace {
         let (starred, main) = (t.starred, t.main);
         let (ready, side) = (t.busy.is_none(), t.side.is_some());
         let can_continue = several && t.side.is_none() && ready;
-        let hand = crate::commands::InHand::basic(t);
+        let hand = crate::commands::InHand { chat: self.projects[pi].chats, ..crate::commands::InHand::basic(t) };
         let can = move |what| hand.allows(what);
         let named = move |what: T| crate::commands::sentence(what.name(starred));
         use crate::commands::TaskCommand as T;
@@ -1920,7 +1939,6 @@ impl Workspace {
                 .collect(),
             false => Vec::new(),
         };
-        let can = move |what| !(chat && matches!(what, T::AnotherVariant | T::KeepVariant | T::CopyBranchName)) && can(what);
         let menu = move |menu: PopupMenu, _: &mut Window, _: &mut Context<PopupMenu>| {
             let (ticket, open_w, open_p, link_w, link_p) = (ticket.clone(), this.clone(), menu_path.clone(), this.clone(), menu_path.clone());
             let (follow_w, follow_p) = (this.clone(), menu_path.clone());
@@ -1958,6 +1976,13 @@ impl Workspace {
                             let _ = w.update(cx, |w, cx| w.set_chat_space(&p, id.clone(), window, cx));
                         }));
                     }
+                }
+                // Into the system's trash, which Windows has none of here: archived there.
+                if ready && !cfg!(windows) {
+                    let (w, p) = (this.clone(), menu_path.clone());
+                    m = m.item(PopupMenuItem::new("Delete Chat…").icon(menu_icon("trash")).on_click(move |_, window, cx| {
+                        let _ = w.update(cx, |w, cx| w.delete_chat_dialog(&p, window, cx));
+                    }));
                 }
                 m
             })
@@ -2025,6 +2050,7 @@ impl Workspace {
         let name: SharedString = p.name.clone().into();
         let running = p.tasks.iter().filter(|t| t.view.as_ref().is_some_and(|v| v.read(cx).runs_own_agent())).count();
         let questions = p.tasks.iter().flat_map(|t| &t.questions).filter(|q| q.closed == 0).count();
+        let new_insights = if self.is_presenting() { 0 } else { self.new_insights(pi) };
         let group = SharedString::from(format!("project-group-{pi}"));
         let muted = cx.theme().muted_foreground;
         let this = cx.weak_entity();
@@ -2106,6 +2132,29 @@ impl Workspace {
                             }))
                         })
                         .child(text),
+                )
+            })
+            // Findings of Insights since its tab was last opened: a number, no color.
+            .when(new_insights > 0, |s| {
+                s.child(
+                    h_flex()
+                        .id(SharedString::from(format!("project-insights-{pi}")))
+                        .test_support()
+                        .flex_none()
+                        .gap_0p5()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(svg().path("side-icons/lightbulb.svg").size(spx(12.)).text_color(muted))
+                        .child(new_insights.to_string())
+                        .tooltip(move |window, cx| {
+                            let text = if new_insights == 1 { "1 new finding in Insights".to_string() } else { format!("{new_insights} new findings in Insights") };
+                            gpui_kit::component::tooltip::Tooltip::new(text).build(window, cx)
+                        })
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.insights(pi, window, cx);
+                        })),
                 )
             })
             // Folded, what is inside it at the right edge; that it opens, the pointer tells.
@@ -2776,6 +2825,42 @@ impl Workspace {
         PrMarks { mark, comments, failed, conflicts }
     }
 
+    /// While a chat is dragged, over the chats: All and each space, to drop
+    /// it on: it is then seen in that space (and All), or in All alone.
+    fn render_chat_spaces(&self, cx: &mut Context<Self>) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+        let all = (None, crate::workspace::spaces::ALL.to_string(), 0, "All alone".to_string());
+        let spaces = std::iter::once(all).chain(self.spaces.iter().map(|s| (Some(s.id.clone()), s.mark(), s.color, s.name.clone())));
+        let mut row = h_flex().id("chat-spaces").test_support().flex_wrap().gap_1().px_3().py_1().items_center().child(div().text_xs().text_color(muted).child("Into a space:"));
+        for (id, mark, color, name) in spaces {
+            let key = id.clone().unwrap_or_else(|| "all".into());
+            row = row.child(
+                h_flex()
+                    .id(SharedString::from(format!("chat-space-{key}")))
+                    .gap_1()
+                    .px_1p5()
+                    .py_0p5()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .text_xs()
+                    .child(crate::workspace::spaces::chip(&mark, color))
+                    .child(name)
+                    .drag_over::<DraggedRow>(|s, _, _, cx| s.border_color(cx.theme().primary).bg(cx.theme().accent))
+                    .on_drop(cx.listener(move |this, row: &DraggedRow, window, cx| {
+                        this.chat_dragged.set(false);
+                        if let DraggedRow::Task { project, path, .. } = row
+                            && this.projects.get(*project).is_some_and(|p| p.chats)
+                        {
+                            this.set_chat_space(path, id.clone(), window, cx);
+                        }
+                    }))
+                    .test_support(),
+            );
+        }
+        row.into_any_element()
+    }
+
     fn render_task(&self, pi: usize, ti: usize, place: Place, cx: &mut Context<Self>) -> AnyElement {
         // Out of the project's list, at the top: in Needs you, or Starred.
         let in_active = matches!(place, Place::Front | Place::Starred);
@@ -3304,8 +3389,12 @@ impl Workspace {
         // A variant keeps its place in its group.
         // Under Paused, in the order last worked in: not where a drop would put it.
         if place == Place::List && !grouped {
+            let (dragged, chat) = (self.chat_dragged.clone(), project.chats);
             row = row
-                .on_drag(DraggedRow::Task { project: pi, at: ti, path: path.clone(), name: label }, |row, _, _, cx| {
+                .on_drag(DraggedRow::Task { project: pi, at: ti, path: path.clone(), name: label }, move |row, _, window, cx| {
+                    // A chat's drag shows the spaces it can go to.
+                    dragged.set(chat);
+                    window.refresh();
                     cx.new(|_| row.clone())
                 })
                 // Dragged down, a task goes after the one it is dropped on;
@@ -3362,6 +3451,10 @@ impl Workspace {
                 crate::usage::tokens(usage.spent()),
                 crate::usage::tokens(usage.recent)
             ));
+        }
+        // Its reviewer's runs: agent runs of their own, paid as any.
+        if let Some(reviews) = t.view.as_ref().and_then(|view| view.read(cx).reviews_told()) {
+            told.push_str(&format!("\n{reviews}"));
         }
         if t.last_active > 0 {
             told.push_str(&format!("\nLast active {}", crate::local_time::full(t.last_active)));

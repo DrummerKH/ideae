@@ -120,9 +120,12 @@ mod annotate;
 mod bookmarks;
 mod kept;
 mod repeats;
+mod insights;
+pub use insights::InsightsView;
 pub mod steps;
+pub mod reviewer;
 mod chat_bar;
-pub use repeats::Offer;
+pub use repeats::{MINE_SAID, Offer, RuleOf, RuleTarget, read_skills, rule_dialog, rule_file, write_rule_file};
 pub use kept::{FrontRow, KeptState};
 mod change_popup;
 mod file_tree;
@@ -175,6 +178,8 @@ enum TabKind {
     /// A language server's log: not kept over a restart.
     ServerLog(Entity<server_log::ServerLogView>),
     Resources(Entity<resources::ResourcesView>),
+    /// A project's Insights, in its main checkout: not kept over a restart.
+    Insights(Entity<insights::InsightsView>),
     /// The task's shell, started when the task is first seen: a run of many
     /// tasks starts no shell (and what its rc runs) for those not looked at.
     ShellLater,
@@ -190,7 +195,7 @@ pub struct TabsState {
     pub front: Option<FrontTab>,
     /// The side panels in view, by their place in the order of their keys:
     /// none in focus mode, or of a narrow window's hidden side.
-    pub panels: [bool; 7],
+    pub panels: [bool; 8],
 }
 
 /// The tabs the menu bar names, when one is in front.
@@ -377,6 +382,8 @@ pub(crate) enum RightPane {
     Http,
     /// The task's tabs, one under another (Settings: Tabs in the side).
     Tabs,
+    /// Its agent's plan, its steps done and what its reviewer said.
+    Plan,
 }
 
 const NAV_LIMIT: usize = 100;
@@ -517,13 +524,23 @@ pub enum TaskEvent {
     RestartServer(Arc<crate::lsp::LspClient>),
     /// A tab was shown in the sidebar, or no longer: the state is saved.
     Kept,
-    /// You sent its main agent's chat this prompt (a terminal agent's come
-    /// by its hooks).
-    Typed(String),
+    /// You sent an agent's chat this prompt (a terminal agent's come by
+    /// its hooks).
+    Typed(Who, String),
+    /// What you are writing in an agent's chat, as typing paused: offered
+    /// before it is sent if you wrote it in other tasks.
+    Drafted(Who, String),
+    /// A prompt said again, kept as a snippet in Settings, a space's or
+    /// the project's own (a team's is written in the worktree here).
+    KeepSnippet { layer: crate::layers::Layer, snippet: crate::layers::Snippet },
     /// A chat taken into a project (workspace/chats.rs).
     ToProject,
-    /// Push asked for a review of the branch first (steps.rs).
+    /// Push asked for a review of the branch first (reviewer.rs).
     ReviewBeforePush,
+    /// A review of a step or a turn: its reviewer asked aside, `prompt` told.
+    Review { prompt: String, title: String },
+    /// The project's check ran after the agent's turn: for Insights.
+    Checked { failed: bool, command: String, line: String },
 }
 
 impl EventEmitter<TaskEvent> for TaskView {}
@@ -607,8 +624,12 @@ pub struct TaskView {
     repeat: Option<repeats::Offer>,
     /// Its agent's plan and the worktree at each step done (steps.rs).
     pub steps: crate::state::Steps,
-    /// Push has a reviewer read the branch first (the project's layers).
-    pub review_before_push: bool,
+    /// When its reviewer reads its work, and what goes on of it (reviewer.rs).
+    pub reviewer: reviewer::Reviewer,
+    /// What its reviews said and cost, kept with its session.
+    pub reviews: crate::state::Reviews,
+    /// The step Changes shows By step, its diff (steps.rs).
+    pub(super) step_shown: steps::StepShown,
     /// Since when `.ideae/out/` was last looked at for what the agent made
     /// (seconds since the epoch): files newer than this are its results.
     results_since: u64,
@@ -714,6 +735,7 @@ pub struct TaskView {
     structure_scroll: UniformListScrollHandle,
     run_scroll: ScrollHandle,
     tabs_scroll: ScrollHandle,
+    plan_scroll: ScrollHandle,
     http_scroll: ScrollHandle,
     db_scroll: UniformListScrollHandle,
     /// Whether the side panel holds the keyboard, set each render.
@@ -892,6 +914,7 @@ impl TaskView {
         }
         // Its tickets, for the first agent and shell as for those started later (terminal_env).
         task_env.extend(ticket_env(&links));
+        task_env.extend(crate::workspace::chats::ceiling_env(&root));
         let weak = cx.weak_entity();
         let changes = cx.new(|cx| ChangesView::new(root.clone(), weak.clone(), window, cx));
         let history = cx.new(|cx| HistoryView::new(root.clone(), weak, cx));
@@ -1155,7 +1178,9 @@ impl TaskView {
             put: Default::default(),
             repeat: None,
             steps: Default::default(),
-            review_before_push: false,
+            reviewer: Default::default(),
+            reviews: Default::default(),
+            step_shown: Default::default(),
             kept_gone: HashSet::new(),
             kept_wanted: None,
             _kept_check: Task::ready(()),
@@ -1208,6 +1233,7 @@ impl TaskView {
             structure_scroll: UniformListScrollHandle::new(),
             run_scroll: ScrollHandle::new(),
             tabs_scroll: ScrollHandle::new(),
+            plan_scroll: ScrollHandle::new(),
             http_scroll: ScrollHandle::new(),
             db_scroll: UniformListScrollHandle::new(),
             side_has_focus: Default::default(),
@@ -1751,6 +1777,7 @@ impl TaskView {
             env.extend(crate::browser::task_env(&self.root));
         }
         env.extend(ticket_env(&self.links));
+        env.extend(crate::workspace::chats::ceiling_env(&self.root));
         env
     }
 
@@ -2345,7 +2372,7 @@ impl TaskView {
                         })
                 })
             }
-            Some(TabKind::ServerLog(_) | TabKind::Resources(_)) => self.remove_tab(ix, window, cx),
+            Some(TabKind::ServerLog(_) | TabKind::Resources(_) | TabKind::Insights(_)) => self.remove_tab(ix, window, cx),
             Some(TabKind::File(_) | TabKind::Browser(_) | TabKind::Binary(_) | TabKind::Diff(_) | TabKind::Changes | TabKind::History) => {
                 self.remember_closed(ix, cx);
                 self.remove_tab(ix, window, cx)
@@ -2575,6 +2602,9 @@ impl TaskView {
 
     /// The panel comes up and the keyboard stays where it is.
     pub fn reveal_side_panel(&mut self, which: usize, cx: &mut Context<Self>) {
+        if !self.offers(strip::PANES[which.min(strip::PANES.len() - 1)]) {
+            return;
+        }
         self.side_over = true;
         self.keyed = strip::PANES[which.min(strip::PANES.len() - 1)];
         self.open_panel(self.keyed, cx);
@@ -2592,7 +2622,7 @@ impl TaskView {
             RightPane::Changes => self.files.len(),
             RightPane::Structure => self.structure_items(cx).len(),
             RightPane::Tabs => self.listed_tabs().len(),
-            RightPane::Files | RightPane::Run | RightPane::Database | RightPane::Http => return,
+            RightPane::Files | RightPane::Run | RightPane::Database | RightPane::Http | RightPane::Plan => return,
         };
         match event.keystroke.key.as_str() {
             "down" if len > 0 => self.side_selected = (self.side_selected + 1).min(len - 1),
@@ -2747,6 +2777,10 @@ impl TaskView {
     /// Shows the Changes or History tab, opening it in the pane you are in
     /// when it is not open yet.
     fn show_tab(&mut self, pick: impl Fn(&TabKind) -> bool, window: &mut Window, cx: &mut Context<Self>) {
+        // A chat's git is out of sight.
+        if self.chat {
+            return;
+        }
         let ix = match self.tabs.iter().position(|t| pick(&t.kind)) {
             Some(ix) => ix,
             None => {
@@ -3970,7 +4004,7 @@ fn closed_in_bulk(tab: &TabItem, cx: &App) -> bool {
         && !(crate::style::look().tab_heads && view_rank(tab).is_some())
         && match &tab.kind {
             TabKind::File(f) => !f.read(cx).dirty && f.read(cx).saving.is_none() && !f.read(cx).sql_busy() && !f.read(cx).sql_holds(cx),
-            TabKind::Binary(_) | TabKind::Browser(_) | TabKind::Diff(_) | TabKind::ServerLog(_) | TabKind::Resources(_) | TabKind::Changes | TabKind::History => true,
+            TabKind::Binary(_) | TabKind::Browser(_) | TabKind::Diff(_) | TabKind::ServerLog(_) | TabKind::Resources(_) | TabKind::Insights(_) | TabKind::Changes | TabKind::History => true,
             TabKind::Terminal(_) | TabKind::Chat(_) | TabKind::Asleep | TabKind::ShellLater => false,
         }
 }

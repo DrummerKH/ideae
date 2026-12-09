@@ -374,10 +374,10 @@ mod tests {
         });
         workspace.update(cx, |w, cx| {
             let t = &w.projects[0].work()[0];
-            assert_eq!(t.sessions[0].id.as_deref(), Some("after-clear"));
+            assert_eq!(t.sessions.iter().map(|s| s.id.clone().unwrap_or_default()).collect::<Vec<_>>(), [id.clone(), "after-clear".to_string()], "the session before the clear stays in the history");
             let again = t.view.as_ref().unwrap().read(cx).agent.launch.as_ref().unwrap().again().command();
             assert!(again.contains("--resume after-clear"), "{again}");
-            assert_eq!(w.snapshot(cx).projects[0].tasks.iter().find(|t| !t.main).unwrap().sessions[0].id.as_deref(), Some("after-clear"), "kept in the state");
+            assert_eq!(w.snapshot(cx).projects[0].tasks.iter().find(|t| !t.main).unwrap().sessions.last().and_then(|s| s.id.as_deref()), Some("after-clear"), "kept in the state");
         });
 
         // A's turn over, out of sight: its agent is stopped, its tab says so,
@@ -465,7 +465,7 @@ mod tests {
         step(cx, &mut |w, window, cx| w.continue_with(&a, "other", window, cx));
         workspace.update(cx, |w, _| {
             let t = &w.projects[0].work()[0];
-            assert_eq!(t.sessions.iter().map(|s| s.profile.as_str()).collect::<Vec<_>>(), ["claude", "other"], "the earlier session stays recorded");
+            assert_eq!(t.sessions.iter().map(|s| s.profile.as_str()).collect::<Vec<_>>(), ["claude", "claude", "other"], "the earlier sessions stay recorded");
         });
         wait(cx, "the handoff to reach the new agent", &mut |_| std::fs::read_to_string(a.join(".other-told")).is_ok_and(|told| told.contains("Make the file.") && told.contains("git log")));
         assert_eq!(std::fs::read_to_string(a.join(".other-env")).unwrap().trim(), "second", "the new agent in its own environment");

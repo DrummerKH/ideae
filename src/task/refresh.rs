@@ -100,6 +100,8 @@ impl TaskView {
                     let rev = match scope {
                         DiffScope::Uncommitted => "HEAD".to_string(),
                         DiffScope::Branch => git::fork_of(&root, base.as_deref()?)?,
+                        // A step's newer side is a tree of then, not the worktree.
+                        DiffScope::Step => return None,
                     };
                     let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
                     match git::whole_file_patch(&root, &rev, &paths)? {
@@ -142,6 +144,7 @@ impl TaskView {
         let (files, lines, hunks, keys) = match scope {
             DiffScope::Uncommitted => (&self.uncommitted_diff, &self.uncommitted_lines, &self.uncommitted_hunks, &self.uncommitted_keys),
             DiffScope::Branch => (&self.branch_diff, &self.branch_lines, &self.branch_hunks, &self.branch_keys),
+            DiffScope::Step => (&self.step_shown.files, &self.step_shown.lines, &self.step_shown.hunks, &self.step_shown.keys),
         };
         Scoped { files: files.clone(), lines: lines.clone(), hunks: hunks.clone(), keys: keys.clone() }
     }

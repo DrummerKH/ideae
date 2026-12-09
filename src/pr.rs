@@ -46,6 +46,8 @@ pub struct Pr {
     pub conflicts: bool,
     /// The branch it goes into, as the host names it (`production`); empty when not told.
     pub target: String,
+    /// The checks (jobs) that failed, by name, when its host tells.
+    pub failed: Vec<String>,
 }
 
 impl Pr {
@@ -305,7 +307,7 @@ pub fn place_notes(notes: &[ToPost], diff: &str, body: &str, old_line: impl Fn(&
     let (files, olds) = diff_files(diff);
     let mut on_lines = Vec::new();
     let mut elsewhere = Vec::new();
-    for note in notes {
+    for (ix, note) in notes.iter().enumerate() {
         // On removed lines, one line: where a selection began may be of the other side.
         let start = note.start.filter(|s| *s < note.line && !note.removed);
         let within = |ranges: &[(usize, usize)]| ranges.iter().any(|(a, b)| (*a..=*b).contains(&note.line) && start.is_none_or(|s| (*a..=*b).contains(&s)));
@@ -318,6 +320,7 @@ pub fn place_notes(notes: &[ToPost], diff: &str, body: &str, old_line: impl Fn(&
         });
         if let Some((old_path, side)) = old {
             on_lines.push(crate::integrations::ReviewComment {
+                note: ix,
                 path: side.new_path.clone().unwrap_or_else(|| old_path.clone()),
                 old_path,
                 start,
@@ -328,6 +331,7 @@ pub fn place_notes(notes: &[ToPost], diff: &str, body: &str, old_line: impl Fn(&
             });
         } else if let (true, Some(file)) = (fits, file) {
             on_lines.push(crate::integrations::ReviewComment {
+                note: ix,
                 path: note.path.clone(),
                 old_path: file.old_path.clone().unwrap_or_else(|| note.path.clone()),
                 start,
@@ -359,7 +363,7 @@ pub fn place_notes(notes: &[ToPost], diff: &str, body: &str, old_line: impl Fn(&
 /// A review of the request posted: `notes` on their lines of its head (the
 /// commits fetched when not here), those not in its diff told in its text.
 /// Its address, and how many went on lines. Off the UI thread.
-pub fn post_review(root: &Path, pr: &Pr, event: crate::integrations::ReviewEvent, body: &str, notes: &[ToPost]) -> Result<(String, usize), String> {
+pub fn post_review(root: &Path, pr: &Pr, event: crate::integrations::ReviewEvent, body: &str, notes: &[ToPost]) -> Result<(String, usize), NotPosted> {
     let host = code_host(root).map_err(|e| e.to_string())?;
     let refs = host.review_refs(root, pr).map_err(|e| e.to_string())?;
     let have = |sha: &str| crate::git::run(root, "git", &["cat-file", "-e", &format!("{sha}^{{commit}}")]).is_ok();
@@ -385,19 +389,54 @@ pub fn post_review(root: &Path, pr: &Pr, event: crate::integrations::ReviewEvent
     if !notes.is_empty() {
         let edited = crate::git::run(root, "git", &["-c", "core.quotePath=false", "diff", "--name-only", "HEAD"])?;
         if let Some(path) = edited.lines().find(|f| notes.iter().any(|n| n.path == *f)) {
-            return Err(format!("{path} has uncommitted changes: the lines of its comments would be off on the request"));
+            return Err(format!("{path} has uncommitted changes: the lines of its comments would be off on the request").into());
         }
     }
     // GitHub's diff of a request is from where it left its base.
     let base = if refs.base.is_empty() { crate::git::run(root, "git", &["merge-base", &refs.start, &refs.head])? } else { refs.base.clone() };
-    let diff = crate::git::run(root, "git", &["-c", "core.quotePath=false", "diff", "-U3", "--no-color", "--no-ext-diff", base.trim(), &refs.head])?;
+    let diff = request_diff(root, base.trim(), &refs.head)?;
     let old_line = |path: &str, line: usize| -> Option<String> {
         let text = crate::git::run(root, "git", &["show", &format!("{}:{path}", base.trim())]).ok()?;
         text.lines().nth(line.checked_sub(1)?).map(str::to_string)
     };
     let (comments, text) = place_notes(notes, &diff, body, old_line);
-    let url = host.post_review(root, pr, &refs, event, &text, &comments).map_err(|e| e.to_string())?;
+    let url = host.post_review(root, pr, &refs, event, &text, &comments).map_err(|failed| NotPosted {
+        // Posting again would put the text on twice: only the verdict is left to give, on the request.
+        why: if failed.text_posted { format!("its comments and text were posted, only the approval failed ({}): approve it on the request itself", failed.error) } else { failed.error.to_string() },
+        // Those that went on before it failed: to leave Changes, or a retry posts them again.
+        posted: comments.iter().take(failed.comments_posted).map(|c| c.note).collect(),
+    })?;
     Ok((url, comments.len()))
+}
+
+/// A review that failed: why, and which of its notes (by their place in
+/// what was asked) were posted all the same.
+#[derive(Debug, Default)]
+pub struct NotPosted {
+    pub why: String,
+    pub posted: Vec<usize>,
+}
+
+impl From<String> for NotPosted {
+    fn from(why: String) -> Self {
+        Self { why, posted: Vec::new() }
+    }
+}
+
+impl From<&str> for NotPosted {
+    fn from(why: &str) -> Self {
+        why.to_string().into()
+    }
+}
+
+/// The request's diff as its host numbers it, whatever the user's git is
+/// set to show (`diff.noprefix`, a textconv driver): the notes' paths and
+/// lines are read from it.
+fn request_diff(root: &Path, base: &str, head: &str) -> Result<String, String> {
+    let mut args = vec!["-c", "core.quotePath=false", "diff"];
+    args.extend_from_slice(crate::git::DIFF_ARGS);
+    args.extend([base, head]);
+    crate::git::run(root, "git", &args)
 }
 
 #[cfg(test)]
@@ -423,6 +462,36 @@ mod review_tests {
         assert_eq!(got, [("src/a.rs", "src/a.rs", None, 40, true), ("gone.rs", "gone.rs", None, 2, true)], "one line each, on its own text");
         assert!(text.contains("src/a.rs, removed line 41"), "another line there than the note's: in the text\n{text}");
         assert!(text.contains("src/a.rs, removed line 90"), "{text}");
+    }
+
+    /// A user's git set to show diffs without a/ b/ and through a textconv
+    /// driver: the request's diff is read as the host numbers it, and a
+    /// note still lands on its line.
+    #[test]
+    fn a_note_lands_on_its_line_whatever_git_is_set_to_show() {
+        let dir = std::env::temp_dir().join(format!("ideae-review-noprefix-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| crate::git::run(&dir, "git", args).unwrap();
+        git(&["init", "-q"]);
+        for (k, v) in [("user.name", "t"), ("user.email", "t@example.com"), ("diff.noprefix", "true"), ("diff.upper.textconv", "tr a-z A-Z")] {
+            git(&["config", k, v]);
+        }
+        std::fs::write(dir.join(".gitattributes"), "*.rs diff=upper\n").unwrap();
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("src/a.rs"), "one\ntwo\n").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-qm", "base"]);
+        let base = git(&["rev-parse", "HEAD"]);
+        std::fs::write(dir.join("src/a.rs"), "one\ntwo\nthree\n").unwrap();
+        git(&["commit", "-qam", "head"]);
+        let head = git(&["rev-parse", "HEAD"]);
+        let diff = request_diff(&dir, base.trim(), head.trim()).unwrap();
+        assert!(diff.contains("+++ b/src/a.rs") && diff.contains("+three"), "{diff}");
+        let note = ToPost { path: "src/a.rs".into(), start: None, line: 3, text: "t".into(), removed: false, code: String::new() };
+        let (on_lines, text) = place_notes(&[note], &diff, "", |_, _| None);
+        assert_eq!(on_lines.iter().map(|c| (c.path.as_str(), c.line, c.note)).collect::<Vec<_>>(), [("src/a.rs", 3, 0)], "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

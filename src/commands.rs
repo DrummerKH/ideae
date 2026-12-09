@@ -170,6 +170,9 @@ pub struct InHand {
     pub(crate) remote: bool,
     /// A worktree an agent made for itself: no variants, removed rather than archived.
     pub(crate) side: bool,
+    /// A chat of no project (workspace/chats.rs): no branch, variants or
+    /// comparing with one; its git is out of sight.
+    pub(crate) chat: bool,
     /// Not at work on something that a variant or a delete would get in the way of.
     pub(crate) ready: bool,
     pub(crate) grouped: bool,
@@ -194,7 +197,7 @@ pub struct InHand {
     pub(crate) git: [bool; GitCommand::ALL.len()],
     /// Which of Agent, Changes, History and Shell is the front tab; which side panel shows.
     pub(crate) front: Option<crate::task::FrontTab>,
-    pub(crate) panels: [bool; 7],
+    pub(crate) panels: [bool; 8],
 }
 
 impl InHand {
@@ -205,6 +208,7 @@ impl InHand {
             main: t.main,
             remote: crate::hosts::is_remote(&t.path),
             side: t.side.is_some(),
+            chat: false,
             ready: t.busy.is_none(),
             grouped: !t.group.is_empty(),
             starred: t.starred,
@@ -222,7 +226,7 @@ impl InHand {
             services_waiting: false,
             git: [false; GitCommand::ALL.len()],
             front: None,
-            panels: [false; 7],
+            panels: [false; 8],
         }
     }
 
@@ -245,6 +249,7 @@ impl InHand {
             services_running: running,
             services_waiting: waiting,
             git: GitCommand::ALL.map(|what| view.git_can(what)),
+            chat: view.chat,
             ..Self::basic(t)
         }
     }
@@ -253,6 +258,9 @@ impl InHand {
     /// variant and is not archived, a paused one has no agent.
     pub fn allows(&self, what: TaskCommand) -> bool {
         use TaskCommand::*;
+        if self.chat && matches!(what, CopyBranchName | AnotherVariant | KeepVariant | CompareWithBranch | CompareThisFile) {
+            return false;
+        }
         match what {
             Star | CopyBranchName | CopyTitle | ForgetUserBrowser => true,
             Rename => true,
@@ -280,10 +288,10 @@ impl Workspace {
         let Some(path) = &self.active else {
             // On the group's screen the variant chosen there, out of view: what needs its tabs is grey.
             let (pi, ti) = self.find(&self.card_in_hand()?)?;
-            return Some(InHand { open: false, ..InHand::basic(&self.projects[pi].tasks[ti]) });
+            return Some(InHand { open: false, chat: self.projects[pi].chats, ..InHand::basic(&self.projects[pi].tasks[ti]) });
         };
         let (pi, ti) = self.find(path)?;
-        Some(InHand::of(&self.projects[pi].tasks[ti], cx))
+        Some(InHand { chat: self.projects[pi].chats, ..InHand::of(&self.projects[pi].tasks[ti], cx) })
     }
 
     /// The card clicked last on the group's screen, while it is still one of
@@ -296,7 +304,7 @@ impl Workspace {
     /// The task's project, or on the variants' screen the group's.
     pub(crate) fn project_in_hand(&self) -> Option<usize> {
         // A chat's is no project to work on (chats.rs).
-        self.active_project().or_else(|| self.find(&self.card_in_hand()?).map(|(pi, _)| pi)).filter(|&pi| !self.projects[pi].chats)
+        self.active_project().or_else(|| self.find(&self.card_in_hand()?).map(|(pi, _)| pi).filter(|&pi| !self.projects[pi].chats))
     }
 
     pub fn task_allows(&self, what: TaskCommand, cx: &App) -> bool {

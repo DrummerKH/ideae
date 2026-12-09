@@ -109,6 +109,34 @@ impl TaskView {
         true
     }
 
+    /// A file not on disk yet, its text drafted (a skill): opened unsaved,
+    /// written by Save, or once you edit it as any edit is; left untouched,
+    /// it is not written.
+    pub(super) fn open_draft(&mut self, path: PathBuf, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.record_nav(cx);
+        if self.show_open(&path, 0, 0, OpenAs::Kept, window, cx) {
+            return;
+        }
+        let root = self.root.clone();
+        let indent = crate::indent::of(&path, &text, &root);
+        let read = Read { text: Ok(text), indent, saved: Default::default(), mtime: None };
+        self.open_read(path.clone(), 0, 0, OpenAs::Kept, read, window, cx);
+        self.then_tab(
+            &path,
+            |this, ix, _, cx| {
+                if let TabKind::File(file) = &this.tabs[ix].kind {
+                    file.update(cx, |f, cx| {
+                        f.dirty = true;
+                        f.draft = true;
+                        cx.notify();
+                    });
+                }
+            },
+            window,
+            cx,
+        );
+    }
+
     /// A file's tab, of what was read of it.
     pub(super) fn open_read(&mut self, path: PathBuf, line: u32, col: u32, how: OpenAs, read: Read, window: &mut Window, cx: &mut Context<Self>) {
         let Read { text, indent, saved, mtime: disk_mtime } = read;
@@ -201,6 +229,7 @@ impl TaskView {
             saved,
             disk_mtime,
             dirty: false,
+            draft: false,
             conflict: false,
             error: None,
             lsp_version: 1,

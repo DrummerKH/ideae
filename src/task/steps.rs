@@ -1,9 +1,10 @@
-//! The plan an agent keeps (Claude Code's TodoWrite, a chat agent's plan),
-//! followed: each step it marks done has the worktree taken as a git tree
-//! then, so the work reads step by step (a diff of each), and becomes
-//! commits of its own at your word. Nothing goes into the branch's history
-//! by itself. Before a push, a reviewer of its own may read the branch
-//! (workspace/steps_ui.rs).
+//! The plan an agent keeps (Claude Code's TodoWrite, Codex's update_plan, a
+//! chat agent's plan), followed: each step it marks done has the worktree
+//! taken as a git tree then, so the work reads step by step (Changes → By
+//! step, the Plan panel), and becomes commits of its own at your word.
+//! Nothing goes into the branch's history by itself. A reviewer of the
+//! task's own may read each step, each turn or the branch before a push
+//! (reviewer.rs, workspace/steps_ui.rs).
 
 use super::*;
 use crate::state::{StepDone, Steps};
@@ -29,15 +30,20 @@ fn take_user_saved(root: &Path) -> bool {
 }
 
 /// A plan as its agent gives it: each step's text and status, from the
-/// input of Claude Code's TodoWrite (`todos`: content, status) or a list of
-/// the same; none when it is no plan.
+/// input of Claude Code's TodoWrite (`todos`: content, status), Codex's
+/// update_plan (`plan`: step, status) or a list of the same; none when it
+/// is no plan.
 pub fn plan_of(json: &str) -> Option<Vec<(String, String)>> {
-    let v: serde_json::Value = serde_json::from_str(json).ok()?;
-    let items = v.get("todos").unwrap_or(&v).as_array()?;
+    plan_in(&serde_json::from_str(json).ok()?)
+}
+
+/// The same, of what is read already.
+pub fn plan_in(v: &serde_json::Value) -> Option<Vec<(String, String)>> {
+    let items = v.get("todos").or_else(|| v.get("plan")).unwrap_or(v).as_array()?;
     let plan: Vec<(String, String)> = items
         .iter()
         .filter_map(|i| {
-            let text = i.get("content").or_else(|| i.get("text")).or_else(|| i.get("subject")).and_then(|t| t.as_str())?.trim();
+            let text = ["content", "text", "subject", "step"].iter().find_map(|k| i.get(*k)?.as_str())?.trim();
             let status = i.get("status").and_then(|s| s.as_str()).unwrap_or("pending");
             (!text.is_empty()).then(|| (text.to_string(), status.to_string()))
         })
@@ -65,7 +71,7 @@ static TAKING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// The worktree now as a tree, kept from git's cleanup until its task goes.
 /// Not for the UI thread.
-fn snapshot(root: &Path, branch: &str) -> Option<String> {
+pub(super) fn snapshot(root: &Path, branch: &str) -> Option<String> {
     let _one = TAKING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     crate::acp::checkpoint::take(root, &thread(branch))
 }
@@ -127,6 +133,7 @@ impl TaskView {
         // Another plan altogether: its steps start a list of their own.
         if !same_plan(&self.steps.plan, &plan) && !self.steps.base.is_empty() {
             self.steps = Steps { reviewed: std::mem::take(&mut self.steps.reviewed), ..Steps::default() };
+            self.steps_changed(cx);
         }
         let done = newly_done(&self.steps.plan, &plan);
         let first = self.steps.base.is_empty();
@@ -136,8 +143,7 @@ impl TaskView {
         if crate::hosts::is_remote(&self.root) || (done.is_empty() && !first) {
             return;
         }
-        let (root, branch) = (self.root.clone(), self.branch_info.head.clone());
-        let branch = if branch.is_empty() { "task".to_string() } else { branch };
+        let (root, branch) = (self.root.clone(), self.steps_branch());
         cx.spawn(async move |this, cx| {
             let taken = cx
                 .background_spawn(async move {
@@ -152,6 +158,7 @@ impl TaskView {
                 let moved = !first && head != was_head;
                 if moved {
                     t.steps = Steps { plan: std::mem::take(&mut t.steps.plan), reviewed: std::mem::take(&mut t.steps.reviewed), ..Steps::default() };
+                    t.steps_changed(cx);
                 }
                 if first || moved {
                     t.steps.head = head;
@@ -166,8 +173,13 @@ impl TaskView {
                 if last == tree {
                     return;
                 }
-                t.steps.done.push(StepDone { text: done.join("; "), tree, at: crate::state::now(), mixed });
-                cx.notify();
+                let from = last.to_string();
+                t.steps.done.push(StepDone { text: done.join("; "), tree: tree.clone(), at: crate::state::now(), mixed });
+                let first = t.steps.done.len() - 1;
+                if t.review_when() == super::reviewer::ReviewWhen::Step {
+                    t.ask_review(super::reviewer::Read::Steps { from, to: tree, texts: vec![done.join("; ")], first }, false, cx);
+                }
+                t.steps_changed(cx);
             });
         })
         .detach();
@@ -184,20 +196,87 @@ impl TaskView {
         steps
     }
 
-    /// The diff of a step done: from the one before it (or the plan's
-    /// start) to it.
+    /// Steps done came or went: Changes counts them on By step, and shows
+    /// the one it is at as it is now (none, after a new plan).
+    fn steps_changed(&mut self, cx: &mut Context<Self>) {
+        let last = self.steps.done.len().saturating_sub(1);
+        let (scope, step) = self.changes.update(cx, |c, cx| {
+            c.step = c.step.min(last);
+            cx.notify();
+            (c.scope, c.step)
+        });
+        if scope == DiffScope::Step {
+            self.load_step(step, cx);
+        }
+        cx.notify();
+    }
+
+    /// The name its steps' snapshots are kept under: its branch's.
+    pub(super) fn steps_branch(&self) -> String {
+        if self.branch_info.head.is_empty() { "task".to_string() } else { self.branch_info.head.clone() }
+    }
+
+    /// The worktree before a step done: the step before's, or the plan's start.
+    fn before_step(&self, ix: usize) -> Option<String> {
+        let from = if ix == 0 { self.steps.base.clone() } else { self.steps.done.get(ix - 1)?.tree.clone() };
+        (!from.is_empty()).then_some(from)
+    }
+
+    /// Changes, By step, at a step done.
     pub fn show_step(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(step) = self.steps.done.get(ix).cloned() else { return };
-        let from = if ix == 0 { self.steps.base.clone() } else { self.steps.done[ix - 1].tree.clone() };
-        if from.is_empty() {
+        if ix >= self.steps.done.len() {
             return;
         }
-        let root = self.root.clone();
-        let what = format!("Step {}: {}", ix + 1, step.text);
-        let told = what.clone();
-        let source: DiffSource = std::sync::Arc::new(move || (told.clone(), git::git_status(&root, &["diff", &from, &step.tree]).unwrap_or_default()));
-        let label: String = format!("Step {}", ix + 1);
-        self.show_diff_tab(label, source, window, cx);
+        self.show_tab(|k| matches!(k, TabKind::Changes), window, cx);
+        self.changes.update(cx, |c, _| c.step = ix);
+        self.turn_changes_to(DiffScope::Step, cx);
+        self.load_step(ix, cx);
+    }
+
+    /// A step's diff read off the UI thread, then shown when Changes is By
+    /// step; read again only when it is another step or another tree.
+    pub(super) fn load_step(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let (Some(step), Some(from)) = (self.steps.done.get(ix), self.before_step(ix)) else {
+            // No such step (a new plan, its steps committed): nothing to show.
+            if self.step_shown.ix.is_some() {
+                self.step_shown = StepShown::default();
+                self.refresh_scope(DiffScope::Step, cx);
+            }
+            return;
+        };
+        if self.step_shown.ix == Some(ix) && self.step_shown.tree == step.tree {
+            return self.refresh_scope(DiffScope::Step, cx);
+        }
+        let (root, to) = (self.root.clone(), step.tree.clone());
+        cx.spawn(async move |this, cx| {
+            let tree = to.clone();
+            let parsed = cx.background_spawn(async move { parse_patch(git::git_status(&root, &["diff", &from, &to]).unwrap_or_default(), &mut 0) }).await;
+            let _ = this.update(cx, |t, cx| {
+                // Another step asked for meanwhile.
+                if t.changes.read(cx).step != ix {
+                    return;
+                }
+                let viewed = std::mem::take(&mut t.step_shown.viewed);
+                t.step_shown = match parsed {
+                    Some(p) => StepShown {
+                        ix: Some(ix),
+                        tree,
+                        files: p.files,
+                        lines: Rc::new(p.first_lines),
+                        hunks: Rc::new(p.hunks),
+                        keys: Rc::new(p.hashes.into_iter().map(|(path, hash)| (path, hash | 1)).collect()),
+                        viewed,
+                    },
+                    None => StepShown { ix: Some(ix), tree, viewed, ..Default::default() },
+                };
+                // A file viewed in a step stays viewed there while its diff is the same.
+                let keys = t.step_shown.keys.clone();
+                t.step_shown.viewed.retain(|path, hash| keys.get(path) == Some(hash));
+                t.refresh_scope(DiffScope::Step, cx);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// The steps done made commits of their own, at your word: the files
@@ -254,6 +333,7 @@ impl TaskView {
                         window.push_notification(Notification::success(format!("{n} commit{} made, one a step; what came after the last step is not committed.", if n == 1 { "" } else { "s" })), cx);
                         // Committed: the steps are history now, a new plan starts from here.
                         t.steps = Steps { reviewed: std::mem::take(&mut t.steps.reviewed), ..Steps::default() };
+                        t.steps_changed(cx);
                     }
                     Err(e) => window.push_notification(Notification::error(e).title("Not committed by step"), cx),
                 }
@@ -264,12 +344,14 @@ impl TaskView {
         .detach();
     }
 
-    /// Over the agent's tab, while a plan has steps not done: where it is,
-    /// and its steps done, each a diff.
+    /// Over the agent's tab, while a plan has steps or a review goes on:
+    /// where it is, its steps done (each a diff, By step), what the
+    /// reviewer says.
     pub(super) fn render_plan_bar(&self, ix: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
         (self.tabs.get(ix)?.agent? == Who::Main).then_some(())?;
         let plan = &self.steps.plan;
-        if plan.is_empty() && self.steps.done.is_empty() {
+        let review = self.review_state();
+        if plan.is_empty() && self.steps.done.is_empty() && review.is_none() {
             return None;
         }
         let total = plan.len();
@@ -277,7 +359,7 @@ impl TaskView {
         // A chat agent's plan is drawn in its chat already: here only its steps done.
         let chat = self.agent_chat(Who::Main).is_some();
         let current = plan.iter().find(|(_, s)| s == "in_progress").or_else(|| plan.iter().find(|(_, s)| s != "completed")).map(|(t, _)| t.clone());
-        if chat && self.steps.done.is_empty() {
+        if chat && self.steps.done.is_empty() && review.is_none() {
             return None;
         }
         let muted = cx.theme().muted_foreground;
@@ -315,12 +397,27 @@ impl TaskView {
                     bar.child(div().flex_none().text_color(muted).child(format!("Plan {done}/{total}")))
                         .child(div().flex_1().min_w_0().truncate().child(current.clone().unwrap_or_else(|| "all done".into())))
                         .tooltip({
-                            let lines: Vec<String> = plan.iter().map(|(t, s)| format!("{} {t}", match s.as_str() { "completed" => "✓", "in_progress" => "▸", _ => "·" })).collect();
+                            let lines: Vec<String> = plan.iter().map(|(t, s)| format!("{} {t}", step_mark(s))).collect();
                             let text = lines.join("\n");
                             move |window, cx| gpui_kit::component::tooltip::Tooltip::new(text.clone()).build(window, cx)
                         })
                 })
                 .when(chat || total == 0, |bar| bar.child(div().flex_1()))
+                .when_some(review, |bar, (said, asks)| {
+                    bar.child(
+                        div()
+                            .id("plan-bar-review")
+                            .flex_none()
+                            .cursor_pointer()
+                            .text_color(if asks { cx.theme().primary } else { muted })
+                            .child(said)
+                            .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("The reviews in the Plan panel").build(window, cx))
+                            .on_click(cx.listener(|t, _, _, cx| {
+                                t.side_over = true;
+                                t.open_panel(RightPane::Plan, cx);
+                            })),
+                    )
+                })
                 .when(!steps.is_empty(), |bar| {
                     let n = steps.len();
                     bar.child(
@@ -328,10 +425,219 @@ impl TaskView {
                             .xsmall()
                             .ghost()
                             .label(format!("{n} step{} done ▾", if n == 1 { "" } else { "s" }))
-                            .tooltip("Each step's diff, as the worktree was when its agent marked it done; or the steps made commits of their own")
+                            .tooltip("Each step's diff in Changes, By step, as the worktree was when its agent marked it done; or the steps made commits of their own")
                             .dropdown_menu(menu),
                     )
                 })
+                .into_any_element(),
+        )
+    }
+
+    /// The Plan panel's title has Commit by step while there are steps done.
+    pub(super) fn plan_panel_tools(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        if self.steps.done.is_empty() {
+            return Vec::new();
+        }
+        vec![Button::new("plan-commit-steps")
+            .xsmall()
+            .ghost()
+            .label("Commit by step")
+            .tooltip("The steps done as commits of their own, at your word")
+            .on_click(cx.listener(|t, _, window, cx| t.commit_steps_now(window, cx)))
+            .into_any_element()]
+    }
+
+    /// The Plan panel: the whole plan as its agent keeps it, the steps done
+    /// (each to its diff, each to review), and the reviews: what each read,
+    /// its verdict, summary and the order to read the files in, and what all
+    /// of them cost.
+    pub(super) fn render_plan_panel(&self, cx: &mut Context<Self>) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+        let head = |text: String| div().px_3().pt_3().pb_1().text_xs().text_color(muted).child(text);
+        let mut panel = v_flex().id("plan-panel").size_full().overflow_y_scroll().track_scroll(&self.plan_scroll).text_sm().pb_3();
+        let plan = &self.steps.plan;
+        if plan.is_empty() && self.steps.done.is_empty() && self.reviews.done.is_empty() && !self.reviewing() {
+            let when = match self.review_when() {
+                super::reviewer::ReviewWhen::Off => "Reviews are off for this project (Project settings → Review steps).",
+                super::reviewer::ReviewWhen::Step => "A reviewer reads each step done.",
+                super::reviewer::ReviewWhen::Turn => "A reviewer reads what each turn changed.",
+                super::reviewer::ReviewWhen::Push => "A reviewer reads the branch before a push.",
+            };
+            return panel
+                .child(
+                    v_flex().gap_2().px_3().py_3().child(div().font_semibold().child("No plan yet")).child(div().text_xs().text_color(muted).whitespace_normal().child(
+                        "The plan its agent keeps (Claude Code's todo list, Codex's plan, a chat agent's plan) shows here as it writes it. \
+                         Each step it marks done has the worktree kept as it was then: its diff is in Changes, By step.",
+                    )).child(div().text_xs().text_color(muted).whitespace_normal().child(when)),
+                )
+                .into_any_element();
+        }
+        if !plan.is_empty() {
+            let done = plan.iter().filter(|(_, s)| s == "completed").count();
+            panel = panel.child(head(format!("PLAN · {done}/{}", plan.len())));
+            panel = panel.children(plan.iter().enumerate().map(|(i, (text, status))| {
+                let color = match status.as_str() {
+                    "completed" => muted,
+                    "in_progress" => cx.theme().primary,
+                    _ => cx.theme().foreground,
+                };
+                h_flex()
+                    .id(("plan-item", i))
+                    .px_3()
+                    .py(px(2.))
+                    .gap_2()
+                    .items_start()
+                    .child(div().flex_none().w(px(12.)).text_color(color).child(step_mark(status)))
+                    .child(div().flex_1().min_w_0().whitespace_normal().text_color(color).child(text.clone()))
+            }));
+        }
+        if !self.steps.done.is_empty() {
+            panel = panel.child(head(format!("STEPS DONE · {}", self.steps.done.len())));
+            let reviewing = self.reviewing();
+            panel = panel.children(self.steps.done.iter().enumerate().map(|(ix, step)| {
+                let review = self.before_step(ix).map(|from| super::reviewer::Read::Steps { from, to: step.tree.clone(), texts: vec![step.text.clone()], first: ix });
+                h_flex()
+                    .id(("plan-step", ix))
+                    .px_3()
+                    .py(px(2.))
+                    .gap_2()
+                    .cursor_pointer()
+                    .hover(|row| row.bg(cx.theme().list_hover))
+                    .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Its diff in Changes, By step").build(window, cx))
+                    .on_click(cx.listener(move |t, _, window, cx| t.show_step(ix, window, cx)))
+                    .child(div().flex_none().text_color(muted).child(format!("{}.", ix + 1)))
+                    .child(div().flex_1().min_w_0().whitespace_normal().child(step.text.clone()))
+                    .when(step.mixed, |row| row.child(div().flex_none().text_xs().text_color(muted).child("your edits too")))
+                    .when_some(review, |row, read| {
+                        row.child(
+                            Button::new(("plan-step-review", ix))
+                                .xsmall()
+                                .ghost()
+                                .label("Review")
+                                .disabled(reviewing)
+                                .tooltip("A reviewer of its own reads this step now: an agent run")
+                                .on_click(cx.listener(move |t, _, _, cx| {
+                                    cx.stop_propagation();
+                                    t.ask_review(read.clone(), true, cx);
+                                })),
+                        )
+                    })
+            }));
+        }
+        let state = self.review_state().filter(|_| self.reviewing());
+        if !self.reviews.done.is_empty() || state.is_some() {
+            panel = panel.child(head(match self.reviews_told() {
+                Some(told) => told.to_uppercase(),
+                None => "REVIEWS".into(),
+            }));
+            if let Some((said, _)) = state {
+                panel = panel.child(div().px_3().py(px(2.)).text_color(cx.theme().primary).child(said));
+            }
+            panel = panel.children(self.reviews.done.iter().enumerate().rev().map(|(i, r)| {
+                let verdict = match r.verdict.as_str() {
+                    "approve" => ("approved".to_string(), gpui_kit::green()),
+                    "" => ("no verdict".to_string(), muted),
+                    _ => (format!("changes asked · {} finding{}", r.findings, if r.findings == 1 { "" } else { "s" }), cx.theme().primary),
+                };
+                let order = r.reading_order.clone();
+                v_flex()
+                    .id(("plan-review", i))
+                    .px_3()
+                    .py_1()
+                    .gap(px(2.))
+                    .child(div().min_w_0().whitespace_normal().child(r.what.clone()))
+                    .child(
+                        h_flex()
+                            .id(("plan-review-at", i))
+                            .gap_2()
+                            .text_xs()
+                            .child(div().text_color(verdict.1).child(verdict.0))
+                            .child(div().text_color(muted).child(crate::sidebar::ago(r.at)))
+                            .tooltip({
+                                let at = crate::local_time::full(r.at);
+                                move |window, cx| gpui_kit::component::tooltip::Tooltip::new(at.clone()).build(window, cx)
+                            }),
+                    )
+                    .when(!r.summary.is_empty(), |row| row.child(div().text_xs().whitespace_normal().text_color(muted).child(r.summary.clone())))
+                    .when(!order.is_empty(), |row| {
+                        row.child(div().text_xs().text_color(muted).child("Read in this order:")).children(order.into_iter().enumerate().map(|(j, path)| {
+                            let file = self.root.join(&path);
+                            div()
+                                .id(SharedString::from(format!("plan-review-{i}-file-{j}")))
+                                .pl_2()
+                                .text_xs()
+                                .truncate()
+                                .font_family(cx.theme().mono_font_family.clone())
+                                .cursor_pointer()
+                                .hover(|row| row.text_color(cx.theme().primary))
+                                .child(format!("{}. {path}", j + 1))
+                                .on_click(cx.listener(move |t, _, window, cx| t.open_file(file.clone(), 0, window, cx)))
+                        }))
+                    })
+            }));
+        }
+        panel.into_any_element()
+    }
+}
+
+/// A step's mark, by its status.
+fn step_mark(status: &str) -> &'static str {
+    match status {
+        "completed" => "✓",
+        "in_progress" => "▸",
+        _ => "·",
+    }
+}
+
+/// The step Changes shows By step, and its diff as Changes shows a scope's.
+#[derive(Default)]
+pub struct StepShown {
+    pub ix: Option<usize>,
+    /// The worktree at it: another tree under the same number is another step.
+    pub tree: String,
+    pub files: Vec<DiffFile>,
+    pub lines: Rc<HashMap<String, u32>>,
+    pub hunks: Rc<Vec<git::Hunk>>,
+    pub keys: Rc<HashMap<String, u64>>,
+    /// Files marked viewed in it.
+    pub viewed: BTreeMap<String, u64>,
+}
+
+impl ChangesView {
+    /// Over the diff By step: which step it is, of how many, with its text;
+    /// the steps before and after a click away.
+    pub(super) fn render_step_head(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let task = self.task.upgrade()?;
+        let steps = &task.read(cx).steps.done;
+        let n = steps.len();
+        let ix = self.step.min(n.checked_sub(1)?);
+        let step = &steps[ix];
+        let said = format!("Step {} of {n}: {}{}", ix + 1, step.text, if step.mixed { " (your edits too)" } else { "" });
+        let go = |to: usize| {
+            move |this: &mut Self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>| {
+                this.step = to;
+                let task = this.task.clone();
+                cx.defer(move |cx| {
+                    let _ = task.update(cx, |t, cx| t.load_step(to, cx));
+                });
+                cx.notify();
+            }
+        };
+        Some(
+            h_flex()
+                .id("changes-step-head")
+                .test_support()
+                .flex_none()
+                .gap_2()
+                .px_3()
+                .py_1()
+                .items_center()
+                .border_b_1()
+                .border_color(cx.theme().border)
+                .text_sm()
+                .child(Button::new("step-prev").xsmall().ghost().label("◀").disabled(ix == 0).tooltip("The step before").on_click(cx.listener(go(ix.saturating_sub(1)))))
+                .child(div().flex_1().min_w_0().truncate().font_semibold().child(said))
+                .child(Button::new("step-next").xsmall().ghost().label("▶").disabled(ix + 1 >= n).tooltip("The step after").on_click(cx.listener(go((ix + 1).min(n - 1)))))
                 .into_any_element(),
         )
     }

@@ -269,11 +269,17 @@ impl TaskView {
                 }
                 let state = if outcome.ok() { RunState::Passed } else { RunState::Failed(outcome.code) };
                 let failed = matches!(state, RunState::Failed(_));
+                if !again {
+                    let line = if failed { crate::insights::events::error_line(&crate::project_config::plain(output.as_bytes())) } else { String::new() };
+                    cx.emit(TaskEvent::Checked { failed, command: command.clone(), line });
+                }
                 t.auto.check = Some(CheckRun { state, command, output: output.into(), at: crate::state::now() });
                 t.auto.check_job = None;
                 if !again {
                     t.check_after_turn(failed, window, cx);
                 }
+                // A review that waited for its output.
+                t.review_waiting(cx);
                 cx.emit(TaskEvent::Changed);
                 cx.notify();
             });
@@ -296,6 +302,20 @@ impl TaskView {
     #[cfg(all(test, unix))]
     pub fn check_fixes(&self) -> u32 {
         self.auto.fixes
+    }
+
+    /// The check as a reviewer is told of it: passed, failed with the end
+    /// of its output, running, or none.
+    pub fn check_told(&self) -> String {
+        let Some(check) = &self.auto.check else {
+            return if self.auto.configured.check.trim().is_empty() { "No check is set up for this project.".into() } else { "The project's check has not run yet: run_check (ideae's tool) runs it.".into() };
+        };
+        match check.state {
+            RunState::Running => format!("The project's check `{}` is running: run_check (ideae's tool) gives its result.", check.command),
+            RunState::Passed => format!("The project's check `{}` passed after it.", check.command),
+            RunState::Stopped => format!("The project's check `{}` was stopped before it ended.", check.command),
+            RunState::Failed(_) => format!("The project's check `{}` failed after it. The end of its output:\n```\n{}\n```", check.command, crate::digest::for_agent(&check.output, TO_AGENT_LINES)),
+        }
     }
 
     fn failed_check_text(&self) -> Option<String> {

@@ -163,7 +163,10 @@ impl Workspace {
 
     /// A question of the task at `path` itself, beside its agent: asked
     /// by ideae (a review before a push), in view once asked.
-    pub(super) fn ask_in_task(&mut self, path: &Path, prompt: String, title: String, window: &mut Window, cx: &mut Context<Self>) {
+    /// `profile`: its agent, empty for the project's; `quiet`: the window
+    /// stays on what you look at; `then` has its number once it is asked.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn ask_in_task(&mut self, path: &Path, prompt: String, title: String, profile: String, quiet: bool, then: Option<AskedThen>, window: &mut Window, cx: &mut Context<Self>) {
         let Some((pi, _)) = self.find(path) else { return };
         let path = path.to_path_buf();
         cx.spawn_in(window, async move |this, cx| {
@@ -172,12 +175,27 @@ impl Workspace {
                 cx.background_spawn(async move { crate::machine::reserve(Some(&task)) }).await
             };
             let _ = this.update_in(cx, |this, window, cx| {
-                if let Some(n) = this.ask_now(pi, &path, prompt, String::new(), Given::Nothing, false, reserved, window, cx) {
+                let asked = this.ask_now(pi, &path, prompt, profile, Given::Nothing, quiet, reserved, window, cx);
+                if let Some(n) = asked {
                     this.rename_question(&path, n, title, cx);
+                }
+                if let Some(then) = then {
+                    then(this, &path, asked, window, cx);
                 }
             });
         })
         .detach();
+    }
+
+    /// A question of the project's main thread asked by ideae (Insights'
+    /// Ask the agent why), named `title`, in view once asked.
+    pub(super) fn ask_about(&mut self, pi: usize, prompt: String, title: String, window: &mut Window, cx: &mut Context<Self>) {
+        let then: AskedThen = Box::new(move |this, main, n, _, cx| {
+            if let Some(n) = n {
+                this.rename_question(main, n, title.clone(), cx);
+            }
+        });
+        self.ask(pi, prompt, String::new(), None, Some(then), false, window, cx);
     }
 
     /// A question of the project's main thread going on from another
@@ -665,6 +683,10 @@ impl Workspace {
         if matches!(event.event.as_str(), "UserPromptSubmit" | "Stop") && event.replayed.is_none() {
             self.touch_question(&event.task.clone(), n);
         }
+        // What you asked it: counted with the task's, as one task.
+        if let (true, None, Some(prompt)) = (event.event == "UserPromptSubmit", event.replayed, event.said.as_deref()) {
+            self.prompt_sent(&event.task.clone(), who, prompt, false, cx);
+        }
         let entry = &mut self.projects[pi].tasks[ti];
         // What it writes, for its row in Changes and for taking along.
         if let (Some(file), Some(view)) = (event.file.as_deref().filter(|_| event.event == "PreToolUse"), entry.view.clone()) {
@@ -681,8 +703,8 @@ impl Workspace {
             }
         }
         if let Some(id) = event.session.as_deref().filter(|id| !id.is_empty()) {
-            if let Some(q) = entry.questions.iter_mut().find(|q| q.id == n).filter(|q| q.session.as_deref() != Some(id)) {
-                q.session = Some(id.to_string());
+            if let Some(q) = entry.questions.iter_mut().find(|q| q.id == n) {
+                ideae_core::store::records::learn_question_session(q, id);
             }
             if let Some(view) = entry.view.clone() {
                 view.update(cx, |t, _| {
@@ -719,6 +741,8 @@ impl Workspace {
             t.set_agent_status(who, status.clone(), seen, cx);
             if turn_over && event.replayed.is_none() {
                 t.deliver_queued(who, window, cx);
+                // A reviewer's turn is its review.
+                t.reviewer_turn_over(n, window, cx);
             }
         });
         // Told on the desktop only with the window in the back: in front, its row says it.
@@ -812,7 +836,7 @@ fn context_picker(sources: Rc<Vec<QuestionSource>>, chosen: Rc<RefCell<Option<Qu
 /// now, and to move what it wrote in the folder it was asked in.
 fn moved_here(q: &state::QuestionState, from: &Path, from_branch: &str, to: &Path, branch: &str) -> String {
     let mut told = format!(
-        "You were answering a question in {} (branch {from_branch}), beside another agent working there. It is now a task of its own: you are in a worktree made for it, {}, on branch {branch}, and may change files here.",
+        "[Sent by ideae, not typed: a question became a task.] You were answering a question in {} (branch {from_branch}), beside another agent working there. It is now a task of its own: you are in a worktree made for it, {}, on branch {branch}, and may change files here.",
         from.display(),
         to.display(),
     );

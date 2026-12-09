@@ -44,6 +44,9 @@ const PATCH: &str = "work/uncommitted.patch";
 const CHAT: &str = "chat.jsonl";
 /// The task's `.ideae/out/`, under this.
 const OUT: &str = "out";
+/// A chat's own files (its folder but git's and ideae's), under this: a
+/// chat is archived without a bundle or a patch, its files are its work.
+const FILES: &str = "files";
 /// Results larger than this, each, or past this in all, are not kept.
 const OUT_FILE_MOST: u64 = 64 << 20;
 const OUT_MOST: u64 = 256 << 20;
@@ -93,6 +96,10 @@ pub struct Meta {
     /// its Push still asks first.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reviewing: bool,
+    /// A chat of no project (workspace/chats.rs): no commits or patch of
+    /// its own kept, its files as they are.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub chat: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -311,6 +318,9 @@ pub fn write(job: Job) -> Result<Meta, String> {
         let commits = scope.spawn(move || -> Result<(Meta, Option<PathBuf>), String> {
             let mut meta = meta.clone();
             fill(&mut meta, root)?;
+            if meta.chat {
+                meta.unpushed.clear();
+            }
             if meta.unpushed.is_empty() {
                 return Ok((meta, None));
             }
@@ -324,7 +334,11 @@ pub fn write(job: Job) -> Result<Meta, String> {
             Ok((meta, Some(bundle)))
         });
         let patch = scratch.0.join("uncommitted.patch");
-        let uncommitted = scope.spawn(move || uncommitted_patch(root, &scratch.0.join("index"), &patch).map(|names| (names, patch.clone())).map_err(|e| format!("the uncommitted changes: {e}")));
+        let chat = meta.chat;
+        let uncommitted = scope.spawn(move || match chat {
+            true => Ok((Vec::new(), patch.clone())),
+            false => uncommitted_patch(root, &scratch.0.join("index"), &patch).map(|names| (names, patch.clone())).map_err(|e| format!("the uncommitted changes: {e}")),
+        });
         let found = scope.spawn(move || {
             let mut sessions = meta.sessions.clone();
             let mut files: Vec<(PathBuf, String)> = Vec::new();
@@ -336,7 +350,12 @@ pub fn write(job: Job) -> Result<Meta, String> {
                 }
                 for rel in found.files {
                     let Some(name) = archive_name(&rel) else { continue };
-                    files.push((found.base.join(&rel), format!("sessions/{n}/{name}")));
+                    let from = found.base.join(&rel);
+                    // A session of before whose file is gone is found as the latest: that one goes once.
+                    if files.iter().any(|(f, _)| *f == from) {
+                        continue;
+                    }
+                    files.push((from, format!("sessions/{n}/{name}")));
                     session.files.push(name);
                 }
             }
@@ -366,7 +385,22 @@ pub fn write(job: Job) -> Result<Meta, String> {
     if chat.is_file() {
         work.push((chat, CHAT));
     }
-    let outs = out_files(&root);
+    let mut outs = out_files(&root);
+    if meta.chat {
+        // A chat's folder is removed after: what would not fit stops the archive, never lost unsaid.
+        let (files, left) = files_under(&root, FILES, &[".git", ".ideae"]);
+        if !left.is_empty() {
+            let shown: Vec<&str> = left.iter().take(5).map(String::as_str).collect();
+            let more = if left.len() > shown.len() { format!(" and {} more", left.len() - shown.len()) } else { String::new() };
+            return Err(format!(
+                "Not archived: the chat's {}{more} would not be kept (a file over {} MB, all over {} MB, or a link). Move or delete them, then archive again.",
+                shown.join(", "),
+                OUT_FILE_MOST >> 20,
+                OUT_MOST >> 20
+            ));
+        }
+        outs.extend(files);
+    }
 
     let tmp = dir.join(format!(".{name}.tmp{}", std::process::id()));
     let written = (|| -> Result<Vec<(String, u64)>, String> {
@@ -422,13 +456,21 @@ pub fn write(job: Job) -> Result<Meta, String> {
 /// The files of the task's `.ideae/out/` and their names in the archive,
 /// links not followed, within the bounds.
 fn out_files(root: &Path) -> Vec<(PathBuf, String)> {
-    let base = root.join(ideae_core::out::OUT);
+    files_under(&root.join(ideae_core::out::OUT), OUT, &[]).0
+}
+
+/// The files under `base` and their names in the archive under `prefix`,
+/// links not followed, within the bounds; `skip`: names of `base` left out.
+/// Then those that were not taken: too large, over the bounds, links.
+fn files_under(base: &Path, prefix: &str, skip: &[&str]) -> (Vec<(PathBuf, String)>, Vec<String>) {
+    let base = base.to_path_buf();
     let mut found = Vec::new();
+    let mut left = Vec::new();
     let mut total = 0;
     let mut dirs = vec![base.clone()];
     while let Some(dir) = dirs.pop() {
         let Ok(read) = std::fs::read_dir(&dir) else { continue };
-        let mut entries: Vec<_> = read.flatten().collect();
+        let mut entries: Vec<_> = read.flatten().filter(|e| dir != base || !skip.iter().any(|s| e.file_name() == *s)).collect();
         entries.sort_by_key(|e| e.file_name());
         for entry in entries {
             let Ok(kind) = entry.file_type() else { continue };
@@ -440,12 +482,16 @@ fn out_files(root: &Path) -> Vec<(PathBuf, String)> {
                 let Some(name) = path.strip_prefix(&base).ok().and_then(archive_name) else { continue };
                 if size <= OUT_FILE_MOST && total + size <= OUT_MOST {
                     total += size;
-                    found.push((path, format!("{OUT}/{name}")));
+                    found.push((path, format!("{prefix}/{name}")));
+                } else {
+                    left.push(name);
                 }
+            } else if kind.is_symlink() {
+                left.extend(path.strip_prefix(&base).ok().and_then(archive_name));
             }
         }
     }
-    found
+    (found, left)
 }
 
 /// What git tells of the task for its archive: where it is, what it made,
@@ -659,6 +705,34 @@ pub fn read_meta(file: &Path) -> Result<Meta, String> {
     let mut json = String::new();
     first.read_to_string(&mut json).map_err(|e| e.to_string())?;
     serde_json::from_str(&json).map_err(|e| e.to_string())
+}
+
+/// The sessions' files of an archive (`sessions/<n>/…`) and its chat
+/// (`chat.jsonl`), taken out into `into` as they are named there: for
+/// reading them where the agent's own are gone. Their names. Not for the
+/// UI thread.
+pub fn extract_sessions(file: &Path, into: &Path) -> Result<Vec<String>, String> {
+    if is_stub(file) {
+        return Err("an archive on another machine".into());
+    }
+    let mut archive = open(file)?;
+    let mut names = Vec::new();
+    for entry in archive.entries().map_err(|e| e.to_string())? {
+        let mut entry = entry.map_err(|e| e.to_string())?;
+        let name = entry.path().map_err(|e| e.to_string())?.to_string_lossy().replace('\\', "/");
+        if !(name.starts_with("sessions/") || name == CHAT) {
+            continue;
+        }
+        let Some(rel) = safe_rel(&name) else { continue };
+        let to = into.join(rel);
+        if let Some(dir) = to.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+        let mut out = File::create(&to).map_err(|e| format!("{}: {e}", to.display()))?;
+        std::io::copy(&mut entry, &mut out).map_err(|e| e.to_string())?;
+        names.push(name);
+    }
+    Ok(names)
 }
 
 /// An archive on disk.
@@ -998,6 +1072,8 @@ pub fn restore(repo: &Path, archive: &Path, meta: &Meta, plan: &Plan) -> Result<
                     ideae_core::out::ensure_excluded(&path);
                     name.strip_prefix("out/").and_then(safe_rel).map(|rel| path.join(ideae_core::out::OUT).join(rel))
                 }
+                // A chat's files, back in its folder.
+                _ if meta.chat && name.starts_with("files/") => name.strip_prefix("files/").and_then(safe_rel).map(|rel| path.join(rel)).filter(|t| !t.exists()),
                 _ => name.strip_prefix("sessions/").and_then(|rest| {
                     let (n, rel) = rest.split_once('/')?;
                     let base = bases.get(n.parse::<usize>().ok()?)?.as_ref()?;
@@ -1408,6 +1484,11 @@ mod tests {
         assert_eq!(written.commits.len(), 2);
         let names: Vec<String> = entries(&dest).unwrap().into_iter().map(|(n, _)| n).collect();
         assert_eq!(names, ["task.json", "sessions/0/s-1.jsonl", "sessions/0/s-1/subagents/agent-a.jsonl", "out/report.md", "out/shots/a.png", BUNDLE, PATCH, CHAT]);
+        // Its sessions taken out for reading, and nothing else.
+        let out = dir.join("extracted");
+        assert_eq!(extract_sessions(&dest, &out).unwrap(), ["sessions/0/s-1.jsonl", "sessions/0/s-1/subagents/agent-a.jsonl", CHAT]);
+        assert_eq!(std::fs::read_to_string(out.join(CHAT)).unwrap(), "{\"op\":\"Title\",\"title\":\"login\"}\n");
+        assert!(!out.join("out").exists());
         let listed = list(&archives);
         assert_eq!((listed.len(), listed[0].meta.title.as_str(), listed[0].key()), (1, "Fix login", "fix-1".to_string()));
         assert!(std::fs::read(&dest).unwrap().starts_with(&[0x28, 0xb5, 0x2f, 0xfd]), "zstd");
@@ -1480,6 +1561,43 @@ mod tests {
         use std::os::unix::fs::PermissionsExt as _;
         assert_eq!(std::fs::metadata(&outside).unwrap().permissions().mode() & 0o777, 0o555, "nor made writable");
         sh(&dir, "chmod 0755 outside/ro");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A chat is archived without a bundle or a patch, whatever its agent
+    /// committed or left: its files as they are, back in its folder when it
+    /// is restored.
+    #[cfg(unix)]
+    #[test]
+    fn a_chat_is_archived_with_its_files_not_its_git() {
+        let dir = std::env::temp_dir().join(format!("ideae-archive-chat-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        sh(&dir, "git init -q -b main chats; cd chats; git config user.email t@t; git config user.name t; git commit -q --allow-empty -m Chats
+            git worktree add -q -b chat-1 ../chat-1; cd ../chat-1; mkdir notes; echo plan > notes/plan.md; echo x > committed.txt; git add committed.txt; git commit -qm 'by its agent'
+            echo loose > run.sh; mkdir -p .ideae/out; echo r > .ideae/out/said.md");
+        let (repo, chat) = (dir.join("chats").canonicalize().unwrap(), dir.join("chat-1").canonicalize().unwrap());
+        let meta = Meta { title: "A chat".into(), project: repo.clone(), worktree: chat.clone(), branch: "chat-1".into(), chat: true, ..Default::default() };
+        let dest = file_of(&dir.join("archive"), &repo, "chat-1-1");
+        let written = write(Job { meta, profiles: Vec::new(), dest: dest.clone() }).unwrap();
+        assert!(written.unpushed.is_empty() && written.uncommitted.is_empty(), "{written:?}");
+        let names: Vec<String> = entries(&dest).unwrap().into_iter().map(|(n, _)| n).collect();
+        assert!(!names.iter().any(|n| n == BUNDLE || n == PATCH), "{names:?}");
+        for name in ["out/said.md", "files/committed.txt", "files/notes/plan.md", "files/run.sh"] {
+            assert!(names.iter().any(|n| n == name), "{name} in {names:?}");
+        }
+        assert!(!names.iter().any(|n| n.starts_with("files/.git") || n.starts_with("files/.ideae")), "{names:?}");
+        crate::git::remove_task_worktree(&repo, &chat, "chat-1", false).unwrap();
+        let plan = Plan { start: Start::Origin, branch: "chat-2".into(), commits: true, changes: true, profiles: Vec::new(), copy_env: false };
+        let restored = restore(&repo, &dest, &written, &plan).unwrap();
+        assert_eq!((&restored.commits, &restored.changes), (&Applied::None, &Applied::None));
+        assert_eq!(std::fs::read_to_string(restored.path.join("notes/plan.md")).unwrap(), "plan\n");
+        assert_eq!(std::fs::read_to_string(restored.path.join("run.sh")).unwrap(), "loose\n");
+        // What it would not keep stops the archive, the folder left as it is.
+        sh(&restored.path, "ln -s notes/plan.md latest.md");
+        let meta = Meta { title: "A chat".into(), project: repo.clone(), worktree: restored.path.clone(), branch: "chat-2".into(), chat: true, ..Default::default() };
+        let refused = write(Job { meta, profiles: Vec::new(), dest: file_of(&dir.join("archive"), &repo, "chat-2-1") }).unwrap_err();
+        assert!(refused.contains("latest.md") && refused.starts_with("Not archived"), "{refused}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

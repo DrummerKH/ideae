@@ -338,12 +338,13 @@ impl Workspace {
             keyed("New task…", "new_task", "task"),
             own("New chat", "task: of no project, in a folder of its own; taken into a project later", |w, window, cx| w.new_chat(String::new(), String::new(), String::new(), window, cx)),
             keyed("Ask a question…", "ask_question", "task: beside the main thread's agent, which goes on"),
+            own("Insert snippet…", "agent: a prompt kept, into its input, $1…$n asked", |w, window, cx| w.snippets_palette(window, cx)),
             own("Review…", "task: a colleague's request or branch, in a task of its own", |w, window, cx| {
                 if let Some(project) = w.project_in_hand() {
                     w.review_dialog(project, window, cx);
                 }
             }),
-            own("Insights…", "project: what its agents' past sessions show, each with a task to do about it", |w, window, cx| {
+            own("Insights", "project: a tab of what its agents' sessions and its tasks show, each with what to do, and tokens and money by day", |w, window, cx| {
                 if let Some(project) = w.project_in_hand() {
                     w.insights(project, window, cx);
                 }
@@ -387,6 +388,7 @@ impl Workspace {
             keyed("Database panel", "database_panel", "panel: connections, databases, tables, consoles"),
             keyed("HTTP panel", "http_panel", "panel: .http request files, requests sent, REST client"),
             keyed("Tabs panel", "tabs_panel", "panel: the task's tabs one under another, vertical tabs"),
+            keyed("Plan panel", "plan_panel", "panel: the agent's plan, todo list, steps done, reviewer's verdicts"),
             keyed("Branches…", "branches", "git: open as a task, compare, delete"),
             Entry::new(crate::commands::sentence(crate::commands::TaskCommand::CompareWithBranch.name(false)), with_task(|t, window, cx| t.compare_with_dialog(None, window, cx))).detail("git: the working tree"),
             keyed("Complete here", "complete", "editor"),
@@ -429,6 +431,33 @@ impl Workspace {
         let app = entries.iter().position(|entry| entry.label.as_ref() == "Settings…").unwrap_or(entries.len());
         entries.splice(app..app, to_spaces);
         open("Run a command…", entries, None, window, cx);
+    }
+
+    /// The snippets of the task in view's project (Settings', its space's,
+    /// its team's, its own), to insert into its agent's input.
+    pub fn snippets_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = self.active.clone() else { return };
+        let Some((pi, _)) = self.find(&path) else { return };
+        let this = cx.weak_entity();
+        let entries: Vec<Entry> = self.projects[pi]
+            .resolved
+            .prompts
+            .iter()
+            .map(|(snippet, layer)| {
+                let (this, path, text) = (this.clone(), path.clone(), snippet.text.clone());
+                let first = snippet.text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default();
+                Entry::new(snippet.id.clone(), move |window, cx| {
+                    let _ = this.update(cx, |w, cx| w.insert_snippet(&path, text.clone(), window, cx));
+                })
+                .detail(format!("{} · {first}", self.source_label(pi, *layer)))
+            })
+            .collect();
+        if entries.is_empty() {
+            let note = "None yet. A prompt you repeat is offered as one over the agent's tab; Settings → Agents and Project settings add them, a team's .ideae.toml under [prompts].";
+            window.push_notification(gpui_kit::component::notification::Notification::info(note).title("Snippets"), cx);
+            return;
+        }
+        open("Insert a snippet…", entries, None, window, cx);
     }
 
     /// Tasks by when you were last in them, the current one left out, each

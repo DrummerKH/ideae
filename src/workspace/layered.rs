@@ -45,9 +45,10 @@ impl Workspace {
                     }
                 }
             }
-            if before.values.review_before_push != now.review_before_push {
+            if (&before.values.review_steps, before.values.review_to_agent) != (&now.review_steps, now.review_to_agent) {
+                let when = crate::task::reviewer::ReviewWhen::of(&now.review_steps);
                 for view in p.tasks.iter().filter_map(|t| t.view.clone()) {
-                    view.update(cx, |t, _| t.review_before_push = now.review_before_push);
+                    view.update(cx, |t, _| t.set_review(when, now.review_to_agent));
                 }
             }
             if before.values.language_servers != now.language_servers {
@@ -179,8 +180,13 @@ impl Workspace {
             "pull_requests" => flag(v.pull_requests),
             "remote_browser" => flag(v.remote_browser),
             "language_servers" => flag(v.language_servers),
-            "review_before_push" => flag(v.review_before_push),
+            "review_steps" => crate::layers::REVIEW_STEPS.iter().find(|(k, _)| *k == v.review_steps).map_or_else(|| v.review_steps.clone(), |(_, label)| label.to_string()),
+            "reviewer" => match v.reviewer.trim() {
+                "" => "the task's own agent".to_string(),
+                id => crate::state::with_settings(|s| s.profile(id).map(|p| p.name.clone())).unwrap_or_else(|| id.to_string()),
+            },
             "check_to_agent" => v.check_to_agent.to_string(),
+            "review_to_agent" => v.review_to_agent.to_string(),
             "branch" => v.branch.clone(),
             "pr_title" => v.pr_title.clone(),
             "closes" => v.closes.clone(),
@@ -209,7 +215,7 @@ impl Workspace {
             projects: self
                 .projects
                 .iter()
-                .map(|p| ProjectDraft { path: p.path.clone(), name: p.name.clone(), space: p.space.clone(), settings: p.settings.clone(), team: p.team.clone() })
+                .map(|p| ProjectDraft { path: p.path.clone(), name: p.name.clone(), space: p.space.clone(), settings: p.settings.clone(), team: p.team.clone(), chats: p.chats })
                 .collect(),
         }
     }

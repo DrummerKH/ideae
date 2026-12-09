@@ -74,6 +74,10 @@ pub struct QuestionState {
     pub profile: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
+    /// Its sessions before that one (its agent cleared), the oldest first,
+    /// the latest [`SESSIONS_KEPT`]: what Insights reads of it too.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub before: Vec<String>,
     /// Unix seconds.
     pub created: u64,
     /// When it was closed; open while 0.
@@ -103,6 +107,64 @@ pub struct QuestionState {
     /// When its tab was last brought up: how recent it is among the tasks.
     #[serde(skip_serializing_if = "is_zero")]
     pub opened: u64,
+}
+
+/// How many of a task's sessions are kept, the latest: the one it resumes
+/// last, those before (another agent's, one its agent cleared) its history.
+pub const SESSIONS_KEPT: usize = 32;
+
+/// `id` as the session `sessions` runs now: the last one's, given its id
+/// when it had none; after one of another id, a session of its own, those
+/// past [`SESSIONS_KEPT`] gone. False when it was so already.
+pub fn learn_session(sessions: &mut Vec<AgentSession>, id: &str, now: u64) -> bool {
+    let Some(last) = sessions.last_mut() else { return false };
+    match last.id.as_deref() {
+        Some(known) if known == id => return false,
+        None => last.id = Some(id.to_string()),
+        Some(_) => {
+            let profile = last.profile.clone();
+            sessions.push(AgentSession { profile, id: Some(id.to_string()), started: now });
+            let over = sessions.len().saturating_sub(SESSIONS_KEPT);
+            sessions.drain(..over);
+        }
+    }
+    true
+}
+
+/// The same for a question, whose sessions before its own are ids alone.
+pub fn learn_question_session(q: &mut QuestionState, id: &str) -> bool {
+    match q.session.replace(id.to_string()) {
+        Some(was) if was == id => false,
+        Some(was) => {
+            q.before.push(was);
+            let over = q.before.len().saturating_sub(SESSIONS_KEPT);
+            q.before.drain(..over);
+            true
+        }
+        None => true,
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn a_session_after_another_is_kept_beside_it() {
+    let mut s = vec![AgentSession { profile: "claude".into(), id: None, started: 1 }];
+    assert!(learn_session(&mut s, "a", 2));
+    assert_eq!((s.len(), s[0].id.as_deref()), (1, Some("a")), "the first id is the session's own");
+    assert!(!learn_session(&mut s, "a", 3));
+    assert!(learn_session(&mut s, "b", 4), "a /clear");
+    assert_eq!(s.iter().map(|x| (x.profile.as_str(), x.id.as_deref().unwrap(), x.started)).collect::<Vec<_>>(), [("claude", "a", 1), ("claude", "b", 4)]);
+    for n in 0..40 {
+        learn_session(&mut s, &format!("c{n}"), 5);
+    }
+    assert_eq!(s.len(), SESSIONS_KEPT);
+    assert_eq!(s.last().unwrap().id.as_deref(), Some("c39"));
+    assert!(!learn_session(&mut Vec::new(), "x", 1), "no session to learn of");
+
+    let mut q = QuestionState::default();
+    assert!(learn_question_session(&mut q, "q1") && q.before.is_empty());
+    assert!(learn_question_session(&mut q, "q2") && !learn_question_session(&mut q, "q2"));
+    assert_eq!((q.session.as_deref(), q.before.as_slice()), (Some("q2"), ["q1".to_string()].as_slice()));
 }
 
 /// A session of an agent in a task.
@@ -146,6 +208,14 @@ pub struct ReviewNote {
     /// How much it matters, as the agent judged: blocker, major, minor, nit.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub severity: String,
+    /// A finding of the task's reviewer (its agent's name), not yours nor
+    /// its agent's.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub reviewer: String,
+    /// A reviewer's finding you have not kept yet: it goes with no Send
+    /// until you keep it (or it went back to the agent by itself).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub proposed: bool,
 }
 
 impl ReviewNote {
@@ -172,7 +242,7 @@ impl ReviewNote {
     /// To go with the next Send: never sent, or sent and its code is still
     /// as it was after the agent's turn.
     pub fn open(&self) -> bool {
-        self.sent == 0 || self.changed == Some(false)
+        !self.proposed && (self.sent == 0 || self.changed == Some(false))
     }
 
     /// Where its code is in `text` (the file now): the place nearest to

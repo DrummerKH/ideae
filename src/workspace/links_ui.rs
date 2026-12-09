@@ -265,7 +265,7 @@ impl Workspace {
         if let Some(path) = self.projects.iter().flat_map(|p| &p.tasks).find(|t| has(t)).map(|t| t.path.clone()) {
             return self.focus_task(&path, window, cx);
         }
-        let owner = self.projects.iter().position(|p| crate::integrations::tickets::owner(&key, &crate::integrations::of_resolved(&p.resolved)).is_some());
+        let owner = self.projects.iter().position(|p| !p.chats && crate::integrations::tickets::owner(&key, &crate::integrations::of_resolved(&p.resolved)).is_some());
         let Some(pi) = owner.or_else(|| self.active_project()).or_else(|| self.first_project()) else {
             window.push_notification(Notification::info(format!("No project to make a task for {key} in: add one first.")), cx);
             return;

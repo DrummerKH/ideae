@@ -535,6 +535,7 @@ impl TaskView {
         match scope {
             DiffScope::Uncommitted => self.files.iter().find(|f| f.path.as_ref() == path).map(|f| f.hash),
             DiffScope::Branch => self.branch_keys.get(path).copied(),
+            DiffScope::Step => self.step_shown.keys.get(path).copied(),
         }
     }
 
@@ -542,6 +543,7 @@ impl TaskView {
         match scope {
             DiffScope::Uncommitted => &self.viewed,
             DiffScope::Branch => &self.branch_viewed,
+            DiffScope::Step => &self.step_shown.viewed,
         }
     }
 
@@ -549,6 +551,7 @@ impl TaskView {
         match scope {
             DiffScope::Uncommitted => &mut self.viewed,
             DiffScope::Branch => &mut self.branch_viewed,
+            DiffScope::Step => &mut self.step_shown.viewed,
         }
     }
 
@@ -1023,11 +1026,11 @@ impl TaskView {
         if self.review {
             return self.confirm_review_push(Rc::new(Self::push_now), window, cx);
         }
-        // Read by a reviewer of its own first, once for what it is now (task/steps.rs).
+        // Read by a reviewer of its own first, once for what it is now (task/reviewer.rs).
         let head = self.branch_info.last_hash.clone();
-        if self.review_before_push && !head.is_empty() && self.steps.reviewed != head {
+        if self.review_when() == super::reviewer::ReviewWhen::Push && !head.is_empty() && self.steps.reviewed != head {
             self.steps.reviewed = head;
-            cx.emit(TaskEvent::ReviewBeforePush);
+            self.ask_review(super::reviewer::Read::Push, false, cx);
             window.push_notification(Notification::info("A reviewer of its own reads the branch before it goes out: its findings come into Changes, on their lines. Push again to push it as it is.").title("Not pushed yet"), cx);
             return cx.notify();
         }

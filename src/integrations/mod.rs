@@ -316,6 +316,24 @@ pub struct ReviewComment {
     /// of `old_path`.
     pub left: bool,
     pub body: String,
+    /// Which of the review's notes it is.
+    pub note: usize,
+}
+
+/// A review that failed part way: its first comments, `comments_posted`
+/// of them, are on the request.
+#[derive(Debug)]
+pub struct ReviewFailed {
+    pub error: IntError,
+    pub comments_posted: usize,
+    /// The review's text went on too: only its verdict failed.
+    pub text_posted: bool,
+}
+
+impl From<IntError> for ReviewFailed {
+    fn from(error: IntError) -> Self {
+        Self { error, comments_posted: 0, text_posted: false }
+    }
 }
 
 /// The commits a request's diff is between, as its host has them: its
@@ -354,9 +372,10 @@ pub trait CodeHost: Send + Sync {
     fn open_requests(&self, root: &Path) -> Result<Vec<OpenRequest>, IntError>;
     /// What a review of the request is anchored to.
     fn review_refs(&self, root: &Path, pr: &Pr) -> Result<ReviewRefs, IntError>;
-    /// A review posted as one: its text, its comments on lines of `refs`'
-    /// head, its verdict. Its address, if told.
-    fn post_review(&self, root: &Path, pr: &Pr, refs: &ReviewRefs, event: ReviewEvent, body: &str, comments: &[ReviewComment]) -> Result<String, IntError>;
+    /// A review posted: its text, its comments on lines of `refs`' head,
+    /// its verdict. Its address, if told. Failed part way, how many of its
+    /// comments are on the request all the same.
+    fn post_review(&self, root: &Path, pr: &Pr, refs: &ReviewRefs, event: ReviewEvent, body: &str, comments: &[ReviewComment]) -> Result<String, ReviewFailed>;
 }
 
 // ---------------------------------------------------------------- what applies where

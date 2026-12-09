@@ -72,6 +72,7 @@ impl TaskView {
                     (TabKind::Diff(_), _) => "side-icons/git-compare.svg",
                     (TabKind::ServerLog(_), _) => "side-icons/server.svg",
                     (TabKind::Resources(_), _) => "side-icons/activity.svg",
+                    (TabKind::Insights(_), _) => "side-icons/lightbulb.svg",
                     _ => "side-icons/square-terminal.svg",
                 };
                 (drawn(path), StyledText::new(label))

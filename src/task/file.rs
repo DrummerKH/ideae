@@ -53,6 +53,9 @@ pub struct FileView {
     pub(super) saved: Print,
     pub(super) disk_mtime: Option<std::time::SystemTime>,
     pub dirty: bool,
+    /// Drafted by the app and not touched since (a skill): written by Save
+    /// or once you edit it, not by leaving it or quitting.
+    pub(super) draft: bool,
     /// Changed on disk while it had unsaved edits: the user picks a side.
     pub(super) conflict: bool,
     /// The last save failed, with why.
@@ -220,6 +223,12 @@ pub(super) fn write_in_order(
         if now.is_some() && now != known && now != latest.1 {
             return Ok(Err(ChangedOnDisk));
         }
+        // A new file's folder, as a skill's drafted in the editor.
+        if now.is_none()
+            && let Some(dir) = path.parent()
+        {
+            crate::hostfs::create_dir_all(dir)?;
+        }
         crate::hostfs::write(path, bytes)?;
         *latest = (seq, mtime(path));
     }
@@ -334,6 +343,7 @@ impl FileView {
 
     pub(super) fn on_edit(&mut self, cx: &mut Context<Self>) {
         self.edit_version += 1;
+        self.draft = false;
         self.change_popup = None;
         self.thread_popup = None;
         self.want_schema(cx);
@@ -380,6 +390,9 @@ impl FileView {
     /// Saves edits unless the file changed on disk meanwhile: then the
     /// conflict bar asks, rather than silently overwriting the other side.
     pub fn autosave(&mut self, cx: &mut Context<Self>) {
+        if self.draft {
+            return;
+        }
         if self.dirty && !self.conflict && self.saving != Some(self.edit_version) {
             self.save(cx);
         }
@@ -387,6 +400,7 @@ impl FileView {
 
     /// Writes off the UI thread; the file counts as saved once it is written.
     pub(super) fn save(&mut self, cx: &mut Context<Self>) {
+        self.draft = false;
         let text = self.editor.read(cx).value();
         self.save_seq += 1;
         self.saving = Some(self.edit_version);
@@ -406,6 +420,9 @@ impl FileView {
     /// The task closes or the app quits: what is unsaved, or still being
     /// written, is on disk when this returns.
     pub fn save_now(&mut self, cx: &mut Context<Self>) {
+        if self.draft {
+            return;
+        }
         if self.saving.is_none() && !(self.dirty && !self.conflict) {
             return;
         }

@@ -3,7 +3,7 @@ use super::*;
 // ---------------------------------------------------------------- the side
 
 /// The panels of the side, in the order of their keys.
-pub(super) const PANES: [RightPane; 7] = [RightPane::Changes, RightPane::Files, RightPane::Structure, RightPane::Run, RightPane::Database, RightPane::Http, RightPane::Tabs];
+pub(super) const PANES: [RightPane; 8] = [RightPane::Changes, RightPane::Files, RightPane::Structure, RightPane::Run, RightPane::Database, RightPane::Http, RightPane::Tabs, RightPane::Plan];
 
 /// How wide the strip of their marks is, at the window's edge.
 const STRIP: f32 = 38.;
@@ -52,7 +52,7 @@ impl AssetSource for Assets {
             "external-link", "rotate-ccw", "git-compare", "eye", "clock", "bot", "git-fork", "minus", "scissors", "clipboard-paste", "lightbulb", "send", "bookmark", "wand-sparkles", "database", "table", "layers", "notepad-text", "chevron-down", "chevron-right", "ellipsis", "search", "server", "check", "loader-circle", "file-x", "activity",
             "git-pull-request", "git-pull-request-draft", "git-pull-request-closed", "git-merge", "message-square", "git-branch",
             "maximize-2", "minimize-2", "panel-right-close", "panel-bottom-close", "panel-right", "chevrons-up-down", "check-check",
-            "sliders-horizontal",
+            "sliders-horizontal", "list-checks",
         );
         Ok(Some(ours.into()))
     }
@@ -63,9 +63,9 @@ impl AssetSource for Assets {
 }
 
 impl Default for SideLayout {
-    /// Changes and Files above, Structure, Run and Tabs below.
+    /// Changes and Files above, Structure, Run, Tabs and Plan below.
     fn default() -> Self {
-        Self { below: 1 << RightPane::Structure as u8 | 1 << RightPane::Run as u8 | 1 << RightPane::Tabs as u8, split: None }
+        Self { below: 1 << RightPane::Structure as u8 | 1 << RightPane::Run as u8 | 1 << RightPane::Tabs as u8 | 1 << RightPane::Plan as u8, split: None }
     }
 }
 
@@ -100,6 +100,7 @@ impl RightPane {
             RightPane::Database => "database_panel",
             RightPane::Http => "http_panel",
             RightPane::Tabs => "tabs_panel",
+            RightPane::Plan => "plan_panel",
         }
     }
 
@@ -112,6 +113,7 @@ impl RightPane {
             RightPane::Database => "Database",
             RightPane::Http => "HTTP",
             RightPane::Tabs => "Tabs",
+            RightPane::Plan => "Plan",
         }
     }
 
@@ -125,6 +127,7 @@ impl RightPane {
             RightPane::Database => "side-icons/database.svg",
             RightPane::Http => "side-icons/send.svg",
             RightPane::Tabs => "side-icons/layers.svg",
+            RightPane::Plan => "side-icons/list-checks.svg",
         };
         svg().path(drawing).size(px(18.)).flex_none().text_color(color)
     }
@@ -138,6 +141,7 @@ impl RightPane {
             RightPane::Database => "database_panel",
             RightPane::Http => "http_panel",
             RightPane::Tabs => "tabs_panel",
+            RightPane::Plan => "plan_panel",
         }
     }
 }
@@ -176,8 +180,33 @@ impl TaskView {
         }
     }
 
+    /// Whether the task has the panel: a chat's git is out of sight, its
+    /// changes with it.
+    pub(super) fn offers(&self, pane: RightPane) -> bool {
+        !(self.chat && pane == RightPane::Changes)
+    }
+
+    /// A chat's side without what it does not offer: Files in its place.
+    pub(crate) fn set_chat(&mut self, chat: bool, cx: &App) {
+        self.chat = chat;
+        if !chat {
+            return;
+        }
+        let had = self.side.iter().any(Option::is_some);
+        self.side = self.side.map(|pane| pane.filter(|pane| self.offers(*pane)));
+        if had && !self.side.contains(&Some(RightPane::Files)) {
+            self.side[usize::from(Self::below(RightPane::Files, cx))] = Some(RightPane::Files);
+        }
+        if !self.offers(self.keyed) {
+            self.keyed = RightPane::Files;
+        }
+    }
+
     /// The panel takes its half of the side, in place of the one there.
     pub(super) fn open_panel(&mut self, pane: RightPane, cx: &mut Context<Self>) {
+        if !self.offers(pane) {
+            return;
+        }
         let half = usize::from(Self::below(pane, cx));
         self.side[half] = Some(pane);
         self.side[1 - half] = self.side[1 - half].filter(|other| *other != pane);
@@ -291,13 +320,16 @@ impl TaskView {
         };
         let mut halves = [half(false, cx), half(true, cx)];
         let tabs_mark = crate::state::with_settings(|s| s.tabs_in_side);
-        for pane in PANES.into_iter().filter(|pane| *pane != RightPane::Tabs || tabs_mark) {
+        for pane in PANES.into_iter().filter(|pane| (*pane != RightPane::Tabs || tabs_mark) && self.offers(*pane)) {
             let shown = self.panel_shown(pane);
             let below = Self::below(pane, cx);
             // What can be told without the panel: how many files changed (green when some are staged), how many services run.
             let told = match pane {
                 RightPane::Changes if !self.files.is_empty() => Some((self.files.len().to_string(), if self.staged_paths().is_empty() { muted } else { gpui_kit::green() })),
                 RightPane::Run => Some(self.running_services(cx).len()).filter(|running| *running > 0).map(|running| (running.to_string(), gpui_kit::green())),
+                // Steps done of the plan, or the reviewer at work.
+                RightPane::Plan if self.reviewing() => Some(("…".to_string(), cx.theme().primary)),
+                RightPane::Plan => Some(self.steps.done.len()).filter(|done| *done > 0).map(|done| (done.to_string(), muted)),
                 _ => None,
             };
             let tip = SharedString::from(format!("{}  {}", pane.name(), crate::keymap::label(pane.key())));
@@ -438,6 +470,7 @@ impl TaskView {
             RightPane::Database => self.db_panel_tools(cx),
             RightPane::Http => self.http_panel_tools(cx),
             RightPane::Tabs => Vec::new(),
+            RightPane::Plan => self.plan_panel_tools(cx),
         }
     }
 
@@ -518,6 +551,7 @@ impl TaskView {
             RightPane::Database => panel.child(self.render_db_panel(cx)),
             RightPane::Http => panel.child(with_scrollbar(self.render_http_panel(cx), &self.http_scroll)),
             RightPane::Tabs => panel.child(with_scrollbar(self.render_tab_list(cx), &self.tabs_scroll)),
+            RightPane::Plan => panel.child(with_scrollbar(self.render_plan_panel(cx), &self.plan_scroll)),
             RightPane::Files => panel.child(self.render_tree(cx)),
             RightPane::Structure => panel.child(self.render_structure(cx)),
             // A chat's files are no work to commit: it has no project.

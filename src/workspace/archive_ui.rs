@@ -243,6 +243,7 @@ impl Workspace {
         let repo = self.projects[pi].path.clone();
         let settings = state::settings();
         let archive_dir = self.archive_dir.clone();
+        let chat = self.projects[pi].chats;
         let t = &mut self.projects[pi].tasks[ti];
         t.busy = Some(ARCHIVING.into());
         let profiles: Vec<Option<agents::Profile>> = t.sessions.iter().map(|s| settings.profile(&s.profile).cloned()).collect();
@@ -275,6 +276,7 @@ impl Workspace {
             created: t.created,
             links: t.links.clone(),
             reviewing: t.review,
+            chat,
             ..Default::default()
         };
         // Archived again after a restore: in the place of the one it came from.
@@ -318,6 +320,7 @@ impl Workspace {
                             Some(d) if d.until.is_some() => format!("\"{title}\" comes back {} as a paused task; till then it is with the archived ones, kept.", d.told().trim_start_matches("deferred ")),
                             Some(_) => format!("\"{title}\" is kept with the archived ones, not cleaned up, till you restore it or set a day."),
                             None if taken.is_some() => format!("\"{title}\" is archived: {}. Archived… has it.", taken.as_deref().unwrap_or_default().replacen("Taken", "taken", 1)),
+                            None if chat => format!("\"{title}\" is archived with its conversation and files: Archived… brings it back."),
                             None => format!("\"{title}\" is archived with its agent's conversation: the project's + brings it back."),
                         };
                         window.push_notification(Notification::info(told).title(if deferred.is_some() { "Deferred" } else { "Archived" }), cx);

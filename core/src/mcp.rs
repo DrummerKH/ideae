@@ -237,16 +237,21 @@ fn tools() -> Value {
         },
         {
             "name": "report_findings",
-            "description": "Puts review findings on their lines in ideae's Changes tab of this task, as review comments the user reads, edits or drops, and posts on the pull request with one click (Post review…). Report only findings you have checked (read the code around them, ran it or a test where you could) and could not refute; leave out the refuted. Several at once; call again for more.",
+            "description": "Puts review findings on their lines in ideae's Changes tab of this task, as review comments the user reads, keeps or drops, sends to the task's agent, and posts on the pull request with one click (Post review...). Report only findings you have checked (read the code around them, ran it or a test where you could) and could not refute; leave out the refuted. Several at once; call again for more. A reviewer ideae started ends its review with one call carrying its verdict, summary and readingOrder, with findings or none.",
             "inputSchema": { "type": "object", "properties": {
+                "verdict": { "type": "string", "enum": ["approve", "changes"], "description": "A reviewer's: the work may stand as it is (approve), or something must change first (changes)." },
+                "summary": { "type": "string", "description": "A reviewer's: two or three lines on what the work does and how it holds." },
+                "readingOrder": { "type": "array", "items": { "type": "string" }, "description": "A reviewer's: the changed files in the order a person should read them." },
                 "findings": { "type": "array", "items": { "type": "object", "properties": {
                     "path": { "type": "string", "description": "A file of the worktree, relative to it." },
-                    "line": { "type": "integer", "description": "The line it is about, in the file as it is in the worktree, counted from 1; the last of several." },
-                    "start_line": { "type": "integer", "description": "The first line, when it is about several." },
+                    "startLine": { "type": "integer", "description": "The first line it is about, in the file as it is in the worktree, counted from 1." },
+                    "endLine": { "type": "integer", "description": "The last line it is about; the same as startLine for one." },
+                    "line": { "type": "integer", "description": "The same as endLine." },
+                    "start_line": { "type": "integer", "description": "The same as startLine." },
                     "severity": { "type": "string", "enum": ["blocker", "major", "minor", "nit"] },
-                    "title": { "type": "string", "description": "What is wrong, in one line." },
-                    "body": { "type": "string", "description": "Why, what happens because of it, how you checked it, and what to do instead. Markdown." }
-                }, "required": ["path", "line", "title"] } }
+                    "title": { "type": "string", "description": "What is wrong, in one line; the body's first line when left out." },
+                    "body": { "type": "string", "description": "What is wrong (a reviewer's starts with BUG:, RISK: or DEBT:), a concrete case where it fails, how you checked it, and what to do instead. Markdown." }
+                }, "required": ["path"] } }
             }, "required": ["findings"] }
         },
         {

@@ -574,6 +574,8 @@ impl TaskView {
         if self.questions.iter().any(|q| q.id == id && q.parked.is_none() && !q.asleep) && self.agent_ix(Who::Question(id)).is_none() {
             end_sessions(&question_sessions(&self.root, id));
         }
+        // A reviewer closed at work: its review is over.
+        self.reviewer_turn_over(id, window, cx);
         let Some(pos) = self.questions.iter().position(|q| q.id == id) else { return };
         let mut question = self.questions.remove(pos);
         self.forget_written(id);
@@ -1166,9 +1168,7 @@ impl TaskView {
 
     pub fn paste_to(&mut self, who: Who, text: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ix) = self.agent_ix(who) else { return };
-        if who == Who::Main {
-            self.note_put(&text);
-        }
+        self.note_put(&text);
         match &self.tabs[ix].kind {
             TabKind::Chat(chat) => chat.clone().update(cx, |c, cx| c.put(text, false, window, cx)),
             TabKind::Terminal(view) => {
@@ -1185,9 +1185,7 @@ impl TaskView {
     /// paste, which the agent would otherwise take for a line of it.
     pub fn submit_to(&mut self, who: Who, text: String, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(chat) = self.agent_chat(who) {
-            if who == Who::Main {
-                self.note_put(&text);
-            }
+            self.note_put(&text);
             chat.update(cx, |c, cx| c.put(text, true, window, cx));
             return;
         }
@@ -1264,8 +1262,8 @@ impl TaskView {
             ChatEvent::Follow { path, line } => this.follow_file(chat.clone(), path.clone(), *line, window, cx),
             ChatEvent::FollowChanged { since } => this.follow_changed(chat.clone(), *since, window, cx),
             ChatEvent::Changed => this.chat_changed(who, chat, cx),
-            ChatEvent::Typed(text) if who == Who::Main => cx.emit(TaskEvent::Typed(text.clone())),
-            ChatEvent::Typed(_) => {}
+            ChatEvent::Typed(text) => cx.emit(TaskEvent::Typed(who, text.clone())),
+            ChatEvent::Drafted(text) => cx.emit(TaskEvent::Drafted(who, text.clone())),
             ChatEvent::Plan(plan) if who == Who::Main => this.plan_changed(plan.clone(), cx),
             ChatEvent::Plan(_) => {}
             ChatEvent::Chose { id, value } => crate::state::update_profile(&profile, |p| p.choices.insert(id.clone(), value.clone()).as_ref() != Some(value)),
@@ -1374,9 +1372,12 @@ impl TaskView {
                     }
                 }
             }
-            // What it cost, counted for its profile's day.
+            // What it cost, counted for its profile's day; a reviewer's with the task's reviews too.
             if let (Some(cost), Some(session), Some(profile)) = (usage.cost.as_deref().and_then(crate::acp::spend::usd), &thread.session, &profile) {
-                crate::acp::spend::record(profile, session, cost);
+                crate::acp::spend::record(profile, session, cost, &self.root);
+                if let Who::Question(n) = who {
+                    self.reviewer_used(n, None, Some(cost));
+                }
             }
         }
         let session = thread.session.clone();

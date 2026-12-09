@@ -110,6 +110,17 @@ fn statements_and_names() {
 }
 
 #[test]
+fn a_reviewer_is_told_a_diff_cut_where_its_text_allows() {
+    for end in places(TEXT) {
+        let head = &TEXT[..end];
+        for most in [0, 1, 3, 17, 200] {
+            let (told, cut) = super::reviewer::diff_told(head, most);
+            assert!(head.starts_with(told) && told.chars().count() <= most.max(head.chars().count() * usize::from(!cut)));
+        }
+    }
+}
+
+#[test]
 fn names_and_what_is_shown_short() {
     for end in places(TEXT) {
         let head = &TEXT[..end];
@@ -237,5 +248,34 @@ fn a_review_thread_s_first_words_at_its_line_s_end() {
         let thread = crate::pr::Thread { comments: vec![("ревьюер".into(), TEXT[at..].to_string())], ..Default::default() };
         let shown = super::pr::thread_summary(&thread);
         assert!(shown.chars().count() <= "💬 ревьюер: ".chars().count() + 61, "{shown}");
+    }
+}
+
+#[test]
+fn insights_cut_errors_rules_and_addresses_at_a_character() {
+    for at in places(TEXT) {
+        let (head, tail) = TEXT.split_at(at);
+        let output = format!("{head}\nerror: {}{tail}", TEXT.repeat(4));
+        assert!(crate::insights::events::error_line(&output).chars().count() <= 160);
+        let _ = crate::insights::allow::allow_rule("WebFetch", Some(&format!("https://{head}/{tail}")));
+        let _ = crate::insights::allow::allow_rule("Bash", Some(&format!("$ {tail} {head}")));
+        let _ = crate::insights::allow::changed_lines(head, tail);
+    }
+}
+
+#[test]
+fn a_prompt_said_again_made_a_snippet_a_skill_a_name() {
+    // Every prefix and suffix of a text in many scripts, with code, paths and `$` cut anywhere.
+    let text = format!("{TEXT} `код` src/путь.rs #12 $1 $ ```блок 🎉``` 42,5");
+    for at in places(&text) {
+        let (head, tail) = text.split_at(at);
+        for part in [head, tail] {
+            let template = crate::prompts::template_of(part);
+            let _ = crate::prompts::fill(&template, &[(1, "мир 🎉".into()), (2, String::new())]);
+            let _ = crate::prompts::placeholders(part);
+            let _ = crate::prompts::kind_of(part);
+            assert!(crate::prompts::name_of(part).chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'));
+            let _ = crate::prompts::skill_md("x", part);
+        }
     }
 }

@@ -666,23 +666,48 @@ requests to start from. While presenting, a request as it went is not shown.
 
 ## Plans and their steps
 
-An agent that keeps a plan (Claude Code's todo list, a chat agent's plan)
-shows it over its tab: "Plan 3/7" and the step in hand, all of it in the
-tooltip. Each time it marks a step done, the worktree is taken as a git
-tree (untracked files too, ignored ones not), kept by a ref of its own;
-nothing goes into the branch. **N steps done ▾** lists them: each opens its
-diff, from the step before it (or from where the plan began) to it, so a
-long task reads as a few small changes. A step in which you saved files too
-says so. **Commit by step** makes them commits of their own on the branch as
-it was when the plan began, what was there before the plan first and what
-came after the last step left uncommitted; when the branch moved meanwhile
-(a commit, a pull) it refuses. A step that changed nothing is none.
+An agent that keeps a plan (Claude Code's todo list, Codex's update_plan read
+from its rollout, a chat agent's plan) shows it over its tab: "Plan 3/7" and
+the step in hand, all of it in the tooltip, and whole in the side's **Plan**
+panel (Alt+8): each step with its status, the steps done, the reviews. Each
+time it marks a step done, the worktree is taken as a git tree (untracked
+files too, ignored ones not), kept by a ref of its own; nothing goes into the
+branch. Changes has **By step** beside Uncommitted and Branch: the diff of a
+step, from the step before it (or from where the plan began) to it, its
+title over it, ◀ ▶ to the steps around it, the review keys and Viewed as in
+the other diffs; so a long task reads as a few small changes. **N steps done
+▾** over the agent and a click on a step in the Plan panel open it there. A
+step in which you saved files too says so. **Commit by step** makes them
+commits of their own on the branch as it was when the plan began, what was
+there before the plan first and what came after the last step left
+uncommitted; when the branch moved meanwhile (a commit, a pull) it refuses.
+A step that changed nothing is none.
 
-**Review before a push** (Project settings, a space's or the team's): a
-task's Push first asks a reviewer of its own, a question beside its agent
-that only reads, to read what goes out, step by step where the agent kept a
-plan; what holds goes on its lines in Changes, marked the agent's, with its
-severity. Push again pushes it as it is. Each review is an agent run.
+**Review steps** (Project settings, a space's or the team's): when a reviewer
+of the task's own reads its work: off (the default: each review is an agent
+run, paid as any), **before a push** (with or without a plan), at **each
+step** done, or at the **end of each turn**. The reviewer is a question
+beside the task's agent that only reads, of the **Reviewer agent** profile
+(a space's or the project's; empty, the task's own agent: another model
+reads the work more freshly). A step's or a turn's reviewer is told the
+step's text, its diff and the project's check output (a review waits for a
+check that runs); one before a push reads what goes out, step by step where
+the agent kept a plan. It answers through ideae's `report_findings` with a
+verdict, a summary, the order to read the files in and its findings
+(path, startLine, endLine, body: BUG:, RISK: or DEBT: with a case where it
+fails). Its findings come into Changes on their lines, marked the
+reviewer's, each with **Keep** and **Drop**: kept ones go with Send to
+agent, and are followed after the agent's turn as your own comments are.
+**Findings back to the agent** sends them by itself, at most that many rounds
+in a row (a turn of yours starts the count again), as a failed check does.
+The Plan panel lists the reviews, the latest first, with what each read, its
+verdict and summary and the files in its order; one review at a time, a step
+done meanwhile read with the next. Every step done has its own **Review**
+there, whatever the setting. What the reviews took is counted with the task:
+runs and tokens (a terminal agent's transcript), the cost a chat agent
+reports, in the Plan panel and the task's tooltip; a chat reviewer's cost
+counts for its profile's daily limit too. A review question started by
+itself closes when the next one starts.
 
 ## Git
 

@@ -52,6 +52,8 @@ pub struct ChatView {
     restoring: Option<(usize, Option<Option<Vec<(char, String)>>>)>,
     /// The search waiting for a pause in typing.
     finding: Task<()>,
+    /// What is being written, looked at once typing pauses.
+    drafting: Task<()>,
     /// Its host is of another build (left running by the daemon through an
     /// update): what came since may not answer until it is restarted.
     stale_host: bool,
@@ -147,6 +149,11 @@ struct DiffLines {
     lines: Vec<(char, SharedString)>,
 }
 
+/// How long typing pauses before what is written is looked at, and how
+/// many words it needs to be: fewer is no instruction said again.
+const DRAFT_PAUSE: std::time::Duration = std::time::Duration::from_millis(500);
+const DRAFT_WORDS: usize = 8;
+
 pub enum ChatEvent {
     /// Its status, session or usage changed: the task tells the workspace.
     Changed,
@@ -161,6 +168,9 @@ pub enum ChatEvent {
     FollowChanged { since: std::time::SystemTime },
     /// You sent it this prompt from its input.
     Typed(String),
+    /// What its input holds, half a second after typing paused; empty when
+    /// it is too short to be an instruction said again.
+    Drafted(String),
     /// Its plan now: each step's text and status.
     Plan(Vec<(String, String)>),
 }
@@ -192,6 +202,17 @@ impl ChatView {
                 .placeholder("Ask the agent; Shift+Enter for a new line")
         });
         cx.subscribe_in(&input, window, |this, input, event: &InputEvent, window, cx| {
+            // A keystroke only puts the look off; the text is read once it pauses.
+            if let InputEvent::Change = event {
+                this.drafting = cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(DRAFT_PAUSE).await;
+                    let _ = this.update(cx, |this, cx| {
+                        let text = this.input.read(cx).value();
+                        let long = text.split_whitespace().take(DRAFT_WORDS).count() == DRAFT_WORDS;
+                        cx.emit(ChatEvent::Drafted(if long { text.to_string() } else { String::new() }));
+                    });
+                });
+            }
             if let InputEvent::PressEnter { shift: false, .. } = event {
                 // An agent that ended takes nothing: the text stays, for after Restart.
                 if !this.thread.status.live() {
@@ -235,6 +256,7 @@ impl ChatView {
             search: None,
             restoring: None,
             finding: Task::ready(()),
+            drafting: Task::ready(()),
             stale_host: false,
             _restore_wait: Task::ready(()),
             option_values: HashMap::new(),

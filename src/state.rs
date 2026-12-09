@@ -124,6 +124,9 @@ pub struct Settings {
     /// the Global layer of the list a space and a project add to.
     #[serde(default)]
     pub integrations: Vec<crate::layers::Entry>,
+    /// Snippets of prompts for every project: the Global layer of `[prompts]`.
+    #[serde(default)]
+    pub prompts: Vec<crate::layers::Snippet>,
     /// Tickets off: no marks, questions, variables or tools of tickets,
     /// and the integrations of a team's file stay silent.
     #[serde(default = "yes")]
@@ -425,6 +428,7 @@ impl Default for Settings {
         Self {
             agent: "claude".into(),
             integrations: Vec::new(),
+            prompts: Vec::new(),
             tickets: true,
             branch_template: String::new(),
             pr_title: String::new(),
@@ -995,6 +999,9 @@ pub struct TaskSession {
     /// (task/steps.rs).
     #[serde(default, skip_serializing_if = "Steps::is_empty")]
     pub steps: Steps,
+    /// What its reviewer read and said, and what that cost (task/steps.rs).
+    #[serde(default, skip_serializing_if = "Reviews::is_empty")]
+    pub reviews: Reviews,
 }
 
 #[derive(Serialize, Deserialize, Default, Clone, PartialEq, Debug)]
@@ -1031,6 +1038,72 @@ pub struct StepDone {
     pub mixed: bool,
 }
 
+
+/// A task's reviews: how many ran, what each reviewer used, what they said.
+#[derive(Serialize, Deserialize, Default, Clone, PartialEq, Debug)]
+#[serde(default)]
+pub struct Reviews {
+    pub runs: u32,
+    /// What each reviewer's question used, by its number: tokens, and USD
+    /// where its agent tells a cost (a chat agent).
+    pub spent: std::collections::BTreeMap<u32, (u64, f64)>,
+    /// What the reviewers dropped from `spent` used, all together.
+    pub older: (u64, f64),
+    /// The worktree as the last review at a turn's end read it (a tree).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub turn_tree: String,
+    /// The last reviews' ends, the latest last.
+    pub done: Vec<ReviewDone>,
+}
+
+/// How many reviewers' use is kept apart, and how many reviews' ends.
+pub const REVIEWS_KEPT: usize = 30;
+
+impl Reviews {
+    pub fn is_empty(&self) -> bool {
+        *self == Reviews::default()
+    }
+
+    /// Tokens and USD of all the task's reviews.
+    pub fn total(&self) -> (u64, f64) {
+        self.spent.values().fold(self.older, |(t, c), (tokens, cost)| (t + tokens, c + cost))
+    }
+
+    /// A review asked of question `n`: its use counted from now on.
+    pub fn asked(&mut self, n: u32) {
+        self.runs += 1;
+        self.spent.insert(n, (0, 0.));
+        while self.spent.len() > REVIEWS_KEPT {
+            let Some((&first, &(tokens, cost))) = self.spent.iter().next() else { break };
+            self.spent.remove(&first);
+            self.older = (self.older.0 + tokens, self.older.1 + cost);
+        }
+    }
+
+    /// One more said, the oldest making room.
+    pub fn ended(&mut self, done: ReviewDone) {
+        self.done.push(done);
+        let over = self.done.len().saturating_sub(REVIEWS_KEPT);
+        self.done.drain(..over);
+    }
+}
+
+/// What a review read and what its reviewer said of it.
+#[derive(Serialize, Deserialize, Default, Clone, PartialEq, Debug)]
+#[serde(default)]
+pub struct ReviewDone {
+    /// Unix seconds.
+    pub at: u64,
+    /// What it read: "Step 2: ...", "The last turn", "Before a push".
+    pub what: String,
+    /// approve or changes; empty when it said none.
+    pub verdict: String,
+    pub summary: String,
+    /// The files in the order to read the change, as it advised.
+    pub reading_order: Vec<String>,
+    pub findings: u32,
+    pub question: u32,
+}
 
 impl TaskSession {
     /// Its agent is not running (paused, or the task not open when the app

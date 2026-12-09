@@ -11,7 +11,7 @@ impl TaskView {
     /// The tabs and panels, to open the same way after a restart.
     pub fn session(&self, cx: &App) -> crate::state::TaskSession {
         if let Some(session) = &self.restoring {
-            return crate::state::TaskSession { kept: self.kept.clone(), results_seen: self.results_since, steps: self.steps.clone(), ..session.clone() };
+            return crate::state::TaskSession { kept: self.kept.clone(), results_seen: self.results_since, steps: self.steps.clone(), reviews: self.reviews.clone(), ..session.clone() };
         }
         use crate::state::{TabSession, TaskSession};
         let rel = |path: &std::path::Path| {
@@ -60,7 +60,7 @@ impl TaskView {
                         s.path = Some(rel(&view.read(cx).path));
                     }
                     // Asked for once: the restart opens without it.
-                    TabKind::Diff(_) | TabKind::ServerLog(_) | TabKind::Resources(_) => s.kind = "diff".into(),
+                    TabKind::Diff(_) | TabKind::ServerLog(_) | TabKind::Resources(_) | TabKind::Insights(_) => s.kind = "diff".into(),
                     TabKind::Browser(view) => {
                         // A tab of the user's browser: opened again in the browser of the project's space then.
                         s.kind = if view.read(cx).is_user() { "user-browser" } else { "browser" }.into();
@@ -89,6 +89,7 @@ impl TaskView {
             kept: self.kept.clone(),
             results_seen: self.results_since,
             steps: self.steps.clone(),
+            reviews: self.reviews.clone(),
             side_panel: self.side[0].map_or(0, |pane| pane as u8),
             side_closed: self.side[0].is_none(),
             side_below: self.side[1].map(|pane| pane as u8),
@@ -100,6 +101,7 @@ impl TaskView {
     pub fn restore(&mut self, session: &crate::state::TaskSession, window: &mut Window, cx: &mut Context<Self>) {
         self.kept = session.kept.clone();
         self.steps = session.steps.clone();
+        self.reviews = session.reviews.clone();
         self.check_kept(cx);
         // What the agent wrote while the window was closed.
         if session.results_seen > 0 {
