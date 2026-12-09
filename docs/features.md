@@ -745,6 +745,15 @@ itself closes when the next one starts.
   its own marks, and Mark all viewed marks every file at once. ▾ beside
   Branch is typed into, other tasks' branches first; the branch picked is
   kept with the task.
+- By commit, beside Branch: the branch's own commits since its base, one at
+  a time, each against the commit before it, with its whole message over the
+  diff. ◀ ▶ (or `[` and `]`, which step By step too) go to the commits before
+  and after, ▾ lists them all, typed into. Viewed marks are kept by commit,
+  and a commit whose every file is viewed says so in the head and in the
+  list. The one shown stays shown when new commits come. A review comment
+  made there tells the agent which commit its lines are of. In History a
+  line marks where the branch's own commits end, and Review by commit on one
+  of them opens it here.
 - A task follows its branch: renamed (`git branch -m`) or grown into a new
   one by its agent, the new name is the task's. Left on another branch that
   was there before, or detached, the task says so once its agent's turn is

@@ -257,18 +257,7 @@ impl TaskView {
                     return;
                 }
                 let viewed = std::mem::take(&mut t.step_shown.viewed);
-                t.step_shown = match parsed {
-                    Some(p) => StepShown {
-                        ix: Some(ix),
-                        tree,
-                        files: p.files,
-                        lines: Rc::new(p.first_lines),
-                        hunks: Rc::new(p.hunks),
-                        keys: Rc::new(p.hashes.into_iter().map(|(path, hash)| (path, hash | 1)).collect()),
-                        viewed,
-                    },
-                    None => StepShown { ix: Some(ix), tree, viewed, ..Default::default() },
-                };
+                t.step_shown = StepShown::of_parsed(ix, tree, parsed, viewed);
                 // A file viewed in a step stays viewed there while its diff is the same.
                 let keys = t.step_shown.keys.clone();
                 t.step_shown.viewed.retain(|path, hash| keys.get(path) == Some(hash));
@@ -601,6 +590,24 @@ pub struct StepShown {
     pub keys: Rc<HashMap<String, u64>>,
     /// Files marked viewed in it.
     pub viewed: BTreeMap<String, u64>,
+}
+
+impl StepShown {
+    /// What `ix` shows of its patch, the files viewed in it kept.
+    pub(super) fn of_parsed(ix: usize, tree: String, parsed: Option<ParsedPatch>, viewed: BTreeMap<String, u64>) -> Self {
+        match parsed {
+            Some(p) => StepShown {
+                ix: Some(ix),
+                tree,
+                files: p.files,
+                lines: Rc::new(p.first_lines),
+                hunks: Rc::new(p.hunks),
+                keys: Rc::new(p.hashes.into_iter().map(|(path, hash)| (path, hash | 1)).collect()),
+                viewed,
+            },
+            None => StepShown { ix: Some(ix), tree, viewed, ..Default::default() },
+        }
+    }
 }
 
 impl ChangesView {

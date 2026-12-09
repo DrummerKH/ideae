@@ -536,6 +536,7 @@ impl TaskView {
             DiffScope::Uncommitted => self.files.iter().find(|f| f.path.as_ref() == path).map(|f| f.hash),
             DiffScope::Branch => self.branch_keys.get(path).copied(),
             DiffScope::Step => self.step_shown.keys.get(path).copied(),
+            DiffScope::Commit => self.commit_shown.keys.get(path).copied(),
         }
     }
 
@@ -544,6 +545,7 @@ impl TaskView {
             DiffScope::Uncommitted => &self.viewed,
             DiffScope::Branch => &self.branch_viewed,
             DiffScope::Step => &self.step_shown.viewed,
+            DiffScope::Commit => &self.commit_shown.viewed,
         }
     }
 
@@ -552,6 +554,7 @@ impl TaskView {
             DiffScope::Uncommitted => &mut self.viewed,
             DiffScope::Branch => &mut self.branch_viewed,
             DiffScope::Step => &mut self.step_shown.viewed,
+            DiffScope::Commit => &mut self.commit_shown.viewed,
         }
     }
 
@@ -593,6 +596,7 @@ impl TaskView {
 
     /// Viewed files folded or unfolded, the change kept.
     fn viewed_changed(&mut self, cx: &mut Context<Self>) {
+        self.note_commit_viewed();
         let diff = self.changes.read(cx).diff.clone();
         self.fold_viewed(&diff, cx);
         self.changes.update(cx, |_, cx| cx.notify());

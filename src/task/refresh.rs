@@ -5,6 +5,8 @@ use super::*;
 pub(super) struct MoreAsked {
     pub scope: DiffScope,
     pub base: Option<String>,
+    /// By commit: the commit shown.
+    pub commit: Option<String>,
     pub diff: Entity<DiffState>,
     pub path: SharedString,
     pub line: usize,
@@ -60,6 +62,7 @@ impl TaskView {
         if parsed.is_none() && !shared && !base_changed {
             return;
         }
+        self.branch_gen += 1;
         let paths = |files: &[DiffFile]| Rc::new(files.iter().map(|f| f.path().to_string()).filter(|path| !git::is_lockfile(path)).collect());
         if shared {
             self.branch_paths = paths(&self.uncommitted_diff);
@@ -77,6 +80,7 @@ impl TaskView {
         self.branch_viewed.retain(|path, _| keys.contains_key(path));
         self.changes.update(cx, |c, _| c.base = base);
         self.refresh_scope(DiffScope::Branch, cx);
+        self.sync_commits(cx);
     }
 
     /// A file of Changes with all of itself around its changes, for the
@@ -85,7 +89,7 @@ impl TaskView {
     /// the file changed meanwhile: the lines read are of before; nor when it is
     /// too large to open whole, which is said.
     pub(super) fn more_context(&mut self, asked: MoreAsked, window: &mut Window, cx: &mut Context<Self>) {
-        let MoreAsked { scope, base, diff, path, line, how } = asked;
+        let MoreAsked { scope, base, commit, diff, path, line, how } = asked;
         let Some(shown) = diff.read(cx).files().iter().find(|f| *f.path() == path).cloned() else { return };
         let Some(key) = diff.read(cx).file_key(&path) else { return };
         // A renamed file's patch is of both its names.
@@ -93,18 +97,19 @@ impl TaskView {
         if let Some(old) = shown.original_path().filter(|old| **old != path) {
             paths.insert(0, old.to_string());
         }
-        let (root, wanted) = (self.root.clone(), path.clone());
+        let (root, wanted, asked_commit) = (self.root.clone(), path.clone(), commit.clone());
         cx.spawn_in(window, async move |this, cx| {
             let whole = cx
                 .background_spawn(async move {
-                    let rev = match scope {
-                        DiffScope::Uncommitted => "HEAD".to_string(),
-                        DiffScope::Branch => git::fork_of(&root, base.as_deref()?)?,
+                    let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+                    let whole = match scope {
+                        DiffScope::Uncommitted => git::whole_file_patch(&root, "HEAD", &paths)?,
+                        DiffScope::Branch => git::whole_file_patch(&root, &git::fork_of(&root, base.as_deref()?)?, &paths)?,
+                        DiffScope::Commit => git::whole_commit_file_patch(&root, commit.as_deref()?, &paths)?,
                         // A step's newer side is a tree of then, not the worktree.
                         DiffScope::Step => return None,
                     };
-                    let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
-                    match git::whole_file_patch(&root, &rev, &paths)? {
+                    match whole {
                         git::Whole::Patch(patch) => DiffFile::parse(&patch).ok()?.into_iter().find(|f| *f.path() == wanted).map(Ok),
                         git::Whole::TooLarge(bytes) => Some(Err(bytes)),
                     }
@@ -125,7 +130,7 @@ impl TaskView {
             };
             let _ = this.update(cx, |this, cx| {
                 // Another scope turned to meanwhile shows other files.
-                if this.changes.read(cx).scope != scope {
+                if this.changes.read(cx).scope != scope || (scope == DiffScope::Commit && Some(&this.commit_shown.tree) != asked_commit.as_ref()) {
                     return;
                 }
                 diff.update(cx, |d, cx| {
@@ -145,6 +150,7 @@ impl TaskView {
             DiffScope::Uncommitted => (&self.uncommitted_diff, &self.uncommitted_lines, &self.uncommitted_hunks, &self.uncommitted_keys),
             DiffScope::Branch => (&self.branch_diff, &self.branch_lines, &self.branch_hunks, &self.branch_keys),
             DiffScope::Step => (&self.step_shown.files, &self.step_shown.lines, &self.step_shown.hunks, &self.step_shown.keys),
+            DiffScope::Commit => (&self.commit_shown.files, &self.commit_shown.lines, &self.commit_shown.hunks, &self.commit_shown.keys),
         };
         Scoped { files: files.clone(), lines: lines.clone(), hunks: hunks.clone(), keys: keys.clone() }
     }
@@ -369,6 +375,7 @@ impl TaskView {
             }
         }
         self.branch_info = info;
+        self.sync_commits(cx);
         // Pushed meanwhile: what is pushed is not amended.
         if !self.can_amend() {
             self.amend = None;

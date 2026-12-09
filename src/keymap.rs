@@ -124,6 +124,8 @@ pub static SHORTCUTS: &[Shortcut] = &[
     shortcut!("review_revert", "Revert the change", "r", Review, task::RevertChange),
     shortcut!("review_comment", "Comment on the change", "c", Review, task::CommentOnChange),
     shortcut!("review_open_file", "Open the file at the line", "f4", Review, task::JumpToSource),
+    shortcut!("review_next_piece", "Next commit or step", "]", Review, task::NextPiece),
+    shortcut!("review_prev_piece", "Previous commit or step", "[", Review, task::PrevPiece),
     shortcut!("copy_reference", "Copy reference (path:line)", "ctrl-alt-shift-c", Editor, task::CopyReference),
     shortcut!("bookmark", "Toggle bookmark", "f11", Editor, task::ToggleBookmark),
     shortcut!("bookmarks", "Bookmarks", "shift-f11", NotInTerminal, task::ShowBookmarks),

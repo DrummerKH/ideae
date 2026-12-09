@@ -1,4 +1,4 @@
-use std::{path::PathBuf, rc::Rc};
+use std::{collections::HashSet, path::PathBuf, rc::Rc};
 
 use gpui_kit::component::{
     ActiveTheme as _, Selectable as _, Sizable as _, StyledExt as _,
@@ -97,6 +97,10 @@ pub struct HistoryView {
     containing: Option<(String, Rc<Vec<String>>)>,
     containing_open: bool,
     _containing: Task<()>,
+    /// The branch's own commits, since it left its base (the task's By commit).
+    own: HashSet<String>,
+    /// The first commit of the list that is not one of them: a line over it.
+    pub(crate) edge: Option<usize>,
 }
 
 /// What the field over the list takes, outside the graph.
@@ -153,7 +157,30 @@ impl HistoryView {
             containing: None,
             containing_open: false,
             _containing: Task::ready(()),
+            own: HashSet::new(),
+            edge: None,
         }
+    }
+
+    /// The branch's own commits, read again by the task.
+    pub fn set_own(&mut self, own: HashSet<String>, cx: &mut Context<Self>) {
+        if self.own != own {
+            self.own = own;
+            self.mark_edge();
+            cx.notify();
+        }
+    }
+
+    /// Where the branch's own commits end, in its own history alone.
+    fn mark_edge(&mut self) {
+        let own_history = self.rev.is_empty() && self.graph.is_none() && !self.own.is_empty();
+        // After the first of its own: a commit brought from elsewhere may be first.
+        self.edge = own_history
+            .then(|| {
+                let first = self.commits.iter().position(|c| self.own.contains(&c.hash))?;
+                self.commits.iter().skip(first).position(|c| !self.own.contains(&c.hash)).map(|k| first + k)
+            })
+            .flatten();
     }
 
     /// Reloads the list when HEAD moved since the last load.
@@ -325,6 +352,7 @@ impl HistoryView {
             }
         }
         self.commits = Rc::new(commits);
+        self.mark_edge();
         let ix = selected_hash
             .and_then(|h| self.commits.iter().position(|c| c.hash == h))
             .or((!self.commits.is_empty()).then_some(0));
@@ -534,6 +562,7 @@ impl HistoryView {
         let found = self.graph.as_ref().and_then(|g| g.found.clone());
         let palette = palette(cx);
         let cards = crate::style::look().cards;
+        let (edge, accent) = (self.edge.filter(|_| graph.is_none()), cx.theme().primary.opacity(0.6));
         v_flex()
             .map(|list| match graph {
                 // The graph is a table: it takes most of the width.
@@ -662,8 +691,10 @@ impl HistoryView {
                                         let dim = found.as_ref().is_some_and(|f| f.binary_search(&ix).is_err());
                                         return commit_menu(ix, commit, graph_row(ix, commit, row, *lanes, palette, selected == Some(ix), dim, jump, owner, cx));
                                     }
+                                    // Over the first commit the branch did not make: where it left its base. Drawn over the row, which keeps its height.
+                                    let edge_line = (edge == Some(ix)).then(|| div().id("history-base-edge").test_support().absolute().top_0().left_0().right_0().h(px(2.)).bg(accent));
                                     if cards {
-                                        return commit_menu(ix, commit, air_card(ix, commit, selected == Some(ix), owner, cx));
+                                        return div().relative().w_full().child(commit_menu(ix, commit, air_card(ix, commit, selected == Some(ix), owner, cx))).children(edge_line).into_any_element();
                                     }
                                     let item = ListItem::new(ix)
                                         .selected(selected == Some(ix))
@@ -702,7 +733,7 @@ impl HistoryView {
                                             let _ = owner.update(cx, |this, cx| this.select(ix, cx));
                                         })
                                         .into_any_element();
-                                    commit_menu(ix, commit, item)
+                                    div().relative().w_full().child(commit_menu(ix, commit, item)).children(edge_line).into_any_element()
                                 })
                                 .collect()
                         })
@@ -866,6 +897,13 @@ impl Render for HistoryView {
                                         .gap_x_1()
                                         .ml(px(-6.))
                                         .child(crate::task::files_button("commit-files").xsmall())
+                                        .when(self.own.contains(&c.hash), |row| {
+                                            let (task, hash) = (self.task.clone(), c.hash.clone());
+                                            row.child(Button::new("commit-review").xsmall().ghost().label("Review by commit").tooltip("This commit in Changes, By commit: the branch's own one at a time").on_click(move |_, window, cx| {
+                                                let hash = hash.clone();
+                                                let _ = task.update(cx, |t, cx| t.review_commit(&hash, window, cx));
+                                            }))
+                                        })
                                         .children([("commit-pick", "Cherry-pick", "Take this commit into the task's branch", 0), ("commit-revert", "Revert", "Commit the opposite of this commit", 1), ("commit-task", "New task from here", "A task in a worktree of its own, starting at this commit", 2)].map(
                                             |(id, label, tip, what)| {
                                                 let (task, hash) = (self.task.clone(), c.hash.clone());

@@ -11,6 +11,16 @@ pub enum DiffScope {
     /// One step of its agent's plan: the worktree when it was done against
     /// the step before (steps.rs).
     Step,
+    /// One commit of the branch's own, against its first parent (by_commit.rs).
+    Commit,
+}
+
+impl DiffScope {
+    /// A diff of then, not of the worktree: nothing in it is staged, reverted
+    /// or looked up on disk.
+    pub fn of_then(self) -> bool {
+        matches!(self, DiffScope::Step | DiffScope::Commit)
+    }
 }
 
 pub struct ChangesView {
@@ -56,9 +66,15 @@ pub struct ChangesView {
     pub(super) review_change: Option<(u32, bool)>,
     /// The step By step shows, of the task's steps done.
     pub(super) step: usize,
+    /// The commit By commit shows, of the branch's own, oldest first.
+    pub(super) commit: usize,
+    /// The list of them in its head: typed into as it opens.
+    pub(super) commit_pick: Entity<gpui_kit::component::command::CommandState>,
+    /// The commit whose whole message is shown over its diff, not its first lines.
+    pub(super) commit_body_open: Option<String>,
 }
 
-actions!(ideae_review, [NextChange, PrevChange, NextChangedFile, PrevChangedFile, ToggleFileViewed, StageChange, RevertChange, CommentOnChange, JumpToSource]);
+actions!(ideae_review, [NextChange, PrevChange, NextChangedFile, PrevChangedFile, ToggleFileViewed, StageChange, RevertChange, CommentOnChange, JumpToSource, NextPiece, PrevPiece]);
 
 /// The most of a file read for where the pieces of its diff are.
 const STRUCTURE_MOST: usize = 2 << 20;
@@ -172,7 +188,8 @@ impl ChangesView {
             // More of a file than its patch has: the task reads the whole of it.
             // Handed what it needs: this view is being updated, the task cannot read it.
             DiffEvent::MoreContext { path, line, how } => {
-                let asked = super::refresh::MoreAsked { scope: this.scope, base: this.base.clone(), diff: this.diff.clone(), path: path.clone(), line: *line, how: *how };
+                let commit = (this.scope == DiffScope::Commit).then(|| this.task.upgrade().map(|t| t.read(cx).commit_shown.tree.clone())).flatten().filter(|hash| !hash.is_empty());
+                let asked = super::refresh::MoreAsked { scope: this.scope, base: this.base.clone(), commit, diff: this.diff.clone(), path: path.clone(), line: *line, how: *how };
                 let _ = this.task.update(cx, |t, cx| t.more_context(asked, window, cx));
             }
             // Not cleared on SelectionChanged(None): pressing the Open button
@@ -181,6 +198,7 @@ impl ChangesView {
         })
         .detach();
         let base_pick = cx.new(|cx| gpui_kit::component::command::CommandState::new(window, cx));
+        let commit_pick = cx.new(|cx| gpui_kit::component::command::CommandState::new(window, cx));
         Self {
             insets: std::cell::Cell::new((px(16.), px(16.))),
             root,
@@ -203,6 +221,9 @@ impl ChangesView {
             review_file: None,
             review_change: None,
             step: 0,
+            commit: 0,
+            commit_pick,
+            commit_body_open: None,
             pr_threads: Rc::default(),
         }
     }
@@ -235,7 +256,15 @@ impl ChangesView {
                 code = self.selected_code.clone();
             }
         }
-        if code.is_empty() && modified {
+        // A diff of then: its lines are in it, the file on disk is another.
+        if code.is_empty() && self.scope.of_then() {
+            let (a, b) = (range.start().min(range.end()), range.start().max(range.end()));
+            let side = if modified { DiffSide::Modified } else { DiffSide::Original };
+            if let Some(file) = self.diff.read(cx).files().iter().find(|f| f.path() == range.path()) {
+                code = file.text_for_lines(side, a, b).trim_end_matches(['\n', '\r']).to_string();
+            }
+        }
+        if code.is_empty() && modified && !self.scope.of_then() {
             if let Ok(text) = std::fs::read_to_string(self.root.join(range.path().as_ref())) {
                 let (a, b) = (range.start().min(range.end()), range.start().max(range.end()));
                 code = text.lines().skip(a.saturating_sub(1)).take(b + 1 - a.max(1)).collect::<Vec<_>>().join("\n");
@@ -249,6 +278,7 @@ impl ChangesView {
             path: range.path().to_string(),
             modified_side: modified,
             line: range.end(),
+            commit: self.shown_commit(cx).map(|c| format!("{} {}", c.short, c.subject)).unwrap_or_default(),
             ..Default::default()
         }
     }
@@ -301,7 +331,10 @@ impl ChangesView {
 
     /// The open comments as one message, marked sent; none when none is open.
     fn review_message(&mut self) -> Option<String> {
-        let item = |n: usize, c: &crate::state::ReviewNote| format!("\n{n}. {}\n```{}\n{}\n```\n{}\n", c.location, c.language, c.code.trim_end_matches('\n'), c.text);
+        let item = |n: usize, c: &crate::state::ReviewNote| {
+            let of = if c.commit.is_empty() { String::new() } else { format!(" (as of commit {})", c.commit) };
+            format!("\n{n}. {}{of}\n```{}\n{}\n```\n{}\n", c.location, c.language, c.code.trim_end_matches('\n'), c.text)
+        };
         let (new, again): (Vec<&crate::state::ReviewNote>, Vec<&crate::state::ReviewNote>) = self.review.iter().filter(|c| c.open()).partition(|c| c.sent == 0);
         if new.is_empty() && again.is_empty() {
             return None;
@@ -410,6 +443,15 @@ impl ChangesView {
             .tooltip("The diff of each step its agent marked done in its plan, one after another")
             .selected(self.scope == DiffScope::Step)
             .on_click(cx.listener(|this, _, _, cx| this.set_scope(DiffScope::Step, cx)));
+        let commits = self.task.upgrade().map_or(0, |t| t.read(cx).branch_commits.list.len());
+        let by_commit = Button::new("scope-commit")
+            .small()
+            .ghost()
+            .disabled(commits == 0)
+            .label(if commits == 0 { "By commit".to_string() } else { format!("By commit ({commits})") })
+            .tooltip("The branch's own commits, since it left its base, one at a time")
+            .selected(self.scope == DiffScope::Commit)
+            .on_click(cx.listener(|this, _, _, cx| this.set_scope(DiffScope::Commit, cx)));
         let base_pick = self.render_base_pick(cx).into_any_element();
         // Both named, the one in use lit: one word alone read as a label, not as a switch.
         let modes = [("mode-split", "Split", DiffMode::Split, "Old and new side by side"), ("mode-unified", "Unified", DiffMode::Unified, "Old and new one under the other")].map(|(id, label, to, tip)| {
@@ -495,7 +537,7 @@ impl ChangesView {
                 .px(px(8.))
                 .py(px(2.))
                 .child(files_button("changes-files"))
-                .child(group().child(uncommitted).child(h_flex().child(branch).child(base_pick)).child(by_step))
+                .child(group().child(uncommitted).child(h_flex().child(branch).child(base_pick)).child(by_commit).child(by_step))
                 .child(group().children(modes))
                 .child(group().child(whitespace_button("changes-whitespace")))
                 // The commands at the end, as far right as the line goes; on a line of their own when it is narrow.
@@ -515,7 +557,7 @@ impl ChangesView {
             .border_b_1()
             .border_color(cx.theme().border)
             .child(files_button("changes-files"))
-            .child(group().child(uncommitted).child(branch).child(base_pick).child(by_step))
+            .child(group().child(uncommitted).child(branch).child(base_pick).child(by_commit).child(by_step))
             .child(group().children(modes))
             .child(whitespace_button("changes-whitespace"))
             .child(h_flex().ml_auto().gap_1().items_center().children(folds).child(all_viewed).child(hint).children(threads).children(self.render_post_review(request_open)).children(open_at))
@@ -880,6 +922,7 @@ impl ChangesView {
         let diff = self.diff.clone();
         let task = self.task.clone();
         let step = (scope == DiffScope::Step).then_some(self.step);
+        let commit = (scope == DiffScope::Commit).then_some(self.commit);
         cx.defer(move |cx| {
             let _ = task.update(cx, |task, cx| {
                 task.folded_viewed.clear();
@@ -887,6 +930,9 @@ impl ChangesView {
                 // Its diff read when it is first asked for.
                 if let Some(step) = step {
                     task.load_step(step, cx);
+                }
+                if let Some(commit) = commit {
+                    task.load_commit(commit, cx);
                 }
             });
         });
@@ -1090,7 +1136,7 @@ impl ChangesView {
 
     fn act_on_change(&mut self, revert: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(hunk) = self.review_hunk(cx) else { return };
-        if !revert && self.scope != DiffScope::Uncommitted || self.scope == DiffScope::Step {
+        if !revert && self.scope != DiffScope::Uncommitted || self.scope.of_then() {
             return;
         }
         let staged = self.staged.contains(&staged_key(&hunk.path, &hunk.changes));
@@ -1132,6 +1178,7 @@ impl Render for ChangesView {
             // Air: the toolbar is the head of its tab, in the pane's card (`render_head`).
             .when(!look.tab_heads, |view| view.child(self.render_toolbar(mode, request_open, cx)).children(self.render_review(cx)))
             .when(self.scope == DiffScope::Step, |view| view.children(self.render_step_head(cx)))
+            .when(self.scope == DiffScope::Commit, |view| view.children(self.render_commit_head(cx)))
             .child(div().id("changes-diff").key_context("Changes").relative().flex_1().min_h_0()
                 .when(self.outdated, |this| this.opacity(0.5))
                 // Air: the files' frames off the edges, as far as the pane's card is, as the sidebar's blocks are off its edge.
@@ -1146,6 +1193,8 @@ impl Render for ChangesView {
                 .on_action(cx.listener(|this, _: &RevertChange, window, cx| this.act_on_change(true, window, cx)))
                 .on_action(cx.listener(|this, _: &CommentOnChange, window, cx| this.comment_on_change(window, cx)))
                 .on_action(cx.listener(|this, _: &JumpToSource, window, cx| this.jump_to_source(window, cx)))
+                .on_action(cx.listener(|this, _: &NextPiece, _, cx| this.step_piece(true, cx)))
+                .on_action(cx.listener(|this, _: &PrevPiece, _, cx| this.step_piece(false, cx)))
                 .on_action(cx.listener(|this, _: &SendDiffToAgent, window, cx| this.send_selection(window, cx)))
                 .on_action(cx.listener(|this, _: &CommentOnDiff, window, cx| this.comment_selection(window, cx)))
                 .context_menu(|menu, _, _| {
@@ -1164,9 +1213,16 @@ impl Render for ChangesView {
                             DiffScope::Uncommitted => "No uncommitted changes",
                             DiffScope::Branch => "The branch changes nothing",
                             DiffScope::Step => "No step chosen, or it changed nothing",
+                            DiffScope::Commit => "No commit chosen, or it changed nothing",
                         })
                 } else {
                     let notes = Rc::new(self.review.clone());
+                    // A note made By commit is on that commit's lines: shown there alone, and only those there.
+                    let of_commit = self.shown_commit(cx).map(|c| format!("{} {}", c.short, c.subject));
+                    let here = move |n: &crate::state::ReviewNote| match &of_commit {
+                        Some(commit) => n.commit == *commit,
+                        None => n.commit.is_empty(),
+                    };
                     let (threads, thread_task) = (self.pr_threads.clone(), self.task.clone());
                     let view = cx.weak_entity();
                     let add_view = cx.weak_entity();
@@ -1185,6 +1241,7 @@ impl Render for ChangesView {
                                 notes
                                     .iter()
                                     .enumerate()
+                                    .filter(|(_, n)| here(n))
                                     .map(|(i, n)| {
                                         DiffAnnotation::line(("review-note", i), note_at(n))
                                     })
@@ -1292,7 +1349,7 @@ impl Render for ChangesView {
                             .render_header_status({
                                 let task = self.task.clone();
                                 // A step's files are of then: what git says of them now is not.
-                                let now = self.scope != DiffScope::Step;
+                                let now = !self.scope.of_then();
                                 move |file, _, cx| {
                                     let task = task.upgrade().filter(|_| now)?;
                                     let untracked = task.read(cx).file_states.get(file.path().as_ref()).is_some_and(|s| s.change == git::Change::Untracked);
@@ -1302,7 +1359,7 @@ impl Render for ChangesView {
                             // What can be done with each change alone, on the row of its hunk.
                             .render_hunk_suffix({
                                 // A step's changes are of then: none is reverted or staged from here.
-                                let then = self.scope == DiffScope::Step;
+                                let then = self.scope.of_then();
                                 let (hunks, hunks_of, task, in_index) = (if then { Rc::default() } else { self.hunks.clone() }, if then { Rc::default() } else { self.hunks_of.clone() }, self.task.clone(), self.staged.clone());
                                 move |file, original, modified, _, _| hunk_actions(file, original, modified, &hunks, &hunks_of, &task, &in_index, staging)
                             })

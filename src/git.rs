@@ -354,6 +354,25 @@ pub fn whole_file_patch(root: &Path, rev: &str, paths: &[&str]) -> Option<Whole>
     git(root, &args).map(Whole::Patch)
 }
 
+/// The same for a commit's diff against its first parent: what the file was
+/// on both sides of it, not the worktree.
+pub fn whole_commit_file_patch(root: &Path, hash: &str, paths: &[&str]) -> Option<Whole> {
+    let (before, now) = (*paths.first()?, *paths.last()?);
+    let size = |spec: String| git(root, &["cat-file", "-s", &spec]).and_then(|size| size.trim().parse::<u64>().ok()).unwrap_or(0);
+    let larger = size(format!("{hash}^:{before}")).max(size(format!("{hash}:{now}")));
+    if larger > WHOLE_FILE_BYTES {
+        return Some(Whole::TooLarge(larger));
+    }
+    // A commit of no parent: against the empty tree.
+    let parent = git(root, &["rev-parse", "--verify", "-q", &format!("{hash}^")]).map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).unwrap_or_else(|| EMPTY_TREE.to_string());
+    let mut args = vec!["--literal-pathspecs", "diff", parent.as_str(), hash];
+    args.extend(diff_args());
+    args.push("--unified=100000000");
+    args.push("--");
+    args.extend_from_slice(paths);
+    git(root, &args).map(Whole::Patch)
+}
+
 /// The most of a file, on either side of its diff, Changes opens whole: past it (a generated file, a lock file, a
 /// bundle), a few lines more would read and draw all of it.
 pub const WHOLE_FILE_BYTES: u64 = 1024 * 1024;

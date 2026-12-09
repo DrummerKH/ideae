@@ -216,6 +216,9 @@ pub struct ReviewNote {
     /// until you keep it (or it went back to the agent by itself).
     #[serde(skip_serializing_if = "is_zero")]
     pub proposed: bool,
+    /// Made By commit: the commit its lines are of, "a1b2c3d Its subject".
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub commit: String,
 }
 
 impl ReviewNote {

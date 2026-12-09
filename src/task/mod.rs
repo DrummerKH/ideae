@@ -109,6 +109,7 @@ mod sql_grid;
 mod sql_schema;
 pub(crate) use preview::{ink, rasterize as rasterize_svg};
 mod changes;
+mod by_commit;
 mod session;
 mod change_tree;
 mod services;
@@ -630,6 +631,11 @@ pub struct TaskView {
     pub reviews: crate::state::Reviews,
     /// The step Changes shows By step, its diff (steps.rs).
     pub(super) step_shown: steps::StepShown,
+    /// The branch's own commits, and the one Changes shows By commit (by_commit.rs).
+    pub(super) branch_commits: by_commit::BranchCommits,
+    /// Counts the branch's diffs read: one moved base and another see it change.
+    pub(super) branch_gen: u64,
+    pub(super) commit_shown: steps::StepShown,
     /// Since when `.ideae/out/` was last looked at for what the agent made
     /// (seconds since the epoch): files newer than this are its results.
     results_since: u64,
@@ -1181,6 +1187,9 @@ impl TaskView {
             reviewer: Default::default(),
             reviews: Default::default(),
             step_shown: Default::default(),
+            branch_commits: Default::default(),
+            branch_gen: 0,
+            commit_shown: Default::default(),
             kept_gone: HashSet::new(),
             kept_wanted: None,
             _kept_check: Task::ready(()),
@@ -4641,6 +4650,126 @@ mod viewed_tests {
     /// Reviewing a branch: its files have Viewed in its own diff, marked by
     /// that diff and apart from the uncommitted changes; a new commit to one
     /// unmarks it.
+    /// By commit: the branch's own commits since its base, oldest first, each
+    /// its own diff; viewed marks kept by commit; the one shown kept by its
+    /// hash when a new commit comes; History lined where they end.
+    #[gpui_kit::test]
+    fn a_branch_is_read_by_commit(cx: &mut TestAppContext) {
+        let _one = crate::workspace::variants::tests::ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
+        cx.executor().allow_parking();
+        let dir = std::env::temp_dir().join(format!("ideae-by-commit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sh = |script: &str| assert!(std::process::Command::new("bash").arg("-ec").arg(script).current_dir(&dir).status().unwrap().success(), "{script}");
+        sh("git init -q --bare -b main remote.git
+            git clone -q remote.git repo 2>/dev/null; cd repo; git config user.email t@t; git config user.name t
+            echo one > f.txt; git add f.txt; git commit -qm base; git push -q origin main 2>/dev/null
+            git checkout -q -b DEV-8; echo a > a.txt; git add a.txt; git commit -qm 'Add a'
+            printf 'bü\\nb2\\n' > b.txt; git add b.txt; git commit -qm 'Add b' -m 'Why b: ünïcode reasons'");
+        let repo = dir.join("repo").canonicalize().unwrap();
+        // SAFETY: set before anything of the app reads them, one window at a time.
+        unsafe {
+            std::env::set_var("IDEAE_STATE", dir.join("state.json"));
+            std::env::set_var("IDEAE_NO_DAEMON", "1");
+        }
+        let saved = State { projects: vec![ProjectState { path: repo.clone(), ..Default::default() }], ..Default::default() };
+        std::fs::write(dir.join("state.json"), serde_json::to_string(&saved).unwrap()).unwrap();
+        crate::state::set_settings(crate::state::Settings { notifications: false, pr_status: false, ..Default::default() });
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            gpui_cn::init(cx);
+            crate::theme::init(cx);
+        });
+        let (handle, workspace) = cx.update(|cx| {
+            let bounds = Bounds { origin: Point::default(), size: size(px(1300.), px(800.)) };
+            let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
+            gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(Vec::new(), Some(None), None, window, cx))).expect("a test window")
+        });
+        cx.update_window(handle.into(), |_, window, cx| workspace.update(cx, |w, cx| w.open_main(0, window, cx))).unwrap();
+        cx.run_until_parked();
+        let task: Entity<TaskView> = workspace.update(cx, |w, _| w.active_view().expect("the checkout in view"));
+        cx.update_window(handle.into(), |_, window, cx| task.update(cx, |t, cx| t.show_tab(|k| matches!(k, TabKind::Changes), window, cx))).unwrap();
+        let wait = |cx: &mut TestAppContext, what: &str, done: &dyn Fn(&mut TestAppContext) -> bool| {
+            for _ in 0..1000 {
+                cx.run_until_parked();
+                if done(cx) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                cx.executor().advance_clock(std::time::Duration::from_millis(10));
+            }
+            panic!("waited in vain for {what}");
+        };
+        let subjects = |cx: &mut TestAppContext| task.read_with(cx, |t, _| t.branch_commits.list.iter().map(|c| c.subject.clone()).collect::<Vec<_>>());
+        wait(cx, "the branch's commits", &|cx| subjects(cx).len() == 2);
+        assert_eq!(subjects(cx), ["Add a", "Add b"], "its own alone, oldest first");
+        let changes = task.read_with(cx, |t, _| t.changes.clone());
+        let shown = |cx: &mut TestAppContext| cx.update(|cx| changes.read(cx).diff.read(cx).files().iter().map(|f| f.path().to_string()).collect::<Vec<_>>());
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click("scope-commit", cx);
+        })
+        .unwrap();
+        wait(cx, "the first commit's diff", &|cx| shown(cx) == ["a.txt"]);
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("changes-commit-head").is_some(), "its head over the diff");
+            window.click("viewed-a.txt", cx);
+        })
+        .unwrap();
+        wait(cx, "a.txt viewed in it", &|cx| task.read_with(cx, |t, _| t.viewed_in(DiffScope::Commit, "a.txt")));
+        let first = task.read_with(cx, |t, _| t.branch_commits.list[0].hash.clone());
+        assert!(task.read_with(cx, |t, _| t.branch_commits.done.contains(&first)), "all its files viewed: the commit is");
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("commit-viewed").is_some(), "said in its head");
+            window.click("commit-next", cx);
+        })
+        .unwrap();
+        wait(cx, "the second commit's diff", &|cx| shown(cx) == ["b.txt"]);
+        let body = task.read_with(cx, |t, _| t.branch_commits.body.as_ref().map(|(_, lines)| lines.join("\n")));
+        assert_eq!(body.as_deref(), Some("Why b: ünïcode reasons"), "its message past the subject");
+        let note = cx.update(|cx| {
+            let range = gpui_kit::component::diff::DiffLineRange::new("b.txt", gpui_kit::component::diff::DiffSide::Modified, 1, 1);
+            changes.read(cx).note_for(&range, cx)
+        });
+        assert!(note.commit.ends_with(" Add b"), "a note made By commit is of it");
+        assert_eq!(note.code, "bü", "its lines from the commit's diff, not from disk");
+        cx.update(|cx| changes.update(cx, |c, cx| c.step_piece(false, cx)));
+        wait(cx, "`[`: the first again", &|cx| shown(cx) == ["a.txt"]);
+        cx.update(|cx| changes.update(cx, |c, cx| c.step_piece(true, cx)));
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click("commit-prev", cx);
+        })
+        .unwrap();
+        wait(cx, "the first one again", &|cx| shown(cx) == ["a.txt"]);
+        assert!(task.read_with(cx, |t, _| t.viewed_in(DiffScope::Commit, "a.txt")), "still viewed there");
+
+        // A new commit: the one read stays the one shown.
+        sh("cd repo; echo c > c.txt; git add c.txt; git commit -qm 'Add c'");
+        task.read_with(cx, |t, _| { let _ = t.refresh_tx.try_send(()); });
+        wait(cx, "three commits", &|cx| subjects(cx).len() == 3);
+        cx.run_until_parked();
+        assert_eq!(changes.read_with(cx, |c, _| c.commit), 0);
+        assert_eq!(shown(cx), ["a.txt"]);
+
+        // History: a line over the base, and a commit of its own sent to Changes.
+        cx.update_window(handle.into(), |_, window, cx| {
+            task.update(cx, |t, cx| t.show_tab(|k| matches!(k, TabKind::History), window, cx));
+        })
+        .unwrap();
+        let history = task.read_with(cx, |t, _| t.history.clone());
+        wait(cx, "History's line over the base", &|cx| history.read_with(cx, |h, _| h.edge) == Some(3));
+        let second = task.read_with(cx, |t, _| t.branch_commits.list[1].hash.clone());
+        cx.update_window(handle.into(), |_, window, cx| task.update(cx, |t, cx| t.review_commit(&second, window, cx))).unwrap();
+        wait(cx, "the second commit in Changes", &|cx| shown(cx) == ["b.txt"]);
+
+        task.update(cx, |t, cx| t.shut_down(cx));
+        cx.update_window(handle.into(), |_, window, _| window.remove_window()).ok();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[gpui_kit::test]
     fn a_branch_s_files_are_marked_viewed_in_its_diff(cx: &mut TestAppContext) {
         let _one = crate::workspace::variants::tests::ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());

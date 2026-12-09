@@ -775,6 +775,14 @@ esac
         )
         .unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // A test on another thread that forks while the script is written holds it open for writing until its child
+        // runs its own program: run before then, it is busy (ETXTBSY). Tried until it runs; its line is of no host.
+        for _ in 0..200 {
+            match std::process::Command::new(&script).args(["-", "-", "ready"]).output() {
+                Err(e) if e.raw_os_error() == Some(26) => std::thread::sleep(std::time::Duration::from_millis(5)),
+                _ => break,
+            }
+        }
         let gitlab = |host: &str| GitLab { program: script.display().to_string(), host: host.into(), path: "g/s/a".into() };
         let old = gitlab("old.gitlab.example.com");
         for _ in 0..2 {
