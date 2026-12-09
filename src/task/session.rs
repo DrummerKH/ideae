@@ -11,7 +11,7 @@ impl TaskView {
     /// The tabs and panels, to open the same way after a restart.
     pub fn session(&self, cx: &App) -> crate::state::TaskSession {
         if let Some(session) = &self.restoring {
-            return crate::state::TaskSession { kept: self.kept.clone(), results_seen: self.results_since, ..session.clone() };
+            return crate::state::TaskSession { kept: self.kept.clone(), results_seen: self.results_since, steps: self.steps.clone(), ..session.clone() };
         }
         use crate::state::{TabSession, TaskSession};
         let rel = |path: &std::path::Path| {
@@ -88,6 +88,7 @@ impl TaskView {
             base: self.picked_base(),
             kept: self.kept.clone(),
             results_seen: self.results_since,
+            steps: self.steps.clone(),
             side_panel: self.side[0].map_or(0, |pane| pane as u8),
             side_closed: self.side[0].is_none(),
             side_below: self.side[1].map(|pane| pane as u8),
@@ -98,6 +99,7 @@ impl TaskView {
     /// files are read off the UI thread.
     pub fn restore(&mut self, session: &crate::state::TaskSession, window: &mut Window, cx: &mut Context<Self>) {
         self.kept = session.kept.clone();
+        self.steps = session.steps.clone();
         self.check_kept(cx);
         // What the agent wrote while the window was closed.
         if session.results_seen > 0 {

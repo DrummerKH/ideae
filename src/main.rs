@@ -61,6 +61,7 @@ mod naming;
 mod palette;
 mod pr;
 mod predict;
+mod prompts;
 mod procs;
 mod project_config;
 mod replace;

@@ -19,7 +19,7 @@ const ANSWER_KEPT: usize = 1200;
 
 /// What is done once a question is asked: with its task and its number,
 /// none when it could not be (no agent to ask).
-pub(super) type AskedThen = Box<dyn FnOnce(&mut Workspace, &Path, Option<u32>, &mut Context<Workspace>)>;
+pub(super) type AskedThen = Box<dyn FnOnce(&mut Workspace, &Path, Option<u32>, &mut Window, &mut Context<Workspace>)>;
 
 /// An agent of the project a question can start from.
 #[derive(Clone)]
@@ -92,7 +92,7 @@ impl Workspace {
                 }
                 window.close_dialog(cx);
                 let (profile, source) = (agent.borrow().clone(), source.borrow().clone());
-                let _ = this.update(cx, |this, cx| this.ask(pi, text, profile, source, None, window, cx));
+                let _ = this.update(cx, |this, cx| this.ask(pi, text, profile, source, None, false, window, cx));
             }
         };
         // Runs inside this entity's update, so it cannot go through `submit`.
@@ -104,7 +104,7 @@ impl Workspace {
                 if !text.is_empty() {
                     window.close_dialog(cx);
                     let (profile, source) = (agent.borrow().clone(), source.borrow().clone());
-                    this.ask(pi, text, profile, source, None, window, cx);
+                    this.ask(pi, text, profile, source, None, false, window, cx);
                 }
             }
         };
@@ -158,17 +158,46 @@ impl Workspace {
     /// has the main thread and the question's number once it is asked.
     pub(super) fn ask_for_agent(&mut self, pi: usize, prompt: String, from: Option<&Path>, then: AskedThen, window: &mut Window, cx: &mut Context<Self>) {
         let source = from.and_then(|from| self.question_sources(pi).into_iter().find(|s| s.root == from));
-        self.ask(pi, prompt, String::new(), source, Some(then), window, cx);
+        self.ask(pi, prompt, String::new(), source, Some(then), true, window, cx);
+    }
+
+    /// A question of the task at `path` itself, beside its agent: asked
+    /// by ideae (a review before a push), in view once asked.
+    pub(super) fn ask_in_task(&mut self, path: &Path, prompt: String, title: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((pi, _)) = self.find(path) else { return };
+        let path = path.to_path_buf();
+        cx.spawn_in(window, async move |this, cx| {
+            let reserved = {
+                let task = path.clone();
+                cx.background_spawn(async move { crate::machine::reserve(Some(&task)) }).await
+            };
+            let _ = this.update_in(cx, |this, window, cx| {
+                if let Some(n) = this.ask_now(pi, &path, prompt, String::new(), Given::Nothing, false, reserved, window, cx) {
+                    this.rename_question(&path, n, title, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// A question of the project's main thread going on from another
+    /// agent's conversation (a chat's): in view once asked.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn ask_going_on(&mut self, pi: usize, prompt: String, profile: String, from: Option<(String, PathBuf)>, then: AskedThen, window: &mut Window, cx: &mut Context<Self>) {
+        let source = from.map(|(session, root)| QuestionSource { label: String::new(), profile: profile.clone(), session, root });
+        self.ask(pi, prompt, profile, source, Some(then), false, window, cx);
     }
 
     /// A question of the project's main thread: its agent starts there (the
     /// main thread's own only when it is opened), told `prompt`.
-    fn ask(&mut self, pi: usize, prompt: String, profile: String, source: Option<QuestionSource>, then: Option<AskedThen>, window: &mut Window, cx: &mut Context<Self>) {
+    /// `quiet`: asked by an agent, the window stays on what you look at.
+    #[allow(clippy::too_many_arguments)]
+    fn ask(&mut self, pi: usize, prompt: String, profile: String, source: Option<QuestionSource>, then: Option<AskedThen>, quiet: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(p) = self.projects.get(pi) else { return };
         let path = p.path.clone();
         let Some(ti) = p.tasks.iter().position(|t| t.main) else {
             self.open_main(pi, window, cx);
-            return self.ask(pi, prompt, profile, source, then, window, cx);
+            return self.ask(pi, prompt, profile, source, then, quiet, window, cx);
         };
         let entry = &p.tasks[ti];
         // The first question: the main thread's own session, when its id is
@@ -201,9 +230,9 @@ impl Workspace {
                         view.update(cx, |t, _| t.agent.learned_session(&id));
                     }
                 }
-                let asked = this.ask_now(pi, &path, prompt, profile, given, then.is_some(), reserved, window, cx);
+                let asked = this.ask_now(pi, &path, prompt, profile, given, quiet, reserved, window, cx);
                 if let Some(then) = then {
-                    then(this, &path, asked, cx);
+                    then(this, &path, asked, window, cx);
                 }
             });
         })
@@ -721,7 +750,7 @@ impl Workspace {
 /// A question's session where its agent looks for it in the task's
 /// worktree: Claude Code keeps them by folder; a chat's conversation is the
 /// app's own. What is there already stays. Not for the UI thread.
-fn carry_session(profile: &crate::agents::Profile, from: &Path, to: &Path, session: Option<&str>, tag: Option<&str>) -> Vec<PathBuf> {
+pub(super) fn carry_session(profile: &crate::agents::Profile, from: &Path, to: &Path, session: Option<&str>, tag: Option<&str>) -> Vec<PathBuf> {
     let mut made = Vec::new();
     let mut copy = |from: &Path, to: &Path| {
         if to.exists() {
@@ -839,6 +868,17 @@ pub(super) fn name_ticket(key: &str, said: &str) -> Option<String> {
     ))?;
     let name = name.trim_start_matches(key).trim_start_matches([':', ' ', '-']).to_string();
     (!name.is_empty()).then_some(name)
+}
+
+/// A chat's name: what it is about, from what was asked and answered in
+/// its first turn. Not on the UI thread.
+pub(super) fn name_chat(asked: &str, said: &str) -> Option<String> {
+    quick_title(format!(
+        "Give a title of at most six words for the conversation below, in its language. Answer with the title only, \
+         no quotes, no period.\n\nAsked: {}\n\nAnswered: {}",
+        crate::said::cap(asked, 2000),
+        crate::said::cap(said, 3000)
+    ))
 }
 
 /// One line the agent for quick questions answers `text` with.
@@ -1197,7 +1237,7 @@ mod tests {
         });
 
         // Another question writes a note, then goes on as a task of its own.
-        step(cx, &mut |w, window, cx| w.ask(0, "Sketch a plan for reading f.txt".into(), String::new(), None, None, window, cx));
+        step(cx, &mut |w, window, cx| w.ask(0, "Sketch a plan for reading f.txt".into(), String::new(), None, None, false, window, cx));
         wait(cx, "the second question's agent", &mut |_| !args("q-2").is_empty());
         let second = workspace.update(cx, |w, _| main_entry(w).questions.iter().find(|q| q.id == 2).and_then(|q| q.session.clone()).expect("its id"));
         std::fs::write(transcripts.join(format!("{second}.jsonl")), "{\"second\":1}\n").unwrap();

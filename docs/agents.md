@@ -266,6 +266,29 @@ Codex's adapter and Gemini get the same field (`OPENAI_API_KEY`,
 `GEMINI_API_KEY`). A Claude plan is used
 by the terminal profile, as before.
 
+## What you repeat
+
+A prompt you send a task's agent (a Claude Code agent's, by its hook; a
+chat agent's, from its input) is compared with what you sent in the
+project's other tasks. Said in three other tasks on two days, it is offered
+over the agent's tab: "You wrote this in 3 other tasks since Tue 2 Dec: keep
+it as a rule?". **In CLAUDE.md…** (AGENTS.md for an agent that reads that)
+adds it at the end of the task's worktree's file, where it is reviewed and
+committed with the task; **My rule…** to your own file of that agent
+(`~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`,
+`~/.config/opencode/AGENTS.md`). Either shows the rule to word and the
+file's end with it before anything is written. **Not again** keeps it, and
+what is like it, from being offered.
+
+Nothing of a prompt's text is kept: only hashes of its runs of three
+words, with its task and day, by project, in `prompts/` beside the state.
+Code, links, paths and numbers are left out before, so "fix #12" and "fix
+#14" are one; commands (`/compact`), prompts under eight words or over 4000
+characters, and what ideae put in the input itself (a new task's prompt, a
+ticket's, a review asked, a failed check) are not counted. What the
+worktree's CLAUDE.md or AGENTS.md says already is not offered. Settings →
+Agents → "Offer to keep what you repeat" turns it off.
+
 ## Keys
 
 A profile's variables whose names say they are secrets (`…_KEY`,
@@ -337,3 +360,27 @@ quiet seconds after that is done, a bell or a desktop notification it asks
 for (OSC 9 / 777) is done, or a question when its words say so. The row's
 tooltip says when a status is guessed. Text for such an agent's prompt goes
 in once its terminal has been quiet a moment after it started.
+
+## Insights
+
+**Insights…** (a project's menu, or the palette) reads its agents' past
+sessions together: Claude Code's transcripts of the project's checkout, its
+tasks' worktrees and the worktrees beside it of tasks gone, the latest 300.
+What stands out comes as a card with its numbers and an example, and one
+thing to do: **Make a task…** opens a new task with its prompt written, to
+change before it starts; **Hide** keeps it from showing again. Nothing is
+applied by itself. Shown are:
+
+- a command that fails again and again: 3 failures or more, in at least 8%
+  of its runs and 2 sessions, with the error line seen most and the next run
+  of it that worked (a run you or a permission rule refused is no failure);
+- a result of 50,000 characters or more, asked for in 2 sessions;
+- the same call 3 times in a row, in 2 sessions;
+- a file changed 5 times or more over 3 sessions: worth describing in
+  CLAUDE.md for the next agent.
+
+The sessions are read in the background when Insights opens, each from where
+it was read last (a transcript that only grew is read on, one rewritten
+again from its start), into `insights/` beside the state. No prompt's text
+is kept; a command or an error line is kept short, what looks like a key or
+a password masked.

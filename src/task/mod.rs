@@ -119,6 +119,10 @@ mod replace;
 mod annotate;
 mod bookmarks;
 mod kept;
+mod repeats;
+pub mod steps;
+mod chat_bar;
+pub use repeats::Offer;
 pub use kept::{FrontRow, KeptState};
 mod change_popup;
 mod file_tree;
@@ -513,6 +517,13 @@ pub enum TaskEvent {
     RestartServer(Arc<crate::lsp::LspClient>),
     /// A tab was shown in the sidebar, or no longer: the state is saved.
     Kept,
+    /// You sent its main agent's chat this prompt (a terminal agent's come
+    /// by its hooks).
+    Typed(String),
+    /// A chat taken into a project (workspace/chats.rs).
+    ToProject,
+    /// Push asked for a review of the branch first (steps.rs).
+    ReviewBeforePush,
 }
 
 impl EventEmitter<TaskEvent> for TaskView {}
@@ -542,6 +553,9 @@ pub struct TaskView {
     _whitespace: gpui_kit::Subscription,
     /// The project's own checkout, not a worktree of a task.
     pub main_thread: bool,
+    /// A chat, of no project (workspace/chats.rs): no git of its own to
+    /// show, a way into a project instead.
+    pub chat: bool,
     /// A remote task's Chrome, reached from its host while the task is open.
     #[cfg(unix)]
     _reached: Option<ReachedHere>,
@@ -586,6 +600,15 @@ pub struct TaskView {
     bookmarks: BTreeMap<String, Vec<u32>>,
     /// Tabs shown in the sidebar under the task (kept.rs), which of their files are gone, and one to show once the tabs of before are open.
     kept: Vec<crate::state::Kept>,
+    /// Texts ideae put in the agent's input itself, the last few
+    /// (repeats.rs): what of a prompt sent is not yours.
+    put: std::collections::VecDeque<String>,
+    /// A prompt you wrote in other tasks before, offered to keep as a rule.
+    repeat: Option<repeats::Offer>,
+    /// Its agent's plan and the worktree at each step done (steps.rs).
+    pub steps: crate::state::Steps,
+    /// Push has a reviewer read the branch first (the project's layers).
+    pub review_before_push: bool,
     /// Since when `.ideae/out/` was last looked at for what the agent made
     /// (seconds since the epoch): files newer than this are its results.
     results_since: u64,
@@ -1104,6 +1127,7 @@ impl TaskView {
             opening: None,
             restoring: None,
             main_thread: false,
+            chat: false,
             kept_branches: Vec::new(),
             root,
             own_branch: branch.clone(),
@@ -1128,6 +1152,10 @@ impl TaskView {
             bookmarks: BTreeMap::new(),
             kept: Vec::new(),
             results_since: ideae_core::cut::now(),
+            put: Default::default(),
+            repeat: None,
+            steps: Default::default(),
+            review_before_push: false,
             kept_gone: HashSet::new(),
             kept_wanted: None,
             _kept_check: Task::ready(()),

@@ -966,7 +966,7 @@ impl TaskView {
 
     /// For the buttons and the menu bar: nothing is written.
     pub fn git_can(&self, what: GitCommand) -> bool {
-        self.busy.is_none() && self.git_nothing(what).is_none()
+        !self.chat && self.busy.is_none() && self.git_nothing(what).is_none()
     }
 
     /// The newest stash made on this task's branch: the list is the whole
@@ -1022,6 +1022,14 @@ impl TaskView {
         }
         if self.review {
             return self.confirm_review_push(Rc::new(Self::push_now), window, cx);
+        }
+        // Read by a reviewer of its own first, once for what it is now (task/steps.rs).
+        let head = self.branch_info.last_hash.clone();
+        if self.review_before_push && !head.is_empty() && self.steps.reviewed != head {
+            self.steps.reviewed = head;
+            cx.emit(TaskEvent::ReviewBeforePush);
+            window.push_notification(Notification::info("A reviewer of its own reads the branch before it goes out: its findings come into Changes, on their lines. Push again to push it as it is.").title("Not pushed yet"), cx);
+            return cx.notify();
         }
         self.push_now(window, cx);
     }

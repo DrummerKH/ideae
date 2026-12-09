@@ -283,6 +283,8 @@ impl Workspace {
         // A remote task's archive is made and kept on its host: here only its stub.
         let dest = if crate::hosts::is_remote(path) { archive::stub_of(&dest) } else { dest };
         let (branch, unlock, title) = (t.branch.clone(), t.locked.is_some(), t.label());
+        // A chat taken to a project says where it went.
+        let taken = self.projects[pi].chats.then(|| self.projects[pi].tasks[ti].note.clone()).filter(|n| n.starts_with("Taken to "));
         cx.notify();
         let torn_down = self.torn_down(path);
         let path = path.to_path_buf();
@@ -315,6 +317,7 @@ impl Workspace {
                         let told = match deferred {
                             Some(d) if d.until.is_some() => format!("\"{title}\" comes back {} as a paused task; till then it is with the archived ones, kept.", d.told().trim_start_matches("deferred ")),
                             Some(_) => format!("\"{title}\" is kept with the archived ones, not cleaned up, till you restore it or set a day."),
+                            None if taken.is_some() => format!("\"{title}\" is archived: {}. Archived… has it.", taken.as_deref().unwrap_or_default().replacen("Taken", "taken", 1)),
                             None => format!("\"{title}\" is archived with its agent's conversation: the project's + brings it back."),
                         };
                         window.push_notification(Notification::info(told).title(if deferred.is_some() { "Deferred" } else { "Archived" }), cx);
@@ -399,7 +402,8 @@ impl Workspace {
         let projects: Vec<PathBuf> = match project {
             _ if self.is_presenting() => Vec::new(),
             Some(pi) => self.projects.get(pi).map(|p| p.path.clone()).into_iter().collect(),
-            None => self.projects.iter().enumerate().filter(|(pi, _)| self.in_space(*pi)).map(|(_, p)| p.path.clone()).collect(),
+            // Chats too: of no project, they are in every space's list.
+            None => self.projects.iter().enumerate().filter(|(pi, p)| self.in_space(*pi) || p.chats).map(|(_, p)| p.path.clone()).collect(),
         };
         let names: std::collections::HashMap<PathBuf, String> = self.projects.iter().map(|p| (p.path.clone(), p.name.clone())).collect();
         let title = match project.and_then(|pi| self.projects.get(pi)) {

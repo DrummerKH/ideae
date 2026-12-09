@@ -65,7 +65,7 @@ impl Workspace {
         };
         let id = self.crew.add(parent.clone(), Child::Asking, given);
         let by = parent.clone();
-        let then: questions::AskedThen = Box::new(move |this, main, n, cx| {
+        let then: questions::AskedThen = Box::new(move |this, main, n, _, cx| {
             if let Some(q) = n.and_then(|n| this.entry_mut(main).and_then(|e| e.questions.iter_mut().find(|q| q.id == n))) {
                 q.asked_by = Some(by);
             }

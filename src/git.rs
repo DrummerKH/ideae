@@ -4771,6 +4771,10 @@ pub fn remove_task_worktree(repo: &Path, path: &Path, branch: &str, unlock: bool
     for thread in threads {
         crate::acp::forget_checkpoints(repo, &thread);
     }
+    // And its plan's steps (task/steps.rs).
+    if named {
+        crate::acp::forget_checkpoints(repo, &crate::task::steps::thread(branch));
+    }
     // So do its browser's logins.
     crate::browser::forget(path);
     let path_s = crate::hosts::there(path).to_string_lossy().into_owned();

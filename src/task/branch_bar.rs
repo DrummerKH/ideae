@@ -1,7 +1,10 @@
 use super::*;
 
 impl TaskView {
-    pub(super) fn render_branch(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn render_branch(&self, cx: &mut Context<Self>) -> AnyElement {
+        if self.chat {
+            return self.render_chat_bar(cx);
+        }
         let b = &self.branch_info;
         // Its actions in groups. Air: a card of its own on the sidebar's ground; Classic: the groups no higher than
         // their buttons.

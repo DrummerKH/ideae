@@ -295,7 +295,8 @@ impl Workspace {
 
     /// The task's project, or on the variants' screen the group's.
     pub(crate) fn project_in_hand(&self) -> Option<usize> {
-        self.active_project().or_else(|| self.find(&self.card_in_hand()?).map(|(pi, _)| pi))
+        // A chat's is no project to work on (chats.rs).
+        self.active_project().or_else(|| self.find(&self.card_in_hand()?).map(|(pi, _)| pi)).filter(|&pi| !self.projects[pi].chats)
     }
 
     pub fn task_allows(&self, what: TaskCommand, cx: &App) -> bool {

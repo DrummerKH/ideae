@@ -101,6 +101,9 @@ pub struct TaskEntry {
     pub links_read: bool,
     /// On a colleague's request, not one of yours: to review or go on with.
     pub review: bool,
+    /// A chat's (a task of no project, chats.rs): the space it was started
+    /// in, by id; none, and it is seen in All alone.
+    pub chat_space: Option<String>,
 }
 
 impl TaskEntry {
@@ -150,6 +153,7 @@ impl TaskEntry {
                 links: t.links.clone(),
                 links_read: t.links_read,
                 review: t.review,
+                chat_space: t.chat_space.clone(),
             }
     }
 
@@ -204,6 +208,10 @@ impl TaskEntry {
 
 pub mod agents_ui;
 pub mod archive_ui;
+mod repeats_ui;
+pub mod chats;
+mod steps_ui;
+mod insights;
 mod elsewhere;
 mod hosts_ui;
 pub(crate) use hosts_ui::HostState;
@@ -284,6 +292,9 @@ pub struct Project {
     /// Worktrees its tasks' agents made where nothing else tells it, and
     /// the task of each ([`side`]).
     pub made_by_agents: std::collections::BTreeMap<PathBuf, PathBuf>,
+    /// The chats' own (chats.rs): not listed among projects, its tasks
+    /// shown above them.
+    pub chats: bool,
 }
 
 #[cfg(all(test, unix))]
@@ -301,9 +312,11 @@ impl Project {
     }
 
     fn new(path: PathBuf) -> Self {
-        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string());
+        let name = match chats::is_root(&path) {
+            true => "No project".to_string(),
+            false => path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string()),
+        };
         Self {
-            path,
             name,
             space: None,
             collapsed: false,
@@ -321,6 +334,8 @@ impl Project {
             merged_branches: Vec::new(),
             merged_checked: None,
             made_by_agents: Default::default(),
+            chats: chats::is_root(&path),
+            path,
         }
     }
 }
@@ -1378,6 +1393,7 @@ impl Workspace {
             links: t.links.clone(),
             links_read: t.links_read,
             review: t.review,
+            chat_space: t.chat_space.clone(),
         }
     }
 
@@ -1510,8 +1526,10 @@ impl Workspace {
         let commit_key = self.find(path).and_then(|(pi, ti)| self.commit_key(pi, ti));
         let fill = self.usage.get(path).map_or(0., |(_, usage)| usage.fill());
         let main = self.entry_mut(path).is_some_and(|entry| entry.main);
+        let chat = self.find(path).is_some_and(|(pi, _)| self.projects[pi].chats);
         let kept: Vec<String> = self.find(path).map(|(pi, _)| self.projects[pi].hints_off.iter().filter_map(|key| key.strip_prefix(automation::KEPT_BRANCH)).map(str::to_string).collect()).unwrap_or_default();
         let lsp_off = self.find(path).is_some_and(|(pi, _)| !self.projects[pi].values().language_servers);
+        let review_before_push = self.find(path).is_some_and(|(pi, _)| self.projects[pi].values().review_before_push);
         let hint = self.find(path).filter(|_| !main).and_then(|(pi, _)| base_hint(pr.as_ref(), &self.projects[pi].values().base));
         // Its agent goes on as the task opens when it ran when this was saved
         // (the last run's, coming back) or the task is new; paused or asleep,
@@ -1536,8 +1554,10 @@ impl Workspace {
             t.pr = pr;
             t.review = review;
             t.main_thread = main;
+            t.chat = chat;
             t.kept_branches = kept;
             t.lsp_off = lsp_off;
+            t.review_before_push = review_before_push;
             t
         });
         cx.subscribe_in(&view, window, |this, view, event: &TaskEvent, window, cx| this.on_task_event(view, event, window, cx)).detach();
@@ -2213,6 +2233,21 @@ impl Workspace {
                 });
             }
         };
+        // The same, of no project: a chat, taken into one later.
+        let as_chat = {
+            let (this, input, prompt, agents, as_filled) = (this.clone(), input.clone(), prompt.clone(), agents.clone(), as_filled.clone());
+            Rc::new(move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                let title = input.read(cx).value().trim().to_string();
+                let text = prompt.read(cx).value().trim().to_string();
+                let agent = agents[0].borrow().clone();
+                window.close_dialog(cx);
+                let send = as_filled(&text);
+                let _ = this.update(cx, |w, cx| {
+                    w.send_next_prompt = send;
+                    w.new_chat(title, text, agent, window, cx);
+                });
+            })
+        };
         // Runs inside this entity's update, so it cannot go through `submit`.
         let on_enter = {
             let filled_in = filled_in.clone();
@@ -2563,10 +2598,21 @@ impl Workspace {
                 })
                 .footer({
                     let submit = submit.clone();
+                    let as_chat = as_chat.clone();
                     h_flex()
                         .justify_end()
                         .items_center()
                         .gap_2()
+                        .when(many == 1, |row| {
+                            row.child(
+                                Button::new("create-chat")
+                                    .ghost()
+                                    .label("No project: a chat")
+                                    .tooltip("The same as a chat of no project, in a folder of its own: taken into a project later, its conversation with it")
+                                    .on_click(move |e, window, cx| as_chat(e, window, cx)),
+                            )
+                            .child(div().flex_1())
+                        })
                         .child(div().text_xs().text_color(muted).child(crate::keys::label("Ctrl+Enter")))
                         .child(
                             Button::new("create-task")
@@ -3078,6 +3124,16 @@ impl Workspace {
         {
             self.projects[pi].made_by_agents.insert(made, event.task.clone());
         }
+        // Its plan, as it writes it: each step done has the worktree taken (task/steps.rs).
+        if let (true, None, Some(plan)) = (event.event == "PreToolUse" && event.tool() == Some("TodoWrite"), event.replayed, event.said.as_deref().and_then(crate::task::steps::plan_of))
+            && let Some(view) = self.entry_mut(&event.task).and_then(|e| e.view.clone())
+        {
+            view.update(cx, |t, cx| t.plan_changed(plan, cx));
+        }
+        // What you sent: said again across the project's tasks, offered to keep.
+        if let (true, None, Some(prompt)) = (event.event == "UserPromptSubmit", event.replayed, event.said.as_deref()) {
+            self.prompt_sent(&event.task.clone(), prompt, cx);
+        }
         let Some(status) = event.status() else { return };
         let Some((pi, ti)) = self.find(&event.task) else { return };
         let entry = &self.projects[pi].tasks[ti];
@@ -3157,6 +3213,7 @@ impl Workspace {
         if turn_over && event.replayed.is_none() && !more_coming {
             self.after_turn(&event.task, window, cx);
             self.name_ticket_task(&event.task, window, cx);
+            self.name_chat(&event.task, window, cx);
         }
         if turn_over {
             self.projects[pi].tasks[ti].done_at = state::now();
@@ -3359,7 +3416,7 @@ impl Workspace {
     /// What all the tasks' agents took in the last day.
     pub fn tokens_of_the_day(&self) -> u64 {
         // Of the space in the window: what the others took is theirs to show.
-        self.usage.iter().filter(|(path, _)| self.find(path).is_none_or(|(pi, _)| self.in_space(pi))).map(|(_, (_, usage))| usage.recent).sum()
+        self.usage.iter().filter(|(path, _)| self.find(path).is_none_or(|(pi, ti)| self.task_in_space(pi, ti))).map(|(_, (_, usage))| usage.recent).sum()
     }
 
     /// The same by agent, with more than one: by profile name.
@@ -3370,7 +3427,7 @@ impl Workspace {
                 return;
             }
             for (path, (_, usage)) in &self.usage {
-                let Some((pi, ti)) = self.find(path).filter(|(pi, _)| self.in_space(*pi)) else { continue };
+                let Some((pi, ti)) = self.find(path).filter(|&(pi, ti)| self.task_in_space(pi, ti)) else { continue };
                 let id = self.projects[pi].tasks[ti].sessions.last().map(|x| x.profile.clone()).unwrap_or_default();
                 let name = s.profile(&id).map_or_else(|| "Other".to_string(), |p| p.name.clone());
                 *by.entry(name).or_default() += usage.recent;

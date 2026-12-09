@@ -229,11 +229,12 @@ fn item(field: &'static Field, draft: &Rc<RefCell<state::Settings>>, layers: &La
                     .on_reset(dirty, reset),
             )
         }
-        "pull_requests" | "language_servers" | "remote_browser" => {
+        "pull_requests" | "language_servers" | "remote_browser" | "review_before_push" => {
             let (get, set) = (get.clone(), set.clone());
             let fallback = match id {
                 "pull_requests" => values.pull_requests,
                 "language_servers" => values.language_servers,
+                "review_before_push" => values.review_before_push,
                 _ => values.remote_browser,
             };
             SettingItem::new(
@@ -244,6 +245,7 @@ fn item(field: &'static Field, draft: &Rc<RefCell<state::Settings>>, layers: &La
                         match id {
                             "pull_requests" => o.pull_requests,
                             "language_servers" => o.language_servers,
+                            "review_before_push" => o.review_before_push,
                             _ => o.remote_browser,
                         }
                         .unwrap_or(fallback)
@@ -252,6 +254,7 @@ fn item(field: &'static Field, draft: &Rc<RefCell<state::Settings>>, layers: &La
                         set(&|o| match id {
                             "pull_requests" => o.pull_requests = Some(on),
                             "language_servers" => o.language_servers = Some(on),
+                            "review_before_push" => o.review_before_push = Some(on),
                             _ => o.remote_browser = Some(on),
                         })
                     },

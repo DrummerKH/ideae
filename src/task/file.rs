@@ -425,6 +425,7 @@ impl FileView {
                 self.dirty = !same_text(self.editor.read(cx).text(), &text);
                 self.saved = Print::of(&text);
                 self.disk_mtime = mtime;
+                super::steps::user_saved(&self.root);
                 self.conflict = false;
                 self.error = None;
                 self.load_blame(cx);

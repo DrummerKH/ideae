@@ -248,6 +248,9 @@ layered! {
     review: String = String::new(),
         "How to review", "What Review… tells the agent after what it reviews: the team's method, in place of ideae's (the whole diff, one concern at a time, each finding tried, those that hold put on their lines with report_findings). Empty: ideae's.",
         [Team, Project];
+    review_before_push: bool = false,
+        "Review before a push", "A task's Push first has a reviewer of its own read the branch, step by step where its agent kept a plan: an agent that only reads, its findings put on their lines in Changes. Push again pushes it as it is. Each review is an agent run, paid as any.",
+        [Space, Team, Project];
     closes: String = "refs".to_string(),
         "Ticket in a pull request", "What a request's description says of its tickets: fixes (the tracker may close them when it is merged), refs, or none. Asked each time; this is the first choice.",
         [Global, Space, Team, Project];

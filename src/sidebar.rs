@@ -484,7 +484,43 @@ impl Workspace {
             }
         }
 
-        if self.projects.is_empty() {
+        // Chats, of no project: above the projects, while there are any.
+        if let Some(ci) = self.chats_project() {
+            let p = &self.projects[ci];
+            let chats: Vec<usize> = (0..p.tasks.len())
+                .filter(|&ti| self.shows(ci, ti) && p.tasks[ti].side.is_none() && (query.is_empty() || self.task_matches(ci, ti, &query, cx) || self.question_matches(ci, ti, &query)))
+                .collect();
+            if !chats.is_empty() {
+                let collapsed = p.collapsed && query.is_empty();
+                let first = !above;
+                above = true;
+                let label = format!("{} NO PROJECT", if collapsed { "▸" } else { "▾" });
+                let head = if cards { air_head(label, Some(chats.len()), cx).when(collapsed, |s| s.mb(px(0.))) } else { section_header(SharedString::from(format!("{label} · {}", chats.len())), first, cx) };
+                list = list.child(
+                    head.id("chats-header")
+                        .cursor_pointer()
+                        .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Chats: work begun with no project, each in a folder of its own; taken into a project from its line over the tabs").build(window, cx))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(p) = this.projects.get_mut(ci) {
+                                p.collapsed = !p.collapsed;
+                            }
+                            this.save_later(cx);
+                            cx.notify();
+                        })),
+                );
+                for ti in chats {
+                    if collapsed {
+                        list = self.render_questions(list, ci, ti, QuestionRows::Live, &query, cx);
+                        continue;
+                    }
+                    list = list.child(self.render_task(ci, ti, Place::List, cx));
+                    list = self.render_questions(list, ci, ti, QuestionRows::All, &query, cx);
+                    list = self.render_kept(list, ci, ti, cx);
+                }
+            }
+        }
+
+        if !self.projects.iter().any(|p| !p.chats) {
             list = list.child(
                 div().px_3().py_3().child(
                     v_flex()
@@ -760,6 +796,17 @@ impl Workspace {
                     )
                     .child(div().invisible().group_hover("sidebar-top", |s| s.visible()).child(self.view_button("sidebar-view", cx)))
                     // Not while presenting: the window shows what was chosen, and nothing is added to it by a stray click.
+                    // A chat of no project: begun at once, its agent's prompt in front.
+                    .when(!self.is_presenting(), |row| {
+                        row.child(
+                            Button::new("new-chat")
+                                .xsmall()
+                                .ghost()
+                                .child(svg().path("side-icons/message-square.svg").size(spx(15.)).text_color(cx.theme().muted_foreground))
+                                .tooltip("New chat: with no project, in a folder of its own; taken into a project later")
+                                .on_click(cx.listener(|this, _, window, cx| this.new_chat(String::new(), String::new(), String::new(), window, cx))),
+                        )
+                    })
                     .when(!self.is_presenting(), |row| {
                         row.child(
                             // A folder, not a bare plus: beside the search of tasks that would read as a new task.
@@ -1770,9 +1817,10 @@ impl Workspace {
         };
         let stale = if self.is_presenting() { 0 } else { p.merged_branches.len() };
         let closed_questions = p.tasks.iter().any(|t| t.main && t.questions.iter().any(|q| q.closed > 0));
+        let chats = p.chats;
         let menu = move |menu: PopupMenu, this: WeakEntity<Workspace>| {
             let (profiles, project_agent, agent_w, inherited) = (profiles.clone(), project_agent.clone(), this.clone(), inherited.clone());
-            let settings = this.clone();
+            let (settings, insights) = (this.clone(), this.clone());
             let (a, b, d) = (this.clone(), this.clone(), this.clone());
             let (archived, ask, asked, review) = (this.clone(), this.clone(), this.clone(), this.clone());
             let stale_w = this;
@@ -1814,6 +1862,11 @@ impl Workspace {
                 }))
             })
             .separator()
+            .when(!chats, |menu| {
+                menu.item(PopupMenuItem::new("Insights…").icon(menu_icon("lightbulb")).on_click(move |_, window, cx| {
+                    let _ = insights.update(cx, |w, cx| w.insights(pi, window, cx));
+                }))
+            })
             .item(PopupMenuItem::new("Project settings…").icon(menu_icon("settings")).on_click(move |_, window, cx| {
                 let _ = settings.update(cx, |w, cx| w.project_settings(pi, window, cx));
             }))
@@ -1855,6 +1908,19 @@ impl Workspace {
         let menu_path = path.clone();
         let branch = t.branch.clone();
         let ticket = t.ticket().cloned().filter(|_| crate::state::with_settings(|s| s.tickets));
+        // A chat: taken into a project, put into a space; no branch or variants of its own to speak of.
+        let chat = self.projects[pi].chats;
+        let chat_spaces: Vec<(Option<String>, String, bool)> = match chat {
+            true => std::iter::once((None, "All Spaces Only".to_string()))
+                .chain(self.spaces.iter().map(|s| (Some(s.id.clone()), format!("Space {}", s.name))))
+                .map(|(id, name)| {
+                    let on = t.chat_space == id;
+                    (id, name, on)
+                })
+                .collect(),
+            false => Vec::new(),
+        };
+        let can = move |what| !(chat && matches!(what, T::AnotherVariant | T::KeepVariant | T::CopyBranchName)) && can(what);
         let menu = move |menu: PopupMenu, _: &mut Window, _: &mut Context<PopupMenu>| {
             let (ticket, open_w, open_p, link_w, link_p) = (ticket.clone(), this.clone(), menu_path.clone(), this.clone(), menu_path.clone());
             let (follow_w, follow_p) = (this.clone(), menu_path.clone());
@@ -1874,9 +1940,27 @@ impl Workspace {
                 let _ = a.update(cx, |w, cx| w.toggle_star(&pa, cx));
             }))
             .item(crate::copying::item(named(T::CopyTitle), task_title.clone()).icon(menu_icon("copy")))
-            .item(PopupMenuItem::new(named(T::CopyBranchName)).on_click(move |_, _, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(branch.clone()));
-            }))
+            .when(can(T::CopyBranchName), |m| {
+                m.item(PopupMenuItem::new(named(T::CopyBranchName)).on_click(move |_, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(branch.clone()));
+                }))
+            })
+            .when(chat, |m| {
+                let (w, p) = (this.clone(), menu_path.clone());
+                let mut m = m.separator().item(PopupMenuItem::new("To a Project…").icon(menu_icon("folder-open")).on_click(move |_, window, cx| {
+                    let _ = w.update(cx, |w, cx| w.to_project_dialog(&p, window, cx));
+                }));
+                // Of more than All: which space shows it.
+                if chat_spaces.len() > 1 {
+                    for (id, name, on) in chat_spaces.clone() {
+                        let (w, p) = (this.clone(), menu_path.clone());
+                        m = m.item(PopupMenuItem::new(name).checked(on).on_click(move |_, window, cx| {
+                            let _ = w.update(cx, |w, cx| w.set_chat_space(&p, id.clone(), window, cx));
+                        }));
+                    }
+                }
+                m
+            })
             // Its ticket: opened, its link and key copied; a link added by hand.
             .when_some(ticket, |m, ticket| {
                 let key = ticket.key.clone();
@@ -2780,7 +2864,7 @@ impl Workspace {
             branched = true;
         } else if t.main {
             fixed.push(if t.branch.is_empty() { "⌂".to_string() } else { format!("⌂ {}", t.branch) });
-        } else if !listed && !branch_follows(label.as_ref(), &t.branch) && !(compact && names_key(&t.branch)) {
+        } else if !listed && !project.chats && !branch_follows(label.as_ref(), &t.branch) && !(compact && names_key(&t.branch)) {
             // A branch named after the task says nothing its title does not.
             fixed.push(t.branch.clone());
             branched = cards;

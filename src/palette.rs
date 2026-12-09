@@ -336,10 +336,16 @@ impl Workspace {
         }
         let mut entries = vec![
             keyed("New task…", "new_task", "task"),
+            own("New chat", "task: of no project, in a folder of its own; taken into a project later", |w, window, cx| w.new_chat(String::new(), String::new(), String::new(), window, cx)),
             keyed("Ask a question…", "ask_question", "task: beside the main thread's agent, which goes on"),
             own("Review…", "task: a colleague's request or branch, in a task of its own", |w, window, cx| {
                 if let Some(project) = w.project_in_hand() {
                     w.review_dialog(project, window, cx);
+                }
+            }),
+            own("Insights…", "project: what its agents' past sessions show, each with a task to do about it", |w, window, cx| {
+                if let Some(project) = w.project_in_hand() {
+                    w.insights(project, window, cx);
                 }
             }),
             keyed("Next waiting task", "next_waiting", "task: an agent that asks or is done"),
@@ -481,7 +487,7 @@ impl Workspace {
             // Its questions, open ones with the tasks, closed ones found as archived tasks are.
             for (ti, t) in p.tasks.iter().enumerate() {
                 // A main thread paused is not listed, its questions are.
-                if t.busy.is_some() || !self.in_space(pi) || (!t.main && !self.shows(pi, ti)) {
+                if t.busy.is_some() || !self.task_in_space(pi, ti) || (!t.main && !self.shows(pi, ti)) {
                     continue;
                 }
                 let view = t.view.as_ref().map(|v| v.read(cx));

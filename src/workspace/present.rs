@@ -56,7 +56,7 @@ impl Workspace {
     /// from sight at once; back if its archive fails).
     pub fn shows(&self, pi: usize, ti: usize) -> bool {
         // First of all, of the space in the window.
-        if !self.in_space(pi) {
+        if !self.task_in_space(pi, ti) {
             return false;
         }
         if self.projects[pi].tasks[ti].busy.as_deref() == Some(super::archive_ui::ARCHIVING) {

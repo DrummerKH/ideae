@@ -202,6 +202,9 @@ pub struct Settings {
     /// A notification has the agent's words (its answer, its question);
     /// off, only "Finished" or "Needs your answer".
     pub notify_said: bool,
+    /// A prompt you sent that you wrote in three other tasks of the
+    /// project, on two days: offered to keep as a rule.
+    pub offer_rules: bool,
     /// The window's corner its notices show in: top-left, top-right,
     /// bottom-left, bottom-right.
     pub notices_at: String,
@@ -449,6 +452,7 @@ impl Default for Settings {
             agent_unanswered_minutes: 0,
             notifications: true,
             notify_said: true,
+            offer_rules: true,
             copy_env: true,
             pr_status: true,
             fetch_minutes: 5,
@@ -941,6 +945,9 @@ pub struct TaskState {
     /// On a colleague's request (made from its link): to review, not yours.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub review: bool,
+    /// A chat's: the space it was started in, by id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_space: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Default, Clone, PartialEq)]
@@ -984,6 +991,44 @@ pub struct TaskSession {
     /// closed, is shown when the task opens.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub results_seen: u64,
+    /// The agent's plan and the worktree as each step of it was done
+    /// (task/steps.rs).
+    #[serde(default, skip_serializing_if = "Steps::is_empty")]
+    pub steps: Steps,
+}
+
+#[derive(Serialize, Deserialize, Default, Clone, PartialEq, Debug)]
+#[serde(default)]
+pub struct Steps {
+    /// The agent's plan as it last said it: each step's text and status
+    /// (pending, in_progress, completed).
+    pub plan: Vec<(String, String)>,
+    /// The worktree as a git tree when the plan began, and HEAD then.
+    pub base: String,
+    pub head: String,
+    /// The steps done, in their order, each with the worktree then.
+    pub done: Vec<StepDone>,
+    /// The commit a reviewer last read before a push.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub reviewed: String,
+}
+
+impl Steps {
+    pub fn is_empty(&self) -> bool {
+        *self == Steps::default()
+    }
+}
+
+#[derive(Serialize, Deserialize, Default, Clone, PartialEq, Debug)]
+#[serde(default)]
+pub struct StepDone {
+    pub text: String,
+    pub tree: String,
+    /// Unix seconds.
+    pub at: u64,
+    /// You saved files in it too, not its agent alone.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub mixed: bool,
 }
 
 

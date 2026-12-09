@@ -18,6 +18,7 @@ pub mod out;
 pub mod paths;
 pub mod procs;
 pub mod said;
+pub mod sessions;
 pub mod status;
 pub mod store;
 #[doc(hidden)]

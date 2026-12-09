@@ -45,6 +45,11 @@ impl Workspace {
                     }
                 }
             }
+            if before.values.review_before_push != now.review_before_push {
+                for view in p.tasks.iter().filter_map(|t| t.view.clone()) {
+                    view.update(cx, |t, _| t.review_before_push = now.review_before_push);
+                }
+            }
             if before.values.language_servers != now.language_servers {
                 let on = now.language_servers;
                 for view in p.tasks.iter().filter_map(|t| t.view.clone()) {
@@ -174,6 +179,7 @@ impl Workspace {
             "pull_requests" => flag(v.pull_requests),
             "remote_browser" => flag(v.remote_browser),
             "language_servers" => flag(v.language_servers),
+            "review_before_push" => flag(v.review_before_push),
             "check_to_agent" => v.check_to_agent.to_string(),
             "branch" => v.branch.clone(),
             "pr_title" => v.pr_title.clone(),

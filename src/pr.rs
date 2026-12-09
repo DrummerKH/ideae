@@ -291,6 +291,7 @@ fn diff_files(diff: &str) -> (std::collections::HashMap<String, DiffFile>, std::
 
 /// The new-side lines of each file of a unified diff that a review can
 /// comment on: those of its hunks, context included.
+#[cfg(test)]
 pub fn commentable(diff: &str) -> std::collections::HashMap<String, Vec<(usize, usize)>> {
     diff_files(diff).0.into_iter().filter(|(_, f)| !f.ranges.is_empty()).map(|(path, f)| (path, f.ranges)).collect()
 }

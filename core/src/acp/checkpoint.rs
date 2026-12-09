@@ -28,7 +28,9 @@ fn output(cmd: &mut std::process::Command) -> Option<String> {
 /// The worktree now, as a tree: its id, None when it is not a repository.
 pub fn take(cwd: &Path, thread: &str) -> Option<String> {
     let index = output(git(cwd).args(["rev-parse", "--path-format=absolute", "--git-path", "index"]))?;
-    let own = format!("{index}.ideae-checkpoint");
+    // One of its own: snapshots of one worktree may be taken at once (a prompt's, a plan's step).
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let own = format!("{index}.ideae-checkpoint-{}-{}", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
     // A copy of the real index: only what changed since is hashed again.
     // Its time kept too: git trusts a file's cached stat only when the file
     // is older than the index, and a copy made now would vouch for changes

@@ -83,7 +83,12 @@ impl Space {
 impl Workspace {
     /// Whether a project is of the space in the window: any is when all
     /// are shown, and one sorted into none is everywhere.
+    /// Of a project listed as one: the chats' is not (chats.rs), each of
+    /// its tasks is of the space it was started in ([`Self::task_in_space`]).
     pub fn in_space(&self, pi: usize) -> bool {
+        if self.projects[pi].chats {
+            return false;
+        }
         match (&self.space, &self.projects[pi].space) {
             (Some(shown), Some(its)) => shown == its,
             _ => true,
@@ -116,6 +121,22 @@ impl Workspace {
         (0..self.projects.len()).find(|&pi| self.in_space(pi))
     }
 
+    /// Whether a task is of the space in the window: its project's, or a
+    /// chat's own; one started in All is seen there alone.
+    pub fn task_in_space(&self, pi: usize, ti: usize) -> bool {
+        let p = &self.projects[pi];
+        if !p.chats {
+            return self.in_space(pi);
+        }
+        let Some(t) = p.tasks.get(ti) else { return false };
+        !t.main
+            && match (&self.space, &t.chat_space) {
+                (None, _) => true,
+                (Some(shown), Some(its)) => shown == its,
+                (Some(_), None) => false,
+            }
+    }
+
     /// The tasks of other spaces that wait for you: a number by the
     /// switch, no more of them than that.
     pub fn waiting_elsewhere(&self, cx: &App) -> usize {
@@ -125,8 +146,9 @@ impl Workspace {
         self.projects
             .iter()
             .enumerate()
-            .filter(|(pi, _)| !self.in_space(*pi))
-            .flat_map(|(_, project)| &project.tasks)
+            .flat_map(|(pi, project)| project.tasks.iter().enumerate().map(move |(ti, task)| (pi, ti, task)))
+            .filter(|&(pi, ti, _)| !self.task_in_space(pi, ti))
+            .map(|(_, _, task)| task)
             .filter(|task| {
                 task.view.as_ref().is_some_and(|view| {
                     let view = view.read(cx);
@@ -188,7 +210,7 @@ impl Workspace {
         self.resolve_projects(cx);
         self.tell_layer_changes(pi, &before, window, cx);
         // The task in hand may have left the space in the window with it.
-        if self.active.clone().is_some_and(|path| self.find(&path).is_some_and(|(pi, _)| !self.in_space(pi))) {
+        if self.active.clone().is_some_and(|path| self.find(&path).is_some_and(|(pi, ti)| !self.task_in_space(pi, ti))) {
             self.leave_task(window, cx);
         }
         self.tell_what_is_hidden();
@@ -206,6 +228,9 @@ impl Workspace {
         };
         for project in &mut self.projects {
             follow(&mut project.space);
+            for task in &mut project.tasks {
+                follow(&mut task.chat_space);
+            }
         }
         // A space gone: its browser's logins with it, not into another's.
         for gone in self.spaces.iter().filter(|old| !spaces.iter().any(|s| s.id == old.id)) {
@@ -222,7 +247,7 @@ impl Workspace {
         self.resolve_projects(cx);
         if shown != self.space {
             self.space = shown;
-            if self.active.clone().is_some_and(|path| self.find(&path).is_some_and(|(pi, _)| !self.in_space(pi))) {
+            if self.active.clone().is_some_and(|path| self.find(&path).is_some_and(|(pi, ti)| !self.task_in_space(pi, ti))) {
                 self.leave_task(window, cx);
             }
         }

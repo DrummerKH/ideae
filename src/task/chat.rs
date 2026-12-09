@@ -159,6 +159,10 @@ pub enum ChatEvent {
     /// It ran something that named no file: the file of the task changed
     /// since then is the one to show.
     FollowChanged { since: std::time::SystemTime },
+    /// You sent it this prompt from its input.
+    Typed(String),
+    /// Its plan now: each step's text and status.
+    Plan(Vec<(String, String)>),
 }
 
 impl EventEmitter<ChatEvent> for ChatView {}
@@ -198,6 +202,7 @@ impl ChatView {
                     input.update(cx, |i, cx| i.set_value("", window, cx));
                     let files = this.mentioned(&text, cx);
                     let images = std::mem::take(&mut this.images).into_iter().map(|(i, _)| i).collect();
+                    cx.emit(ChatEvent::Typed(text.clone()));
                     this.send(ToHost::Prompt { text, files, images });
                     cx.notify();
                 }
@@ -295,6 +300,9 @@ impl ChatView {
                     }
                     if offered {
                         cx.emit(ChatEvent::Offered);
+                    }
+                    if let Some(Entry::Plan { items }) = touched.and_then(|ix| self.thread.entries.get(ix)) {
+                        cx.emit(ChatEvent::Plan(items.iter().map(|i| (i.text.clone(), i.status.clone())).collect()));
                     }
                     if reset {
                         self.began.clear();

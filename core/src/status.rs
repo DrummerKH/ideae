@@ -38,7 +38,7 @@ pub struct HookEvent {
     /// The file a tool call is about to change.
     pub file: Option<String>,
     /// What the agent said : a turn's last words, or what
-    /// a tool call waits for.
+    /// a tool call waits for. Of a UserPromptSubmit: the prompt you sent.
     pub said: Option<String>,
     /// The daemon's record of an earlier event, handed over on connect, with
     /// when it heard it (0: not known): it sets the status but notifies

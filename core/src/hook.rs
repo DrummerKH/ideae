@@ -234,9 +234,13 @@ pub fn run(args: &[String], log: Option<&Path>) -> Option<(String, String)> {
     };
     let said = match event {
         "Stop" => crate::said::last_words(&payload),
+        // The plan it keeps, as it writes it (task/steps.rs reads it).
+        "PreToolUse" if payload["tool_name"].as_str() == Some("TodoWrite") => Some(crate::said::cap(&payload["tool_input"].to_string(), 20_000)),
         "PreToolUse" => crate::said::asks(&payload),
         // A resumed conversation: what the process before had under way.
         "SessionStart" => cut_off,
+        // What you sent, for what you say again and again (a long paste is no instruction).
+        "UserPromptSubmit" => payload["prompt"].as_str().map(str::trim).filter(|p| !p.is_empty() && p.chars().count() <= 4000).map(str::to_string),
         _ => None,
     };
     if let Some(log) = log {

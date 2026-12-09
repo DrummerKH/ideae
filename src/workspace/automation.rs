@@ -355,6 +355,18 @@ impl Workspace {
             self.save_later(cx);
             return cx.notify();
         }
+        if let TaskEvent::ReviewBeforePush = event {
+            let root = view.read(cx).root.clone();
+            return self.review_before_push(&root, window, cx);
+        }
+        if let TaskEvent::ToProject = event {
+            let root = view.read(cx).root.clone();
+            return self.to_project_dialog(&root, window, cx);
+        }
+        if let TaskEvent::Typed(text) = event {
+            let root = view.read(cx).root.clone();
+            return self.prompt_sent(&root, text, cx);
+        }
         if let TaskEvent::Rename = event {
             let root = view.read(cx).root.clone();
             return self.rename_task_dialog(&root, window, cx);

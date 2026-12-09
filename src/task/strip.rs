@@ -520,7 +520,8 @@ impl TaskView {
             RightPane::Tabs => panel.child(with_scrollbar(self.render_tab_list(cx), &self.tabs_scroll)),
             RightPane::Files => panel.child(self.render_tree(cx)),
             RightPane::Structure => panel.child(self.render_structure(cx)),
-            RightPane::Changes => panel.child(self.render_change_lists(cx)).child(self.render_commit_box(cx)),
+            // A chat's files are no work to commit: it has no project.
+            RightPane::Changes => panel.child(self.render_change_lists(cx)).when(!self.chat, |panel| panel.child(self.render_commit_box(cx))),
         }
         .into_any_element()
     }

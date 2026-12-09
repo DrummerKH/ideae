@@ -573,6 +573,14 @@ fn pages(
             ),
             switch(
                 draft,
+                "offer_rules",
+                "Offer to keep what you repeat",
+                "A prompt you wrote in three other tasks of the project, on two days, is offered over the agent's tab to keep as a rule (its CLAUDE.md or AGENTS.md, or yours), written only when you click and see it. Only hashes of prompts are kept, no text.",
+                |s| s.offer_rules,
+                |s, v| s.offer_rules = v,
+            ),
+            switch(
+                draft,
                 "context_dial",
                 "Context dial on tasks",
                 "A dial next to each task in the sidebar showing how full its agent's context is.",
@@ -1111,7 +1119,7 @@ pub const BROWSER_PAGE: usize = 3;
 pub const INTEGRATIONS_PAGE: usize = 11;
 
 /// The Agents page: the profiles, the default, the one for quick questions.
-fn agents_page(draft: &Draft, layers: &LayersDraft, lsp_switch: SettingItem, dial: SettingItem, token_warn: SettingField<SharedString>) -> SettingPage {
+fn agents_page(draft: &Draft, layers: &LayersDraft, lsp_switch: SettingItem, offer_rules: SettingItem, dial: SettingItem, token_warn: SettingField<SharedString>) -> SettingPage {
     let list = {
         let draft = draft.clone();
         SettingItem::render(move |_, _, cx| {
@@ -1249,14 +1257,14 @@ fn agents_page(draft: &Draft, layers: &LayersDraft, lsp_switch: SettingItem, dia
                 .description("Minutes; 0 means never. A chat agent keeps working after the window closes; its questions come as desktop notifications and wait for you. With a limit, a question is declined after this long and the agent moves on."),
             ),
         )
-        .group(SettingGroup::new().title("Agents starting agents").item(switch(
+        .group(SettingGroup::new().title("What agents may do").item(switch(
             draft,
             "agents_start_agents",
             "Agents may start agents",
             "A task's agent can ask other agents of its project a question, which starts at once, can only read and spends your subscription's limit or tokens as any agent does, and propose tasks of their own, which you start or decline in Needs you. For agents started after a change.",
             |s| s.agents_start_agents,
             |s, v| s.agents_start_agents = v,
-        )))
+        )).item(offer_rules))
         .group(SettingGroup::new().title("Claude Code").item(lsp_switch))
         .group(
             SettingGroup::new().title("Context and tokens").item(dial).item(
