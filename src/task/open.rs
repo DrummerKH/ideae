@@ -412,12 +412,13 @@ impl TaskView {
         }
     }
 
-    /// Starts, ahead of a file opened, the servers of the languages of the files its agent changed (at most three):
-    /// when the task is opened and when its agent ends a turn while it is in view (Settings). Not asleep, off,
-    /// under power saving or for a task on another machine; a server so started is as one just used.
+    /// Starts, ahead of a file opened, a review's servers of the languages of the files its request changed (at
+    /// most three): when the task is opened and when its agent ends a turn while it is in view. A review's code is
+    /// read next; another task's files may never be opened, and its servers start with the first. Not asleep,
+    /// off, under power saving or for a task on another machine; a server so started is as one just used.
     pub fn warm_language_servers(&mut self, cx: &mut Context<Self>) {
         let saving = lsp::POWER_SAVING.load(std::sync::atomic::Ordering::Relaxed);
-        if !self.visible || !crate::state::with_settings(|s| s.lsp_warm) || self.lsp_asleep || self.lsp_off || saving || crate::hosts::is_remote(&self.root) {
+        if !self.visible || !self.review || self.lsp_asleep || self.lsp_off || saving || crate::hosts::is_remote(&self.root) {
             return;
         }
         // What it changed is known once git has been read in full: not before the first refresh, nor while the

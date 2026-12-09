@@ -449,11 +449,11 @@ all: what is removed stays under `refs/ideae/variants` for two weeks.
   proc-macro server and two threads for its first read, TypeScript with one
   tsserver and no typings downloaded, jdtls with a heap of at most 2 GB, and
   each with two of glibc's malloc arenas rather than one per thread.
-- The servers of the languages a task's agent changed start before a file is
-  opened: when you open the task and when its agent ends a turn in view, so
-  the project is indexed by the time you look at what it did (Settings →
-  Language servers → Start before a file is opened; not under power saving,
-  nor for a task on another machine).
+- A review's servers start before a file is opened, those of the languages
+  its request changed: when you open the review and when its agent ends a
+  turn in view, so the project is indexed by the time you read its code (not
+  under power saving, nor for a task on another machine). Another task's
+  start with its first file.
 - Types and parameter names from the server are shown in the code where it
   has them (most of the above; intelephense only with a licence).
 - With a language server: completion as you type, problems underlined (F2

@@ -181,9 +181,6 @@ pub struct Settings {
     pub lsp_update_ask: bool,
     /// Minutes a task out of view keeps its language servers.
     pub lsp_idle_minutes: u32,
-    /// A task's language servers start before a file is opened: for the languages its agent changed, when the
-    /// task is opened and when its agent ends a turn in view.
-    pub lsp_warm: bool,
     /// Minutes a chat agent with nothing to do keeps running in a task out
     /// of view; 0: no end.
     pub agent_idle_minutes: u32,
@@ -437,7 +434,6 @@ impl Default for Settings {
             lsp_update: true,
             lsp_update_ask: false,
             lsp_idle_minutes: 15,
-            lsp_warm: true,
             agent_idle_minutes: 30,
             sleep_terminal_agents: false,
             agents_start_agents: true,

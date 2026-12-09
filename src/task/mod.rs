@@ -4392,11 +4392,12 @@ mod review_push_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A task opened starts the language server of what it changed before any file is opened, once git has
-    /// been read; asleep, it starts none. Passes without running where there is no rust-analyzer.
+    /// A review opened starts the language server of what it changed before any file is opened, once git has
+    /// been read; another task, or a review asleep, starts none. Passes without running where there is no
+    /// rust-analyzer.
     #[gpui_kit::test]
     #[ignore]
-    fn a_task_s_language_servers_start_before_a_file(cx: &mut TestAppContext) {
+    fn a_review_s_language_servers_start_before_a_file(cx: &mut TestAppContext) {
         let _one = crate::workspace::variants::tests::ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
         cx.executor().allow_parking();
         let dir = std::env::temp_dir().join(format!("ideae-warm-{}", std::process::id()));
@@ -4433,6 +4434,20 @@ mod review_push_tests {
         cx.update_window(handle.into(), |_, window, cx| workspace.update(cx, |w, cx| w.open_main(0, window, cx))).unwrap();
         let task: Entity<TaskView> = workspace.update(cx, |w, _| w.active_view().expect("the checkout in view"));
         let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while task.read_with(cx, |t, _| t.tree_files.is_empty() || t.light.is_some()) {
+            assert!(std::time::Instant::now() < until, "git not read in 60 s");
+            cx.run_until_parked();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        for _ in 0..50 {
+            cx.run_until_parked();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(!task.read_with(cx, |t, _| t.has_language_servers()), "not a review, none started");
+        task.update(cx, |t, cx| {
+            t.review = true;
+            t.warm_language_servers(cx);
+        });
         while !task.read_with(cx, |t, _| t.has_language_servers()) {
             assert!(std::time::Instant::now() < until, "no server started in 60 s");
             cx.run_until_parked();

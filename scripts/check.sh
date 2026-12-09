@@ -54,7 +54,7 @@ cargo test -- --ignored \
   a_local_model_predicts_at_the_cursor \
   a_local_model_predicts_the_next_edits \
   two_tasks_share_one_rust_analyzer \
-  a_task_s_language_servers_start_before_a_file \
+  a_review_s_language_servers_start_before_a_file \
   an_agent_asks_the_language_server 2>&1 | tee "$ran"
 awk '/^running [0-9]+ tests?$/ { if (want != "") bad = 1; want = $2 }
      /^test result: ok\. [0-9]+ passed/ { if ($4 != want) bad = 1; want = "" }
