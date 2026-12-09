@@ -757,6 +757,8 @@ pub struct BranchInfo {
     pub off_default: Option<OffDefault>,
     /// A folder without git: nothing here has a branch.
     pub plain: bool,
+    /// One never made a repository (`init_refused`): no Make it one.
+    pub init_refused: bool,
 }
 
 /// The repository's own checkout on a branch other than the default one.
@@ -1233,11 +1235,31 @@ pub fn is_repository(path: &Path) -> bool {
 /// Whether a folder may become a repository unasked: git is there, no other
 /// version control has it, and it is not a whole home or disk.
 fn may_init(root: &Path) -> bool {
-    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from);
-    root.parent().is_some()
-        && home.as_deref() != Some(root)
+    init_refused(root).is_none()
         && !root.ancestors().any(|folder| VCS_DIRS.iter().chain(&VCS_FILES).any(|mark| folder.join(mark).exists()))
         && crate::procs::command("git").arg("--version").output().is_ok_and(|out| out.status.success())
+}
+
+/// Why `root` is never made a repository, asked or not: every folder in it would be in it. A disk's root, the
+/// user's home (HOME, USERPROFILE) or a folder holding it, compared as they are on disk (a home through a link,
+/// Windows' `\\?\` paths): reads the disk, not on the UI thread.
+fn init_refused(root: &Path) -> Option<&'static str> {
+    let homes = ["HOME", "USERPROFILE"].into_iter().filter_map(std::env::var_os).filter(|home| !home.is_empty()).map(PathBuf::from);
+    refused_among(root, homes)
+}
+
+fn refused_among(root: &Path, homes: impl IntoIterator<Item = PathBuf>) -> Option<&'static str> {
+    let real = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let root = real(root);
+    if root.parent().is_none() {
+        return Some("not at a disk's root, where every folder would be in the repository");
+    }
+    let home = homes.into_iter().map(|home| real(&home)).find(|home| home.starts_with(&root))?;
+    Some(if home == root {
+        "not in your home folder, where every folder would be in the repository"
+    } else {
+        "not in a folder holding your home folder, where every folder would be in the repository"
+    })
 }
 
 /// Makes `root` a repository if it may be one. Whether a task can have a
@@ -1250,8 +1272,11 @@ pub fn adopt(root: &Path) -> bool {
 }
 
 /// `git init`, nothing committed. The project gets no file of ours: what to
-/// leave out is in .git/info.
+/// leave out is in .git/info. Never of a home folder or a disk (`init_refused`).
 pub fn make_repository(root: &Path) -> Result<String, String> {
+    if let Some(why) = init_refused(root) {
+        return Err(why.to_string());
+    }
     let out = git_status(root, &["init", "-q"])?;
     let exclude = VCS_DIRS.iter().chain(&OUTPUT_DIRS).map(|dir| format!("{dir}/\n")).collect::<String>();
     let at = root.join(".git/info");
@@ -1300,7 +1325,7 @@ fn refresh_plain_folder(root: &Path, known: &mut Known) -> Refreshed {
         files,
         ignored: Some(ignored),
         watch: (flat, Vec::new()),
-        info: BranchInfo { plain: true, ..Default::default() },
+        info: BranchInfo { plain: true, init_refused: init_refused(root).is_some(), ..Default::default() },
         states: Default::default(),
         base: None,
         patches: None,
@@ -2942,6 +2967,31 @@ mod pull_tests {
             printf 'one\\ntwo\\nthree\\n' > f.txt; git add f.txt; git commit -qm base; git push -q origin main
             cd ..; git clone -q remote.git b; cd b; git config user.email t@t; git config user.name t");
         base
+    }
+
+    /// No repository is made of the home folder, a folder holding it or a disk, asked or not, the home as it is on
+    /// disk; one in another version control's folder only when asked. No git init is tried: none would be in a
+    /// real home if the refusal went.
+    #[test]
+    fn a_home_folder_is_no_repository() {
+        let base = setup("init-refused");
+        let home = base.join("real").join("me");
+        std::fs::create_dir_all(&home).unwrap();
+        std::os::unix::fs::symlink(base.join("real"), base.join("link")).unwrap();
+        let refused = |root: &Path, home: &Path| super::refused_among(root, [home.to_path_buf()]);
+        assert!(refused(&home, &home).is_some_and(|why| why.contains("your home folder,")));
+        assert!(refused(&home, &base.join("link/me")).is_some(), "a home through a link");
+        assert!(refused(&base.join("link/me"), &home).is_some(), "a root through a link");
+        assert!(refused(&base.join("real"), &home).is_some_and(|why| why.contains("holding")));
+        assert!(refused(&base.join("b"), &home).is_none() && refused(&home.join("work"), &home).is_none());
+        assert!(refused(Path::new("/"), &home).is_some_and(|why| why.contains("disk's root")));
+        let inside = base.join("b").join("sub");
+        std::fs::create_dir_all(&inside).unwrap();
+        assert!(super::init_refused(&inside).is_none() && !super::may_init(&inside), "by hand only");
+        if let Some(home) = std::env::var_os("HOME").filter(|home| !home.is_empty()) {
+            assert!(super::init_refused(Path::new(&home)).is_some() && !super::may_init(Path::new(&home)));
+        }
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

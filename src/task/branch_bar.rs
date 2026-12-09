@@ -80,7 +80,7 @@ impl TaskView {
                 )
             })
             .when(b.plain, |bar| {
-                bar.child(div().text_color(cx.theme().muted_foreground).child("No git here: tasks share this folder, with no diffs and no undo of an agent's edits")).child(
+                bar.child(div().text_color(cx.theme().muted_foreground).child("No git here: tasks share this folder, with no diffs and no undo of an agent's edits")).children((!b.init_refused).then(|| {
                     Button::new("make-repository")
                         .xsmall()
                         .outline()
@@ -89,8 +89,8 @@ impl TaskView {
                         .on_click(cx.listener(|this, _, window, cx| {
                             cx.stop_propagation();
                             this.run_action("Make repository", |root| git::make_repository(&root), false, window, cx)
-                        })),
-                )
+                        }))
+                }))
             })
             .when(!b.plain, |bar| {
                 bar.child(
