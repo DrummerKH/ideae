@@ -250,7 +250,7 @@ impl FileView {
                         .items_center()
                         .child(div().flex_none().child(name.clone()))
                         .child(div().flex_none().text_color(muted).child(kind.clone()))
-                        .when(!key.is_empty(), |row| row.child(div().flex_none().text_color(cx.theme().primary).child(key.clone())))
+                        .when(!key.is_empty(), |row| row.child(div().flex_none().text_color(crate::theme::signals(cx).accent).child(key.clone())))
                         .when(!*nullable, |row| row.child(div().flex_none().text_color(muted).child("not null")))
                         .into_any_element(),
                     SchemaRow::Detail { label, about, nested } => h_flex()

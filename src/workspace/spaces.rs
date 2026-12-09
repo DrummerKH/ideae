@@ -97,8 +97,9 @@ impl Workspace {
 
     /// Tells the load readout which tasks are out of the window, so that
     /// it does not name them, and what the others are called: after
-    /// anything that changes what is shown.
-    pub fn tell_what_is_hidden(&self) {
+    /// anything that changes what is shown. Whether the title bar's sums of usage changed with it, then made again:
+    /// only when the tasks they are of are others (one come, gone, moved to or from the space), not at each call.
+    pub fn tell_what_is_hidden(&mut self) -> bool {
         let mut hidden = std::collections::BTreeSet::new();
         let mut names = std::collections::HashMap::new();
         for (pi, project) in self.projects.iter().enumerate() {
@@ -113,6 +114,15 @@ impl Workspace {
         }
         *crate::sysmon::OUT_OF_WINDOW.lock().unwrap() = hidden;
         *crate::sysmon::TASK_NAMES.lock().unwrap() = Some(names);
+        // The tasks the sums are of, as they choose them (of the space, whatever a presentation keeps).
+        let this = &*self;
+        let counted = this.projects.iter().enumerate().flat_map(|(pi, p)| p.tasks.iter().enumerate().filter(move |&(ti, _)| this.task_in_space(pi, ti)).map(|(_, t)| &t.path));
+        if counted.clone().eq(this.usage_seen.iter()) {
+            return false;
+        }
+        let counted: Vec<PathBuf> = counted.cloned().collect();
+        self.usage_seen = counted;
+        self.recount_usage()
     }
 
     /// The first project of the space in the window: where a new task

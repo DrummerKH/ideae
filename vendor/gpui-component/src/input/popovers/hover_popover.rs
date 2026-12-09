@@ -155,9 +155,11 @@ impl Element for Popover {
         let max_width = self
             .width_limit
             .end
-            .min(window.bounds().size.width - SNAP_TO_EDGE * 2)
+            // ideae patch: the window's size where things in it are laid out, as its pointer's places are, at any interface text (ideae's src/ui_scale.rs); its bounds are the system's.
+            .min(window.viewport_size().width - SNAP_TO_EDGE * 2)
             .max(px(200.));
-        let max_height = (window.bounds().size.height - SNAP_TO_EDGE * 2).min(px(320.));
+        // ideae patch: the window's size where things in it are laid out, as its pointer's places are, at any interface text (ideae's src/ui_scale.rs); its bounds are the system's.
+        let max_height = (window.viewport_size().height - SNAP_TO_EDGE * 2).min(px(320.));
 
         let mut popover = deferred(
             div()
@@ -179,7 +181,8 @@ impl Element for Popover {
         let popover_size = popover.layout_as_root(AvailableSpace::min_size(), window, cx);
         const SNAP_TO_EDGE: Pixels = px(8.);
         let top_space = trigger_bounds.top() - SNAP_TO_EDGE;
-        let right_space = window.bounds().size.width - trigger_bounds.left() - SNAP_TO_EDGE;
+        // ideae patch: the window's size where things in it are laid out, as its pointer's places are, at any interface text (ideae's src/ui_scale.rs); its bounds are the system's.
+        let right_space = window.viewport_size().width - trigger_bounds.left() - SNAP_TO_EDGE;
 
         let mut pos = point(
             trigger_bounds.left(),

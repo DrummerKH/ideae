@@ -398,7 +398,7 @@ impl TaskView {
                             .id("plan-bar-review")
                             .flex_none()
                             .cursor_pointer()
-                            .text_color(if asks { cx.theme().primary } else { muted })
+                            .text_color(if asks { crate::theme::signals(cx).accent } else { muted })
                             .child(said)
                             .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("The reviews in the Plan panel").build(window, cx))
                             .on_click(cx.listener(|t, _, _, cx| {
@@ -467,7 +467,7 @@ impl TaskView {
             panel = panel.children(plan.iter().enumerate().map(|(i, (text, status))| {
                 let color = match status.as_str() {
                     "completed" => muted,
-                    "in_progress" => cx.theme().primary,
+                    "in_progress" => crate::theme::signals(cx).accent,
                     _ => cx.theme().foreground,
                 };
                 h_flex()
@@ -520,13 +520,13 @@ impl TaskView {
                 None => "REVIEWS".into(),
             }));
             if let Some((said, _)) = state {
-                panel = panel.child(div().px_3().py(px(2.)).text_color(cx.theme().primary).child(said));
+                panel = panel.child(div().px_3().py(px(2.)).text_color(crate::theme::signals(cx).accent).child(said));
             }
             panel = panel.children(self.reviews.done.iter().enumerate().rev().map(|(i, r)| {
                 let verdict = match r.verdict.as_str() {
-                    "approve" => ("approved".to_string(), gpui_kit::green()),
+                    "approve" => ("approved".to_string(), crate::theme::signals(cx).good),
                     "" => ("no verdict".to_string(), muted),
-                    _ => (format!("changes asked · {} finding{}", r.findings, if r.findings == 1 { "" } else { "s" }), cx.theme().primary),
+                    _ => (format!("changes asked · {} finding{}", r.findings, if r.findings == 1 { "" } else { "s" }), crate::theme::signals(cx).accent),
                 };
                 let order = r.reading_order.clone();
                 v_flex()
@@ -558,7 +558,7 @@ impl TaskView {
                                 .truncate()
                                 .font_family(cx.theme().mono_font_family.clone())
                                 .cursor_pointer()
-                                .hover(|row| row.text_color(cx.theme().primary))
+                                .hover(|row| row.text_color(crate::theme::signals(cx).accent))
                                 .child(format!("{}. {path}", j + 1))
                                 .on_click(cx.listener(move |t, _, window, cx| t.open_file(file.clone(), 0, window, cx)))
                         }))

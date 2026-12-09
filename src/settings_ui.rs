@@ -191,8 +191,27 @@ fn text_group(draft: &Draft, sizes: &Sizes, fonts: Vec<SharedString>, code_size:
         )
         .own(draft, "terminal_padding")
     };
+    let interface_text = {
+        let (read, write) = (draft.clone(), draft.clone());
+        let system = crate::ui_scale::system_text();
+        SettingField::number_input(
+            NumberFieldOptions { min: f64::from(crate::ui_scale::LEAST_TEXT), max: f64::from(crate::ui_scale::MOST_TEXT), step: 1. },
+            move |_| f64::from(crate::ui_scale::interface_text(&read.borrow())),
+            move |value, _| write.borrow_mut().interface_text = Some(value as f32).filter(|size| !crate::ui_scale::as_system(*size)),
+        )
+        .default_value(f64::from(system))
+        .own(draft, "interface_text")
+    };
+    let (larger, smaller, as_system) = (
+        crate::keymap::label("interface_larger"),
+        crate::keymap::label("interface_smaller"),
+        crate::keymap::label("interface_as_system"),
+    );
     SettingGroup::new()
         .title("Text")
+        .item(SettingItem::new("Interface text", interface_text).description(format!(
+            "In points; the whole window grows with it, as a page zoomed. At first as the system scales its text. {larger} and {smaller} change it, {as_system} gives it back to the system."
+        )))
         .item(SettingItem::new("Code font", font).description(
             "Files, diffs and the code in lists. Fira Code and JetBrains Mono come with ideae; the others are the fonts installed, monospaced ones meant. Terminals keep JetBrains Mono.",
         ))
@@ -421,6 +440,14 @@ fn pages(
                 .item(SettingItem::new("Light or dark", appearance).description(format!(
                     "Auto follows the system's setting, which is {now} now. Light and Dark stay fixed.",
                 )))
+                .item(switch(
+                    draft,
+                    "color_blind",
+                    "Red and green apart",
+                    "For eyes that confuse red and green: the theme's greens drawn blue and its reds orange, in the window, the diffs and the terminal; what a status tells (an agent's, a check's, a file's) in colors such eyes tell apart, blue and amber, light and dark; and the letter of what git says of a file beside its name (M, A, ? untracked, U a conflict, ! ignored, D). High Contrast is a theme of its own, above.",
+                    |s| s.color_blind,
+                    |s, v| s.color_blind = v,
+                ))
                 .item(SettingItem::new("Style", style).description(
                     "Classic is dense. Air gives things more room: the sidebar's rows are cards, sorted into questions, tasks and reviews, each with a mark of its kind; the task's parts are plates on a darker ground.",
                 ))
@@ -1956,7 +1983,8 @@ fn key_groups(
         let changed = d.keys.contains_key(id);
         let shown = display(&keys);
         let (dirty_draft, reset_all_draft) = (draft.clone(), draft.clone());
-        let field = SettingField::render(move |_, _, _| {
+        let field = SettingField::render(move |_, _, cx| {
+            let bad = crate::theme::signals(cx).bad;
             let (draft, recording, catcher) = (draft.clone(), recording.clone(), catcher.clone());
             let reset_draft = draft.clone();
             let keys = keys.clone();
@@ -1965,7 +1993,7 @@ fn key_groups(
                 .test_support()
                 .gap_2()
                 .when(!clash.is_empty(), |row| {
-                    row.child(div().text_xs().text_color(gpui_kit::red()).child(format!("also {}", clash.join(", "))))
+                    row.child(div().text_xs().text_color(bad).child(format!("also {}", clash.join(", "))))
                 })
                 .child(
                     Button::new(SharedString::from(format!("key-{id}")))

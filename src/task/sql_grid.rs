@@ -427,9 +427,9 @@ impl TableDelegate for SqlRows {
             None => div(),
         };
         element
-            .when(added, |cell| cell.size_full().bg(hsla(0.38, 0.7, 0.45, 0.16)))
-            .when(waiting, |cell| cell.size_full().bg(hsla(0.12, 0.9, 0.55, 0.28)))
-            .when(deleted, |cell| cell.size_full().line_through().text_color(muted).bg(hsla(0.0, 0.8, 0.55, 0.16)))
+            .when(added, |cell| cell.size_full().bg(crate::theme::signals(cx).good.opacity(0.16)))
+            .when(waiting, |cell| cell.size_full().bg(crate::theme::signals(cx).pending.opacity(0.28)))
+            .when(deleted, |cell| cell.size_full().line_through().text_color(muted).bg(crate::theme::signals(cx).bad.opacity(0.16)))
             .into_any_element()
     }
 

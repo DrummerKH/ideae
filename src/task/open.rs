@@ -205,6 +205,8 @@ impl TaskView {
             cx.on_release(|this: &mut FileView, cx| this.preview.release_images(None, cx)).detach();
             // A diagram is drawn in the theme's colors.
             let _theme = cx.observe_global::<gpui_kit::component::Theme>(|this: &mut FileView, cx| {
+                let color = super::bookmarks::bookmark_color(cx);
+                this.editor.update(cx, |state, cx| state.set_bookmark_color(color, cx));
                 // An SVG's currentColor is the theme's text.
                 if matches!(this.preview_kind(), Some(super::preview::Kind::Mermaid | super::preview::Kind::Svg)) {
                     this.refresh_preview(false, cx);

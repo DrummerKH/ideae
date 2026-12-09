@@ -349,7 +349,7 @@ pub fn badge(cx: &App) -> Option<AnyElement> {
         div()
             .id("predict-status")
             .flex_none()
-            .text_color(if failed.is_some() { gpui_kit::red() } else { muted })
+            .text_color(if failed.is_some() { crate::theme::signals(cx).bad } else { muted })
             .when_some(failed, |s, why| {
                 s.tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(why.clone()).build(window, cx))
             })

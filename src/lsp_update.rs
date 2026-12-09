@@ -308,6 +308,12 @@ mod lock_tests {
         running.lock_shared().unwrap();
         assert!(open().try_lock().is_err(), "a copy runs");
         drop(running);
+        // A process another test starts holds our file for a moment, between its fork and its exec, and the lock
+        // with it.
+        let freed = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while open().try_lock().is_err() && std::time::Instant::now() < freed {
+            std::thread::yield_now();
+        }
         assert!(open().try_lock().is_ok(), "none runs");
         let _ = std::fs::remove_file(&path);
     }

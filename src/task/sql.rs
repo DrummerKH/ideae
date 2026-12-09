@@ -817,6 +817,7 @@ impl FileView {
         let input = cx.new(|cx| InputState::new(window, cx));
         input.update(cx, |i, cx| i.set_value(stem, window, cx));
         let (task, focused, said): (_, _, Rc<RefCell<Option<String>>>) = (self.task.clone(), input.clone(), Rc::default());
+        let bad = crate::theme::signals(cx).bad;
         window.open_dialog(cx, move |dialog, _, _| {
             let go = {
                 let (input, from, task, said) = (input.clone(), from.clone(), task.clone(), said.clone());
@@ -854,7 +855,7 @@ impl FileView {
                     }
                 })
                 .content(move |content, _, _| {
-                    content.child(v_flex().gap_2().child(Input::new(&field)).when_some(said.borrow().clone(), |this, why| this.child(div().text_xs().text_color(gpui_kit::red()).child(why))))
+                    content.child(v_flex().gap_2().child(Input::new(&field)).when_some(said.borrow().clone(), |this, why| this.child(div().text_xs().text_color(bad).child(why))))
                 })
                 .footer(h_flex().justify_end().gap_2().child(Button::new("sql-scratch-cancel").ghost().label("Cancel").on_click(|_, window, cx| window.close_dialog(cx))).child(
                     Button::new("sql-scratch-rename").primary().label("Rename").on_click({
@@ -1537,7 +1538,7 @@ impl FileView {
                     start..(start + length).min(statement.end).max(start)
                 });
                 if let Some(place) = place.clone().filter(|p| !p.is_empty()) {
-                    let mark = vec![RangeDecoration::new(place).with_style(RangeDecorationStyle::Fill).with_color(hsla(0.0, 0.85, 0.55, 0.35))];
+                    let mark = vec![RangeDecoration::new(place).with_style(RangeDecorationStyle::Fill).with_color(crate::theme::signals(cx).bad.opacity(0.35))];
                     match &sql.error_mark {
                         Some(collection) => collection.set(mark, cx),
                         None => sql.error_mark = Some(self.editor.update(cx, |state, cx| state.create_range_decorations_collection(mark, cx))),
@@ -1867,7 +1868,7 @@ impl FileView {
     /// A production connection's mark: locked, or until when it is not; a click turns it.
     fn production_badge(&self, cx: &mut Context<Self>) -> AnyElement {
         let until = crate::db::guard::unlocked_until();
-        let red = gpui_kit::red();
+        let red = crate::theme::signals(cx).bad;
         Button::new("sql-production")
             .xsmall()
             .ghost()
@@ -1950,7 +1951,7 @@ impl FileView {
                     (false, true) => "TLS",
                     (false, false) => "not encrypted",
                 };
-                let color = if tunnel || sql.encrypted { gpui_kit::green() } else { hsla(0.08, 0.9, 0.45, 1.) };
+                let color = if tunnel || sql.encrypted { crate::theme::signals(cx).good } else { crate::theme::signals(cx).pending };
                 (format!("● {} {v} · {how}", current.as_ref().map_or("Server", |c| c.driver.name())).into(), color)
             }),
             Status::Off => None,
@@ -2020,7 +2021,7 @@ impl FileView {
                     bar.child(Button::new("sql-commit").xsmall().ghost().label("Commit").disabled(sql.status != Status::Ready).on_click(cx.listener(|this, _, window, cx| this.end_transaction(true, window, cx))))
                         .child(Button::new("sql-rollback").xsmall().ghost().label("Rollback").disabled(sql.status != Status::Ready).on_click(cx.listener(|this, _, window, cx| this.end_transaction(false, window, cx))))
                 })
-                .when(sql.uncommitted, |bar| bar.child(div().flex_none().text_color(hsla(0.08, 0.9, 0.5, 1.)).child("● uncommitted")))
+                .when(sql.uncommitted, |bar| bar.child(div().flex_none().text_color(crate::theme::signals(cx).pending).child("● uncommitted")))
                 .child(div().flex_1())
                 .child(scratch)
                 .when_some(state, |bar, (text, color)| bar.child(div().flex_none().text_color(color).child(text)))
@@ -2082,9 +2083,9 @@ impl FileView {
                 .flex_none()
                 .flex_wrap()
                 .gap_1()
-                .when_some(elsewhere, |bar, from| bar.child(div().flex_none().text_color(hsla(0.08, 0.9, 0.45, 1.)).child(format!("from {from}"))))
+                .when_some(elsewhere, |bar, from| bar.child(div().flex_none().text_color(crate::theme::signals(cx).pending).child(format!("from {from}"))))
                 .when(waiting > 0, |bar| {
-                    bar.child(div().flex_none().text_color(hsla(0.08, 0.9, 0.5, 1.)).child(format!("● {waiting} not saved")))
+                    bar.child(div().flex_none().text_color(crate::theme::signals(cx).pending).child(format!("● {waiting} not saved")))
                         .child(Button::new("sql-edits-review").xsmall().primary().label("Save…").tooltip("Shows what will run; nothing is written before you confirm it").on_click(cx.listener(move |this, _, window, cx| this.review_edits(ix, window, cx))))
                         .child(Button::new("sql-edits-discard").xsmall().ghost().label("Discard").on_click(cx.listener(move |this, _, _, cx| {
                             if let Some(result) = this.sql.as_ref().and_then(|s| s.results.get(ix)) {
@@ -2243,7 +2244,7 @@ impl FileView {
         let (muted, foreground) = (cx.theme().muted_foreground, cx.theme().foreground);
         let lines: Vec<_> = sql.log.iter().enumerate().map(|(ix, line)| {
             let color = match line.kind {
-                LogKind::Failed => gpui_kit::red(),
+                LogKind::Failed => crate::theme::signals(cx).bad,
                 LogKind::Statement => foreground,
                 LogKind::Info => muted,
             };

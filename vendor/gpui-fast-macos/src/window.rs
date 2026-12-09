@@ -3435,6 +3435,8 @@ extern "C" fn first_rect_for_character_range(
         input_handler.bounds_for_range(range.to_range()?)
     })
     .flatten()
+    // ideae patch: gpui's places are smaller than the window's by the interface scale.
+    .map(|bounds| bounds.scale(crate::interface_scale()).map(|v| px(v.0)))
     .map_or(
         NSRect::new(NSPoint::new(0., 0.), NSSize::new(0., 0.)),
         |bounds| {
@@ -3613,7 +3615,8 @@ extern "C" fn opaque_rect_for_window_move_when_in_titlebar(this: &AnyObject, _: 
 }
 
 extern "C" fn character_index_for_point(this: &AnyObject, _: Sel, position: NSPoint) -> NSUInteger {
-    let position = screen_point_to_gpui_point(this, position);
+    // ideae patch: gpui's places are smaller than the window's by the interface scale.
+    let position = screen_point_to_gpui_point(this, position) / crate::interface_scale();
     with_input_handler(this, |input_handler| {
         input_handler.character_index_for_point(position)
     })

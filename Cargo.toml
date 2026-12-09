@@ -84,6 +84,10 @@ tree-sitter-xml = "0.7"
 tungstenite = "0.30"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 rusty-leveldb = "4.0.2"
+# The window's platform wrapped (src/ui_scale.rs): the types its traits name.
+raw-window-handle = "0.6"
+smallvec = "1.6"
+futures = "0.3"
 
 
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -112,9 +116,12 @@ objc2-user-notifications = { version = "0.3.2", default-features = false, featur
 block2 = "0.6"
 
 [target.'cfg(windows)'.dependencies]
+# A window's handle, as gpui's platform trait names it (src/ui_scale.rs).
+windows = { version = "0.62", features = ["Win32_Foundation"] }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Security",
+    "Win32_System_Registry",
     "Win32_System_Diagnostics_Debug",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_JobObjects",

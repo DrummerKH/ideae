@@ -918,9 +918,19 @@ whose it is.
   system: libxcb and libxkbcommon-x11 are loaded only under X11.
 - Themes: Ayu, Catppuccin, Gruvbox, Solarized, Everforest, Flexoki, GitHub, One,
   Rosé Pine, Tokyo Night and JetBrains' Islands, each light and dark, and Darcula,
-  dark, with a terminal palette of its own (One Light its light side). Settings has
+  dark, with a terminal palette of its own (One Light its light side), and High
+  Contrast, for weak sight: black and white grounds, text, code and every color that
+  tells something at 7:1 or more, its own terminal palette. Settings has
   the light one and the dark one apart, and whether the window is light, dark or
-  follows the system.
+  follows the system. Whatever the theme, its text reads (4.5:1 at least: quieter
+  text, a button's words, the colors of a status) and a field's edge and the focus
+  ring show; a color that already did is left as the theme's author made it.
+- Red and green apart (Settings → General → Look), for eyes that confuse them: the
+  theme's greens drawn blue and its reds orange, in the window, diffs and terminals;
+  statuses that stand side by side (an agent's, a check's, a request's, a file's) in
+  blue, sky blue, amber and vermilion of two lightnesses, which a test holds apart as
+  protan and deutan eyes see them in every theme; and git's letter of a file (M, A,
+  ? untracked, U a conflict, ! ignored, D) beside its name wherever it is colored.
 - Style (Settings → General → Look): Classic, dense, or Air, with more room;
   its colors are the theme's, a step lighter or darker for heads and groups.
   In both a diff marks its changed lines with a bar by their numbers, as the
@@ -968,7 +978,10 @@ whose it is.
   Restart), a question's, a file's (its whole path, Open in, its language
   server), an image's. A terminal, a file and an image are on a plate of
   their own under the card.
-- Text (Settings → General): the code font (Fira Code or JetBrains Mono, which
+- Text (Settings → General): the interface text, 10 to 28 points, the whole
+  window drawn to it as a page zoomed (Ctrl+Alt+= and Ctrl+Alt+- step it,
+  Ctrl+Alt+0 gives it back to the system: at first it follows the system's text
+  scale, GNOME's or Windows'); the code font (Fira Code or JetBrains Mono, which
   come with ideae, or one installed), ligatures on or off, the size
   of code in files, Changes and terminals and of the sidebar's text (Ctrl+wheel
   over a view sets it too; over the sidebar its rows and icons grow with it), and

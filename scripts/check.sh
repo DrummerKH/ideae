@@ -22,6 +22,7 @@ scripts/sweep-target.py || true
 
 cargo build
 scripts/string-slices.sh
+scripts/ui-scale-traits.py
 cargo test
 # Each run's count of tests passed is the count it began with: a run that
 # ends early with success (a test's process gone) is no pass.

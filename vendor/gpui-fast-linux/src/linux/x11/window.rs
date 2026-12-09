@@ -1323,7 +1323,8 @@ impl X11WindowStatePtr {
             let mut state = self.state.borrow_mut();
             state.input_handler = Some(input_handler);
         };
-        bounds.map(|b| b.scale(scale_factor))
+        // ideae patch: gpui's places are smaller than the window's by the interface scale.
+        bounds.map(|b| b.scale(scale_factor * crate::interface_scale()))
     }
 
     pub fn set_bounds(&self, bounds: Bounds<i32>) -> anyhow::Result<()> {

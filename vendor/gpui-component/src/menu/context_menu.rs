@@ -200,8 +200,10 @@ impl DeferredMenu {
         deferred(
             anchored().child(
                 div()
-                    .w(window.bounds().size.width)
-                    .h(window.bounds().size.height)
+                    // ideae patch: the window's size where things in it are laid out, as its pointer's places are, at any interface text (ideae's src/ui_scale.rs); its bounds are the system's.
+                    .w(window.viewport_size().width)
+                    // ideae patch: the window's size where things in it are laid out, as its pointer's places are, at any interface text (ideae's src/ui_scale.rs); its bounds are the system's.
+                    .h(window.viewport_size().height)
                     .on_scroll(|_, _, cx| {
                         cx.stop_propagation();
                     })

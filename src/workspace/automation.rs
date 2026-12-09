@@ -861,7 +861,7 @@ impl Workspace {
                                         format!("Tasks and Services are written to {} at the repository root: commit it, and the team has the same.", crate::services::FILE)
                                     })),
                             )
-                            .when_some(file_error.clone(), |form, e| form.child(div().text_xs().text_color(gpui_kit::red()).child(e)))
+                            .when_some(file_error.clone(), |form, e| form.child(div().text_xs().text_color(crate::theme::signals(cx).bad).child(e)))
                             .children(trust_row)
                             .child(field("Setup", "Runs in each new task's worktree, next to the agent", Textarea::new(&setup).into_any_element()))
                             .child(field("Teardown", "Runs when a task is paused or archived", Textarea::new(&teardown).into_any_element()))
@@ -1211,7 +1211,7 @@ mod tests {
         };
         let mark = |cx: &mut TestAppContext| {
             workspace.update(cx, |w, cx| {
-                let marks = w.projects[0].tasks.iter().find(|t| !t.main).and_then(|t| Some(t.view.as_ref()?.read(cx).auto_marks())).unwrap_or_default();
+                let marks = w.projects[0].tasks.iter().find(|t| !t.main).and_then(|t| Some(t.view.as_ref()?.read(cx).auto_marks(cx))).unwrap_or_default();
                 marks.iter().map(|m| m.0).collect::<Vec<_>>().join(" ")
             })
         };

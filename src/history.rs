@@ -972,11 +972,12 @@ impl Render for HistoryView {
 
 /// The lanes' colors, and gray for those past the last drawn.
 fn palette(cx: &App) -> [Hsla; 9] {
-    let dark = cx.theme().mode.is_dark();
+    let (dark, bg) = (cx.theme().mode.is_dark(), cx.theme().background);
     let l = if dark { 0.62 } else { 0.45 };
     let mut colors = [hsla(0., 0., 0.5, 1.); 9];
     for (i, hue) in [0.58, 0.08, 0.9, 0.15, 0.75, 0.45, 0.0, 0.3].into_iter().enumerate() {
-        colors[i] = hsla(hue, 0.7, l, 1.);
+        // Lines, not text: WCAG's least for what is drawn.
+        colors[i] = crate::theme::legible(hsla(hue, 0.7, l, 1.), bg, 3.);
     }
     colors
 }
@@ -1187,7 +1188,12 @@ fn ref_badges(ix: usize, commit: &git::Commit, cx: &App) -> Option<AnyElement> {
                     .px_1()
                     .rounded_sm()
                     .bg(cx.theme().accent)
-                    .text_color(if tag { gpui_kit::yellow() } else { cx.theme().primary })
+                    // On the chip's own ground, which is not the background.
+                    .text_color(crate::theme::legible(
+                        if tag { crate::theme::signals(cx).pending } else { crate::theme::signals(cx).accent },
+                        cx.theme().background.blend(cx.theme().accent),
+                        4.5,
+                    ))
                     .child(name.trim_start_matches("tag: ").to_string()),
             )
             .when(more > 0, |refs| refs.child(div().flex_none().text_color(cx.theme().muted_foreground).child(format!("+{more}"))))

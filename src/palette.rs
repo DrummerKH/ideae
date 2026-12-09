@@ -492,7 +492,7 @@ impl Workspace {
                         if changes > 0 {
                             detail.push(if changes == 1 { "1 file changed".into() } else { format!("{changes} files changed") });
                         }
-                        (task::status_glyph(&v.agent.status), false)
+                        (task::status_glyph(&v.agent.status, cx), false)
                     }
                     None => {
                         detail.push("paused".into());
@@ -522,14 +522,14 @@ impl Workspace {
                 let view = t.view.as_ref().map(|v| v.read(cx));
                 for q in &t.questions {
                     let closed = q.closed > 0;
-                    let status = view.filter(|_| !closed).and_then(|v| v.agent_of(task::Who::Question(q.id))).and_then(|a| task::status_glyph(&a.status));
+                    let status = view.filter(|_| !closed).and_then(|v| v.agent_of(task::Who::Question(q.id))).and_then(|a| task::status_glyph(&a.status, cx));
                     let when = if closed { q.closed } else { q.created.max(q.active).max(q.opened) };
                     let mut detail = format!("question · {}", p.name);
                     if !t.main {
                         detail.push_str(&format!(" · {}", self.task_title(pi, ti, cx)));
                     }
                     detail.push_str(&if closed { format!(" · closed {}", crate::sidebar::ago(q.closed)) } else { format!(" · {}", crate::sidebar::ago(when)) });
-                    let mark = status.or(Some(("?", hsla(0., 0., 0.55, 1.))));
+                    let mark = status.or(Some(("?", crate::theme::signals(cx).idle)));
                     let project = if t.main { p.name.clone() } else { format!("{} {}", p.name, self.task_title(pi, ti, cx)) };
                     tasks.push(Row { when, path: t.path.clone(), title: format!("? {}", q.title), detail, project, mark, paused: closed, question: Some((q.id, closed)), kept: None });
                 }
@@ -574,6 +574,7 @@ impl Workspace {
             self.projects.iter().enumerate().filter(|(pi, _)| self.in_space(*pi)).map(|(_, p)| (p.path.clone(), p.name.clone())).collect();
         let root = self.archive_dir.clone();
         let this = cx.weak_entity();
+        let idle = crate::theme::signals(cx).idle;
         cx.spawn(async move |_, cx| {
             let found = cx
                 .background_spawn(async move {
@@ -599,7 +600,7 @@ impl Workspace {
                         let _ = this.update(cx, |w, cx| w.restore_dialog(item, window, cx));
                     })
                     .detail(detail);
-                    entry.mark = Some((mark, hsla(0., 0., 0.55, 1.)));
+                    entry.mark = Some((mark, idle));
                     entry.found_by = Some(found_by);
                     entry.dim = true;
                     entry.archived = true;

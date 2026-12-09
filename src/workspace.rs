@@ -340,6 +340,20 @@ impl Project {
     }
 }
 
+/// What the title bar tells of the agents' usage (`Workspace::recount_usage`).
+#[derive(Default, PartialEq)]
+pub struct UsageShown {
+    /// Tokens of the last day.
+    pub tokens: u64,
+    /// The same by agent, with more than one.
+    pub by_agent: std::rc::Rc<[(String, u64)]>,
+    /// The plan's limits by agent, each with when it was told: those past their reset are left out where they are
+    /// drawn, as time passes them.
+    pub limits: std::rc::Rc<[(String, u64, Vec<crate::meter::Limit>)]>,
+    /// How many of them hold now: one fewer, a reset passed, and the bar is drawn again.
+    live: usize,
+}
+
 pub struct Workspace {
     pub projects: Vec<Project>,
     /// The task in view, by worktree path.
@@ -491,6 +505,11 @@ pub struct Workspace {
     /// What each task's agent has used, by worktree, with when the
     /// transcript it is read from was last written to.
     pub usage: std::collections::HashMap<PathBuf, (Option<std::time::SystemTime>, crate::usage::Usage)>,
+    /// The title bar's sums of `usage` for the space in the window, made again when it, the space or the settings
+    /// change (`recount_usage`), not at each frame.
+    pub usage_shown: UsageShown,
+    /// The tasks the sums were last made of, in the list's order (`tell_what_is_hidden`).
+    usage_seen: Vec<PathBuf>,
     reading_usage: bool,
     /// Sessions already told of as over the limit set.
     usage_warned: std::collections::HashSet<PathBuf>,
@@ -575,6 +594,7 @@ impl Workspace {
             .or_else(|| saved.appearance.as_deref().and_then(Appearance::parse))
             .unwrap_or(Appearance::Auto);
         theme::choose(&saved.settings.theme, saved.settings.dark_theme(), cx);
+        theme::set_color_blind(saved.settings.color_blind);
         theme::set_code_font(&saved.settings.code_font, cx);
         theme::set_ligatures(saved.settings.ligatures, cx);
         theme::apply(appearance, window, cx);
@@ -908,7 +928,9 @@ impl Workspace {
                     if n % often == 0 {
                         this.sync_worktrees(window, cx);
                         // Tasks come and go with their worktrees.
-                        this.tell_what_is_hidden();
+                        if this.tell_what_is_hidden() {
+                            cx.notify();
+                        }
                     }
                     // Every two minutes: a battery runs down slowly.
                     if n % 40 == 5 {
@@ -1018,6 +1040,8 @@ impl Workspace {
             menu_on: None,
             variant_info: Default::default(),
             usage: Default::default(),
+            usage_shown: Default::default(),
+            usage_seen: Vec::new(),
             reading_usage: false,
             usage_warned: Default::default(),
             whole_answers: Default::default(),
@@ -1099,7 +1123,9 @@ impl Workspace {
         // Tasks of before get their links once the teams' layers are read.
         this.read_team_layers(cx);
         this.read_key_history(window, cx);
-        this.tell_what_is_hidden();
+        if this.tell_what_is_hidden() {
+            cx.notify();
+        }
         // A presentation that was on is on again, with all that goes with it.
         if this.presenting.is_some() {
             this.apply_presenting(cx);
@@ -1500,8 +1526,10 @@ impl Workspace {
     /// The now-and-then save: what it takes from the UI thread is the copy
     /// of the state; turning it into text and writing it happen off it.
     pub(crate) fn save_later(&mut self, cx: &mut Context<Self>) {
-        // A task added or renamed: the load readout names it so at once.
-        self.tell_what_is_hidden();
+        // A task added or renamed: the load readout names it so at once; one come, gone or moved, the title bar's sums.
+        if self.tell_what_is_hidden() {
+            cx.notify();
+        }
         let snapshot = (self.snapshot(cx), crate::machine::taken_in(self.store), self.kept_aside());
         self.save_seq += 1;
         let (seq, last) = (self.save_seq, self.last_saved.clone());
@@ -2629,7 +2657,7 @@ impl Workspace {
                                         form.child(
                                             div()
                                                 .text_xs()
-                                                .text_color(hsla(0.08, 0.9, 0.55, 1.))
+                                                .text_color(crate::theme::signals(cx).pending)
                                                 .child("Variants need a prompt: it is sent to every agent as it is."),
                                         )
                                     },
@@ -3371,12 +3399,26 @@ impl Workspace {
         if std::mem::replace(&mut self.reading_usage, true) {
             return;
         }
+        let mut aged_out = Vec::new();
         let known: Vec<(PathBuf, crate::agents::SessionRef, Option<std::time::SystemTime>)> = self
             .projects
             .iter()
             .flat_map(|p| &p.tasks)
-            .filter(|t| t.view.is_some() && !crate::hosts::is_remote(&t.path))
-            .filter_map(|t| Some((t.path.clone(), t.session_ref()?, self.usage.get(&t.path).and_then(|(written, _)| *written))))
+            .filter(|t| !crate::hosts::is_remote(&t.path))
+            .filter_map(|t| {
+                // A day gone by since an answer it counts: read again, as if written to; a paused task's too, else
+                // only those open.
+                let now = state::now();
+                let aged = self.usage.get(&t.path).is_some_and(|(_, u)| u.recent_ages != 0 && now >= u.recent_ages);
+                if t.view.is_none() && !aged {
+                    return None;
+                }
+                if aged {
+                    aged_out.push(t.path.clone());
+                }
+                let before = self.usage.get(&t.path).filter(|_| !aged).and_then(|(written, _)| *written);
+                Some((t.path.clone(), t.session_ref()?, before))
+            })
             .collect();
         // Questions by their own sessions: how full each is, for its tab.
         let asked: Vec<(PathBuf, u32, crate::agents::SessionRef, Option<std::time::SystemTime>)> = self
@@ -3411,7 +3453,10 @@ impl Workspace {
                         .filter_map(|(path, who, before)| {
                             let transcript = who.own_transcript(&path)?;
                             let written = who.written(&transcript);
-                            (written != before).then(|| who.profile.adapter().usage(&transcript)).flatten().map(|usage| (path, written, usage))
+                            (written != before)
+                                .then(|| who.profile.adapter().usage(&transcript))
+                                .flatten()
+                                .map(|usage| (path, written, crate::usage::Usage { profile: who.profile.id.clone(), ..usage }))
                         })
                         .collect::<Vec<_>>()
                 })
@@ -3441,13 +3486,27 @@ impl Workspace {
                     }
                     this.question_usage.insert((path, n), written);
                 }
+                // Aged and not read again (its transcript gone, its agent changed or no longer known): its day is taken
+                // as gone, the count emptied, rather than kept for good and looked for at every refresh.
+                for path in aged_out.iter().filter(|path| !read.iter().any(|(read, _, _)| read == *path)) {
+                    if let Some((_, usage)) = this.usage.get_mut(path) {
+                        (usage.recent, usage.recent_ages) = (0, 0);
+                    }
+                }
                 let limit = u64::from(state::with_settings(|s| s.token_warn_k)) * 1000;
                 for (path, written, usage) in read {
+                    // Read of an agent the task has since left: the one it goes on with is read next time.
+                    let now_with = this.find(&path).and_then(|(pi, ti)| this.projects[pi].tasks[ti].sessions.last().map(|s| s.profile.clone()));
+                    if now_with.is_some_and(|id| id != usage.profile) {
+                        continue;
+                    }
                     // A new session of the task starts its count again.
                     if this.usage.get(&path).is_some_and(|(_, before)| before.spent() > usage.spent()) {
                         this.usage_warned.remove(&path);
                     }
-                    if limit > 0 && usage.spent() >= limit && this.shows_path(&path) && this.usage_warned.insert(path.clone()) {
+                    // Read again only as the day passed, nothing new written: no news of its agent, nothing to warn of.
+                    let aged = aged_out.contains(&path) && this.usage.get(&path).is_some_and(|(was, _)| *was == written);
+                    if !aged && limit > 0 && usage.spent() >= limit && this.shows_path(&path) && this.usage_warned.insert(path.clone()) {
                         let name = this.find(&path).map(|(pi, ti)| format!("{} · {}", this.projects[pi].name, this.projects[pi].tasks[ti].label())).unwrap_or_default();
                         let told = format!("{name}: its agent has used {} tokens in this session.", crate::usage::tokens(usage.spent()));
                         window.push_notification(gpui_kit::component::notification::Notification::warning(told.clone()).title("Tokens"), cx);
@@ -3471,38 +3530,62 @@ impl Workspace {
                     this.usage.insert(path, (written, usage));
                     cx.notify();
                 }
+                // Read now and then: a limit whose reset passed goes from the bar though no transcript changed.
+                if this.recount_usage() {
+                    cx.notify();
+                }
             });
         })
         .detach();
     }
 
+    /// The title bar's sums made again: after `usage` was read, the space switched, the settings (agents' names) changed.
+    /// Whether what it shows changed.
+    pub fn recount_usage(&mut self) -> bool {
+        let limits: std::rc::Rc<[_]> = self.limits_told().into();
+        let now = state::now();
+        let live = limits.iter().map(|(_, at, l)| l.iter().filter(|l| !l.stale(*at, now)).count()).sum();
+        let shown = UsageShown { tokens: self.tokens_of_the_day(), by_agent: self.tokens_by_agent().into(), limits, live };
+        let changed = shown != self.usage_shown;
+        self.usage_shown = shown;
+        changed
+    }
+
     /// What all the tasks' agents took in the last day.
     pub fn tokens_of_the_day(&self) -> u64 {
         // Of the space in the window: what the others took is theirs to show.
-        self.usage.iter().filter(|(path, _)| self.find(path).is_none_or(|(pi, ti)| self.task_in_space(pi, ti))).map(|(_, (_, usage))| usage.recent).sum()
+        self.usage.iter().filter(|(path, _)| self.find(path).is_some_and(|(pi, ti)| self.task_in_space(pi, ti))).map(|(_, (_, usage))| usage.recent).sum()
     }
 
     /// The plan's limits the agents last told (Claude Code's status line,
     /// Codex's counts), by agent: the latest of each, those past their reset
     /// left out.
+    #[cfg(test)]
     pub fn limits(&self) -> Vec<(String, Vec<crate::meter::Limit>)> {
         let now = state::now();
+        self.limits_told()
+            .into_iter()
+            .map(|(name, at, limits)| (name, limits.into_iter().filter(|l| !l.stale(at, now)).collect::<Vec<_>>()))
+            .filter(|(_, limits)| !limits.is_empty())
+            .collect()
+    }
+
+    /// The latest limits each agent told, with when, stale or not.
+    fn limits_told(&self) -> Vec<(String, u64, Vec<crate::meter::Limit>)> {
         let mut by: std::collections::BTreeMap<String, (u64, &[crate::meter::Limit])> = Default::default();
         state::with_settings(|s| {
             for (path, (_, usage)) in self.usage.iter().filter(|(_, (_, usage))| !usage.limits.is_empty()) {
-                let Some((pi, ti)) = self.find(path).filter(|&(pi, ti)| self.task_in_space(pi, ti)) else { continue };
-                let id = self.projects[pi].tasks[ti].sessions.last().map(|x| x.profile.clone()).unwrap_or_default();
-                let name = s.profile(&id).map_or_else(|| "Agent".to_string(), |p| p.name.clone());
+                if self.find(path).filter(|&(pi, ti)| self.task_in_space(pi, ti)).is_none() {
+                    continue;
+                }
+                let name = s.profile(&usage.profile).map_or_else(|| "Agent".to_string(), |p| p.name.clone());
                 let latest = by.entry(name).or_default();
                 if usage.limits_at >= latest.0 {
                     *latest = (usage.limits_at, &usage.limits);
                 }
             }
         });
-        by.into_iter()
-            .map(|(name, (at, limits))| (name, limits.iter().filter(|l| !l.stale(at, now)).cloned().collect::<Vec<_>>()))
-            .filter(|(_, limits)| !limits.is_empty())
-            .collect()
+        by.into_iter().map(|(name, (at, limits))| (name, at, limits.to_vec())).collect()
     }
 
     /// The same by agent, with more than one: by profile name.
@@ -3513,9 +3596,10 @@ impl Workspace {
                 return;
             }
             for (path, (_, usage)) in &self.usage {
-                let Some((pi, ti)) = self.find(path).filter(|&(pi, ti)| self.task_in_space(pi, ti)) else { continue };
-                let id = self.projects[pi].tasks[ti].sessions.last().map(|x| x.profile.clone()).unwrap_or_default();
-                let name = s.profile(&id).map_or_else(|| "Other".to_string(), |p| p.name.clone());
+                if self.find(path).filter(|&(pi, ti)| self.task_in_space(pi, ti)).is_none() {
+                    continue;
+                }
+                let name = s.profile(&usage.profile).map_or_else(|| "Other".to_string(), |p| p.name.clone());
                 *by.entry(name).or_default() += usage.recent;
             }
         });
@@ -3564,6 +3648,13 @@ impl Workspace {
             });
         })
         .detach();
+    }
+
+    /// The interface text a point larger or smaller, or as the system's (Ctrl+Alt+=, -, 0).
+    pub fn step_interface_text(&mut self, by: Option<f32>, cx: &mut Context<Self>) {
+        let mut settings = state::settings();
+        crate::ui_scale::step(&mut settings, by);
+        self.apply_settings(settings, cx);
     }
 
     pub fn toggle_power_saving(&mut self, cx: &mut Context<Self>) {
@@ -3660,8 +3751,9 @@ impl Workspace {
         if !cfg!(test) {
             gpui_kit::base::input::HUMP_WORDS.store(new.hump_words, std::sync::atomic::Ordering::Relaxed);
         }
-        if (old.theme.as_str(), old.dark_theme()) != (new.theme.as_str(), new.dark_theme()) {
+        if (old.theme.as_str(), old.dark_theme(), old.color_blind) != (new.theme.as_str(), new.dark_theme(), new.color_blind) {
             theme::choose(&new.theme, new.dark_theme(), cx);
+            theme::set_color_blind(new.color_blind);
             theme::apply_everywhere(self.appearance, cx);
         }
         if old.inlay_hints != new.inlay_hints || old.blame_at_line_end != new.blame_at_line_end || old.line_blame != new.line_blame {
@@ -3677,6 +3769,11 @@ impl Workspace {
         }
         if old.ligatures != new.ligatures {
             theme::set_ligatures(new.ligatures, cx);
+        }
+        if old.interface_text != new.interface_text {
+            let size = crate::ui_scale::interface_text(&new);
+            // Out of this window's update: every window is told, this one too.
+            cx.defer(move |cx| crate::ui_scale::set(size, cx));
         }
         if theme::terminal_appearance(&old) != theme::terminal_appearance(&new) {
             let appearance = theme::terminal_appearance(&new);
@@ -3728,6 +3825,7 @@ impl Workspace {
             }
         }
         crate::predict::settings_changed(&old, &new, cx);
+        let _ = self.recount_usage();
         self.save_later(cx);
         cx.notify();
     }

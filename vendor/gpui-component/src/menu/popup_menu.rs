@@ -1207,13 +1207,15 @@ impl PopupMenu {
     fn update_submenu_menu_anchor(&mut self, window: &Window) {
         let bounds = self.bounds;
         let max_width = self.max_width();
-        let (anchor, left) = if max_width + bounds.origin.x > window.bounds().size.width {
+        // ideae patch: the window's size where things in it are laid out, as its pointer's places are, at any interface text (ideae's src/ui_scale.rs); its bounds are the system's.
+        let (anchor, left) = if max_width + bounds.origin.x > window.viewport_size().width {
             (Anchor::TopRight, -px(16.))
         } else {
             (Anchor::TopLeft, bounds.size.width - px(8.))
         };
 
-        let is_bottom_pos = bounds.origin.y + bounds.size.height > window.bounds().size.height;
+        // ideae patch: the window's size where things in it are laid out, as its pointer's places are, at any interface text (ideae's src/ui_scale.rs); its bounds are the system's.
+        let is_bottom_pos = bounds.origin.y + bounds.size.height > window.viewport_size().height;
         self.submenu_anchor = if is_bottom_pos {
             (anchor.other_side_along(gpui::Axis::Vertical), left)
         } else {
@@ -1483,7 +1485,8 @@ impl Render for PopupMenu {
         let items_count = self.menu_items.len();
 
         let max_height = self.max_height.unwrap_or_else(|| {
-            let window_half_height = window.window_bounds().get_bounds().size.height * 0.5;
+            // ideae patch: the window's size where things in it are laid out, as its pointer's places are, at any interface text (ideae's src/ui_scale.rs); its bounds are the system's.
+            let window_half_height = window.viewport_size().height * 0.5;
             window_half_height.min(px(450.))
         });
 

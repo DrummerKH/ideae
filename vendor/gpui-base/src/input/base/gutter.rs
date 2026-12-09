@@ -116,6 +116,14 @@ impl<M: InputModeKind> InputBaseState<M> {
         cx.notify();
     }
 
+    /// ideae patch: the bookmarks' color, as a new theme has it, the rows kept.
+    pub fn set_bookmark_color(&mut self, color: Hsla, cx: &mut Context<Self>) {
+        if self.gutter.bookmark_color != color {
+            self.gutter.bookmark_color = color;
+            cx.notify();
+        }
+    }
+
     /// The bookmarked rows, in order.
     pub fn bookmark_rows(&self) -> Vec<usize> {
         let Some(offsets) = &self.gutter.bookmarks else { return Vec::new() };

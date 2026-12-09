@@ -40,6 +40,12 @@ pub struct Usage {
     /// What the answers of the last day took: input not read from the
     /// cache, and output.
     pub recent: u64,
+    /// When the oldest of those leaves the day (epoch seconds), 0 with none: from then `recent` is read again,
+    /// though the transcript is not written to.
+    pub recent_ages: u64,
+    /// The agent profile whose transcript it was read from: its tokens and limits told under its name, whatever
+    /// agent the task has gone on with since.
+    pub profile: String,
     /// The model's context window, when the agent tells it; else guessed
     /// from the model (`window()`).
     pub window: u64,
@@ -188,6 +194,7 @@ impl Tail {
             usage.output += output;
             if *at >= day_ago {
                 usage.recent += input + output;
+                usage.recent_ages = if usage.recent_ages == 0 { at + 86_401 } else { usage.recent_ages.min(at + 86_401) };
             }
         }
         usage
@@ -360,6 +367,7 @@ mod tests {
         std::fs::write(&path, [answer("old", 3 * 86_400, 1000, 0, 500), answer("new", 3600, 200, 149_800, 50)].join("\n")).unwrap();
         let usage = read(&path).unwrap();
         assert_eq!((usage.spent(), usage.recent), (1750, 250), "of the last day only the later answer");
+        assert!(usage.recent_ages.abs_diff(now - 3600 + 86_401) <= 1, "read again when that answer leaves the day");
         assert_eq!(usage.fill(), 0.75, "150k of 200k");
         assert_eq!(Usage { context: 300_000, ..Usage::default() }.fill(), 0.3, "more than the small window holds: it is the large one");
         assert_eq!(Usage { model: "claude-opus-5-5".into(), context: 150_000, ..Usage::default() }.fill(), 0.15, "a million of itself");

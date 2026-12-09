@@ -3,7 +3,7 @@
 
 use gpui_kit::{Action, App, KeyBinding, NoAction};
 
-use crate::{AskQuestion, FindInFiles, ReplaceInFiles, GoToFile, GoToSymbol, NewTask, SwitchTheme, OpenSettings, Quit, keys, palette, task};
+use crate::{AskQuestion, InterfaceAsSystem, InterfaceLarger, InterfaceSmaller, FindInFiles, ReplaceInFiles, GoToFile, GoToSymbol, NewTask, SwitchTheme, OpenSettings, Quit, keys, palette, task};
 
 /// Where a shortcut works.
 #[derive(Clone, Copy, PartialEq)]
@@ -58,6 +58,9 @@ pub static SHORTCUTS: &[Shortcut] = &[
     shortcut!("new_task", "New task", "ctrl-shift-t", Everywhere, NewTask),
     shortcut!("ask_question", "Ask a question", "ctrl-i", Everywhere, AskQuestion),
     shortcut!("go_to_file", "Go to file", "ctrl-shift-n", Everywhere, GoToFile),
+    shortcut!("interface_larger", "Interface text larger", "ctrl-alt-=", Everywhere, InterfaceLarger),
+    shortcut!("interface_smaller", "Interface text smaller", "ctrl-alt--", Everywhere, InterfaceSmaller),
+    shortcut!("interface_as_system", "Interface text as the system's", "ctrl-alt-0", Everywhere, InterfaceAsSystem),
     shortcut!("branches", "Branches", "ctrl-shift-`", NotInTerminal, task::ShowBranches),
     shortcut!("go_to_symbol", "Go to class or symbol", "ctrl-n", NotInTerminal, GoToSymbol),
     shortcut!("find_in_files", "Find in files", "ctrl-shift-f", Everywhere, FindInFiles),

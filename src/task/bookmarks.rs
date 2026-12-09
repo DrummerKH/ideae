@@ -5,8 +5,8 @@ use super::*;
 actions!(ideae_file, [ToggleBookmark, NextBookmark, PrevBookmark]);
 actions!(ideae_task, [ShowBookmarks]);
 
-pub(super) fn bookmark_color() -> Hsla {
-    hsla(0.58, 0.75, 0.55, 1.)
+pub(super) fn bookmark_color(cx: &App) -> Hsla {
+    crate::theme::signals(cx).working
 }
 
 /// The bookmark after the line, or before it when `back`: round the end
@@ -67,7 +67,7 @@ impl TaskView {
     /// A file opens with the bookmarks it had.
     pub(super) fn give_bookmarks(&self, path: &std::path::Path, editor: &Entity<EditorState>, cx: &mut App) {
         let rows: Vec<usize> = self.bookmarks.get(&self.rel_path(path)).map(|rows| rows.iter().map(|&r| r as usize).collect()).unwrap_or_default();
-        editor.update(cx, |state, cx| state.set_bookmarks(&rows, bookmark_color(), cx));
+        editor.update(cx, |state, cx| state.set_bookmarks(&rows, bookmark_color(cx), cx));
     }
 
     /// The task's work as another window left it (its store, crate::machine):
@@ -199,7 +199,7 @@ mod tests {
             };
             editor.update(cx, |state, cx| {
                 state.set_value("zero\none\ntwo\nthree\n", window, cx);
-                state.set_bookmarks(&[1, 3], super::bookmark_color(), cx);
+                state.set_bookmarks(&[1, 3], super::bookmark_color(cx), cx);
             });
             assert_eq!(editor.read(cx).bookmark_rows(), [1, 3]);
             assert_eq!(edit(0..0, "new\n", window, cx), [2, 4], "a line put in above both");
@@ -211,7 +211,7 @@ mod tests {
             editor.update(cx, |state, cx| state.toggle_bookmark(0, cx));
             assert_eq!(editor.read(cx).bookmark_rows(), [0, 4]);
 
-            let note = |text: &str| Some(GutterNote { text: text.to_string().into(), run: Default::default(), color: gpui_kit::black(), tint: Some(gpui_kit::blue()) });
+            let note = |text: &str| Some(GutterNote { text: text.to_string().into(), run: Default::default(), color: gpui_kit::black(), tint: Some(crate::theme::signals(cx).working) });
             let notes = GutterNotes { chars: 20, rows: vec![note("2026-11-03 Ann"), note(""), None, note("2026-11-04 Bob")] };
             editor.update(cx, |state, cx| state.set_gutter_notes(Some(std::rc::Rc::new(notes)), cx));
             window.render_frame(cx);

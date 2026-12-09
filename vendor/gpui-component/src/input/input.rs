@@ -688,7 +688,9 @@ impl RenderOnce for Input {
             _ => px(6.),
         };
 
-        let (bg, _) = input_style(presentation.is_disabled(), cx);
+        // ideae patch: the field's own text color, not what the row around it draws in (a muted row's
+        // filter field was drawn muted).
+        let (bg, fg) = input_style(presentation.is_disabled(), cx);
         let bg = if presentation.is_code_editor() {
             cx.theme().editor_background()
         } else {
@@ -774,6 +776,7 @@ impl RenderOnce for Input {
             })
             .when(self.appearance, |this| {
                 this.bg(bg)
+                    .text_color(fg)
                     .rounded(cx.theme().radius)
                     .when(self.bordered, |this| {
                         this.border_1().border_color(cx.theme().input)

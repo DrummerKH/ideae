@@ -1408,11 +1408,11 @@ impl Workspace {
         }
         let Some(view) = &t.view else { return ("closed".into(), muted, None) };
         let v = view.read(cx);
-        let color = task::status_glyph(&v.agent.status).map_or(muted, |g| g.1);
+        let color = task::status_glyph(&v.agent.status, cx).map_or(muted, |g| g.1);
         match &v.agent.status {
             // A while with no word from it: it asks something first, to trust the folder say.
             AgentStatus::Unknown if t.created > 0 && state::now().saturating_sub(t.created) > 12 => {
-                ("waits for you: open its agent, it asks something before it starts (to trust the folder, say)".into(), hsla(0.08, 0.9, 0.55, 1.), None)
+                ("waits for you: open its agent, it asks something before it starts (to trust the folder, say)".into(), crate::theme::signals(cx).asks, None)
             }
             AgentStatus::Unknown => ("starting".into(), color, None),
             AgentStatus::Idle => ("idle".into(), color, None),
@@ -1432,7 +1432,7 @@ impl Workspace {
                 let t = &self.projects[pi].tasks[ti];
                 match &t.view {
                     _ if t.busy.is_some() => ("…", muted),
-                    Some(view) => task::status_glyph(&view.read(cx).agent.status).unwrap_or(("·", muted)),
+                    Some(view) => task::status_glyph(&view.read(cx).agent.status, cx).unwrap_or(("·", muted)),
                     None => ("·", muted),
                 }
             })
@@ -1482,7 +1482,7 @@ impl Workspace {
             let t = &self.projects[pi].tasks[ti];
             let (path, here) = (t.path.clone(), t.path == current.path);
             let glyph = match &t.view {
-                Some(view) => task::status_glyph(&view.read(cx).agent.status),
+                Some(view) => task::status_glyph(&view.read(cx).agent.status, cx),
                 None => None,
             };
             let hint = if t.note.is_empty() { format!("Variant {}", letter(t.variant)) } else { format!("Variant {}: {}", letter(t.variant), t.note) };
@@ -1761,15 +1761,15 @@ impl Workspace {
                         )
                     })
                     .when_some(question, |card, question| {
-                        card.child(div().pl(px(34.)).text_sm().text_color(hsla(0.08, 0.9, 0.55, 1.)).child(question))
+                        card.child(div().pl(px(34.)).text_sm().text_color(crate::theme::signals(cx).asks).child(question))
                     })
                     .when(queued, |card| {
                         card.child(div().pl(px(34.)).text_xs().text_color(muted).child("Your message goes to it when its turn ends."))
                     })
                     .when_some(check, |card, run| {
                         let color = match run.state {
-                            RunState::Passed => hsla(0.33, 0.6, 0.45, 1.),
-                            RunState::Failed(_) => hsla(0.0, 0.7, 0.55, 1.),
+                            RunState::Passed => crate::theme::signals(cx).good,
+                            RunState::Failed(_) => crate::theme::signals(cx).bad,
                             _ => muted,
                         };
                         card.child(
@@ -2330,6 +2330,7 @@ pub(crate) mod tests {
             let limits = vec![crate::meter::Limit { name: "5h".into(), used: 23., resets: crate::state::now() + 3600 }, crate::meter::Limit { name: "7d".into(), used: 41., resets: 1 }];
             let used = crate::usage::Usage { context: 170_000, recent: 495_000, limits, limits_at: 1, ..Default::default() };
             w.usage.insert(paths[0].clone(), (None, used));
+            let _ = w.recount_usage();
             cx.notify();
         });
         // The screen draws with all of it on.
@@ -2485,7 +2486,7 @@ pub(crate) mod tests {
             let b = w.find(&paths[1]).unwrap();
             assert!(!w.in_space(0) && !w.shows(b.0, b.1) && w.active.is_none(), "another space: its task left the window");
             assert!(w.waiting_elsewhere(cx) >= 1, "that one waits there is a number by the switch");
-            assert_eq!(w.tokens_of_the_day(), 0, "what its agents took is not this space's");
+            assert_eq!(w.usage_shown.tokens, 0, "what its agents took is not this space's");
             let saved = w.snapshot(cx);
             assert_eq!((saved.space.as_deref(), saved.projects[0].space.as_deref()), (Some("Home"), Some("Work")), "by name, for older versions");
             assert_eq!((saved.space_id.as_deref(), saved.projects[0].space_id.as_deref()), (Some("h"), Some("w")));

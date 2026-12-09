@@ -2082,12 +2082,12 @@ impl TaskView {
 
     /// "editing" by the file the agent writes to now, a dot by those it
     /// wrote to since the last prompt.
-    fn agent_mark(&self, path: &str) -> Option<Div> {
+    fn agent_mark(&self, path: &str, cx: &App) -> Option<Div> {
         let editing = self.agent_editing.as_deref() == Some(path);
         // What a question's agent wrote, told from what the task's did.
         let asked = self.question_touched.get(path).is_some_and(|n| self.questions.iter().any(|q| q.id == *n));
         (editing || self.agent_touched.contains(path) || asked)
-            .then(|| div().text_xs().text_color(gpui_kit::blue()).child(if editing { "editing" } else if asked { "?" } else { "●" }))
+            .then(|| div().text_xs().text_color(crate::theme::signals(cx).working).child(if editing { "editing" } else if asked { "?" } else { "●" }))
     }
 
     /// The open files look again at what they differ from: after the

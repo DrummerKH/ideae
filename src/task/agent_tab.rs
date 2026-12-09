@@ -769,7 +769,7 @@ impl TaskView {
         // As its mark on the tab and in the list: working, waiting for you, done; ready says nothing more.
         let tint = match agent.status {
             Idle | Unknown => muted,
-            _ => status_glyph(&agent.status).map_or(muted, |(_, color)| color),
+            _ => status_glyph(&agent.status, cx).map_or(muted, |(_, color)| color),
         };
         // Its status is on its tab; here its mark, its name in the mark's tooltip.
         Some(

@@ -307,7 +307,8 @@ impl Render for CodeActionMenu {
         deferred(CaretAnchoredPopup::new(
             self.state.clone(),
             move |anchor, window, cx| {
-                let max_width = MAX_MENU_WIDTH.min(window.bounds().size.width - anchor.x);
+                // ideae patch: the window's size where things in it are laid out, as its pointer's places are, at any interface text (ideae's src/ui_scale.rs); its bounds are the system's.
+                let max_width = MAX_MENU_WIDTH.min(window.viewport_size().width - anchor.x);
 
                 // A flex root measures to its contents; a block root would
                 // stretch its outside-click hitbox across the viewport.

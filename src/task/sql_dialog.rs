@@ -262,7 +262,7 @@ pub fn connection_dialog(id: Option<String>, saved: Option<Saved>, window: &mut 
                                 Some(Kept::Unknown) => (format!("Kept in {}, never in a file.", keyring_name()), false),
                                 None => (format!("Kept in {}, never in a file.", keyring_name()), false),
                             };
-                            h_flex().gap_2().child(div().w(px(96.)).flex_none()).child(div().flex_1().text_xs().text_color(if warn { hsla(0.08, 0.9, 0.45, 1.) } else { muted }).child(text))
+                            h_flex().gap_2().child(div().w(px(96.)).flex_none()).child(div().flex_1().text_xs().text_color(if warn { crate::theme::signals(cx).pending } else { muted }).child(text))
                         })
                         .child(row("Database", &f.database))
                         .child(h_flex().gap_1().items_center().child(label("Profile")).children([(false, "Development"), (true, "Production")].into_iter().map(|(on, name)| {
@@ -271,7 +271,7 @@ pub fn connection_dialog(id: Option<String>, saved: Option<Saved>, window: &mut 
                                 .xsmall()
                                 .ghost()
                                 .label(name)
-                                .when(on, |b| b.text_color(gpui_kit::red()))
+                                .when(on, |b| b.text_color(crate::theme::signals(cx).bad))
                                 .selected(production.get() == on)
                                 .on_click(move |_, window, _| {
                                     production.set(on);
@@ -347,7 +347,7 @@ pub fn connection_dialog(id: Option<String>, saved: Option<Saved>, window: &mut 
                             TlsMode::Require => "Always encrypted; the server's certificate is not checked.",
                             TlsMode::Verify => "Always encrypted, and the certificate has to be this server's.",
                         }))
-                        .when_some(said, |this, (good, text)| this.child(div().id("sql-test-said").test_support().text_xs().text_color(if good { gpui_kit::green() } else { gpui_kit::red() }).child(text))),
+                        .when_some(said, |this, (good, text)| this.child(div().id("sql-test-said").test_support().text_xs().text_color(if good { crate::theme::signals(cx).good } else { crate::theme::signals(cx).bad }).child(text))),
                 )
             })
             .footer(
@@ -436,7 +436,7 @@ pub fn bastion_dialog(id: Option<String>, saved: Option<Saved>, window: &mut Win
                         .child(row("User", &user))
                         .child(row("Private key", &key))
                         .child(div().text_xs().text_color(muted).child("Runs your ssh: its agent, known_hosts and ~/.ssh/config apply. A key with a passphrase has to be in ssh-agent."))
-                        .when_some(said.borrow().clone(), |this, text| this.child(div().text_xs().text_color(gpui_kit::red()).child(text))),
+                        .when_some(said.borrow().clone(), |this, text| this.child(div().text_xs().text_color(crate::theme::signals(cx).bad).child(text))),
                 )
             })
             .footer(h_flex().justify_end().gap_2().child(Button::new("sql-bastion-cancel").ghost().label("Cancel").on_click(|_, window, cx| window.close_dialog(cx))).child(
@@ -515,6 +515,7 @@ pub fn import_dialog(window: &mut Window, cx: &mut App) {
         .detach();
     window.open_dialog(cx, move |dialog, _, cx| {
         let muted = cx.theme().muted_foreground;
+        let good = crate::theme::signals(cx).good;
         let (shown, taking, adding) = (found.clone(), found.clone(), found.clone());
         let (status, look) = (looking.clone(), looking.clone());
         dialog
@@ -549,7 +550,7 @@ pub fn import_dialog(window: &mut Window, cx: &mut App) {
                         .into_any_element(),
                 };
                 let status = status.borrow().clone();
-                content.child(v_flex().gap_2().child(body).when_some(status, |this, (busy, text)| this.child(div().text_xs().text_color(if busy { muted } else { gpui_kit::green() }).child(text))).child(div().text_xs().text_color(muted).child("Passwords stay in DataGrip: each connection asks for its own once, in its form.")))
+                content.child(v_flex().gap_2().child(body).when_some(status, |this, (busy, text)| this.child(div().text_xs().text_color(if busy { muted } else { good }).child(text))).child(div().text_xs().text_color(muted).child("Passwords stay in DataGrip: each connection asks for its own once, in its form.")))
             })
             .footer(h_flex().justify_end().gap_2().child({
                 Button::new("sql-import-folder")

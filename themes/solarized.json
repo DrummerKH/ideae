@@ -39,12 +39,12 @@
         "title_bar.background": "#f4ecd7",
         "title_bar.border": "#dcd4bc",
         "chart.grid": "#ebe5d4",
-        "base.red": "#755858",
-        "base.green": "#717558",
-        "base.yellow": "#756e58",
-        "base.blue": "#586975",
-        "base.magenta": "#755866",
-        "base.cyan": "#587573"
+        "base.red": "#dc322f",
+        "base.green": "#859900",
+        "base.yellow": "#b58900",
+        "base.blue": "#268bd2",
+        "base.magenta": "#d33682",
+        "base.cyan": "#2aa198"
       },
       "highlight": {
         "editor.foreground": "#586E75",
@@ -179,12 +179,12 @@
         "tab_bar.background": "#07364266",
         "title_bar.background": "#09323d",
         "title_bar.border": "#16404b",
-        "base.red": "#7d2f0d",
-        "base.green": "#0d7d3f",
-        "base.yellow": "#7d650d",
-        "base.blue": "#0d507d",
-        "base.magenta": "#7d0d43",
-        "base.cyan": "#0d7d70"
+        "base.red": "#dc322f",
+        "base.green": "#859900",
+        "base.yellow": "#b58900",
+        "base.blue": "#268bd2",
+        "base.magenta": "#d33682",
+        "base.cyan": "#2aa198"
       },
       "highlight": {
         "editor.foreground": "#DDDDDD",

@@ -635,7 +635,7 @@ impl FileView {
         v_flex()
             .size_full()
             .when(picture.is_some(), |this| this.child(div().id("svg-picture").test_support().flex_1().min_h_0().child(view)))
-            .when_some(why, |this, why| this.child(div().px_3().py_1().text_xs().text_color(gpui_kit::red()).child(why)))
+            .when_some(why, |this, why| this.child(div().px_3().py_1().text_xs().text_color(crate::theme::signals(cx).bad).child(why)))
             .into_any_element()
     }
 }
@@ -860,7 +860,7 @@ fn diagram(source: &str, cx: &mut App) -> AnyElement {
             .py_2()
             .gap_1()
             .text_sm()
-            .child(div().text_color(gpui_kit::red()).child("The diagram does not draw:"))
+            .child(div().text_color(crate::theme::signals(cx).bad).child("The diagram does not draw:"))
             .child(div().text_color(muted).child(why))
             .into_any_element(),
         Some(Diagram::Drawn(picture)) => h_flex()

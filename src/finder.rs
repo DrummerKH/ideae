@@ -651,6 +651,7 @@ fn item(hit: &Hit, kind: FinderKind) -> CommandItem {
                 let (name, what) = hit.text.split_once(DETAIL).unwrap_or((&hit.text, ""));
                 let depth = (name.len() - name.trim_start().len()) / 2;
                 let (mark, color) = kind_mark(what);
+                let color = crate::theme::readable(color, cx);
                 h_flex()
                     .gap_3()
                     .min_w_0()
@@ -798,11 +799,10 @@ fn highlighted(hit: &Hit, cx: &App) -> StyledText {
     let indent = hit.text.len() - hit.text.trim_start().len();
     let text = hit.text.trim().to_string();
     let style = HighlightStyle {
-        background_color: Some(hsla(0.14, 0.95, 0.55, 0.35)),
+        background_color: Some(crate::theme::signals(cx).pending.opacity(0.35)),
         font_weight: Some(FontWeight::BOLD),
         ..Default::default()
     };
-    let _ = cx;
     let ranges: Vec<_> = hit
         .ranges
         .iter()

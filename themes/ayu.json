@@ -269,7 +269,7 @@
         "base.blue": "#5ac1fe",
         "base.green": "#aad84c",
         "base.magenta": "#d2a6ff",
-        "base.cyan": "#5a728b"
+        "base.cyan": "#95e6cb"
       },
       "highlight": {
         "editor.foreground": "#bfbdb6",

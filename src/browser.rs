@@ -2894,7 +2894,7 @@ impl BrowserView {
                     .gap_2()
                     .cursor_pointer()
                     .hover(|row| row.bg(cx.theme().accent))
-                    .child(div().w(px(10.)).text_xs().text_color(if place.up { gpui_kit::green() } else { muted }).child(if place.up { "●" } else { "○" }))
+                    .child(div().w(px(10.)).text_xs().text_color(if place.up { crate::theme::signals(cx).good } else { muted }).child(if place.up { "●" } else { "○" }))
                     .child(div().flex_none().child(address.clone()))
                     .child(div().flex_1().min_w_0().truncate().text_xs().text_color(muted).child(place.label.clone()))
                     // On the press: the address loses the keyboard with it, and this list goes before a click is one.
@@ -4129,8 +4129,8 @@ impl BrowserView {
                     Button::new("problems")
                         .xsmall()
                         .ghost()
-                        .text_color(gpui_kit::red())
-                        .child(h_flex().gap_1().child(drawn("triangle-alert", gpui_kit::red())).child(problems.to_string()))
+                        .text_color(crate::theme::signals(cx).bad)
+                        .child(h_flex().gap_1().child(drawn("triangle-alert", crate::theme::signals(cx).bad)).child(problems.to_string()))
                         .selected(self.problems_open)
                         .tooltip("The page's errors: exceptions, console.error, failed requests")
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -4410,7 +4410,7 @@ impl BrowserView {
                     .child(div().flex_1().child(Input::new(&self.picker_input).small())),
             )
             .when(self.picker_wrong, |d| {
-                d.child(div().text_xs().text_color(gpui_kit::red()).child(format!("The field takes {}", picker_format(&picker.kind))))
+                d.child(div().text_xs().text_color(crate::theme::signals(cx).bad).child(format!("The field takes {}", picker_format(&picker.kind))))
             })
             .child(
                 h_flex()
@@ -4468,7 +4468,7 @@ impl BrowserView {
                     .font_family(cx.theme().mono_font_family.clone())
                     .children(self.problems.iter().map(|p| {
                         let shown: String = p.lines().take(6).collect::<Vec<_>>().join("\n");
-                        div().text_color(gpui_kit::red()).child(shown)
+                        div().text_color(crate::theme::signals(cx).bad).child(shown)
                     })),
             )
     }
@@ -4956,7 +4956,7 @@ impl Render for BrowserView {
                         .px_3()
                         .py_1()
                         .gap_2()
-                        .child(div().flex_1().text_xs().text_color(gpui_kit::red()).child(error))
+                        .child(div().flex_1().text_xs().text_color(crate::theme::signals(cx).bad).child(error))
                         .child(Button::new("error-reload").xsmall().ghost().label("Reload").on_click(cx.listener(|this, _, _, cx| {
                             this.error = None;
                             this.reload(false);

@@ -48,8 +48,8 @@
         "title_bar.background": "#ebdbb2",
         "title_bar.border": "#d5c4a1",
         "base.magenta.light": "#D3869B66",
-        "base.red": "#fb4934",
-        "base.green": "#67a64f",
+        "base.red": "#9d0006",
+        "base.green": "#79740e",
         "base.yellow": "#b57614",
         "base.blue": "#076678",
         "base.magenta": "#8f3f71",
@@ -62,26 +62,26 @@
         "editor.line_number": "#928374",
         "editor.active_line_number": "#3c3836",
         "editor.invisible": "#92837466",
-        "conflict": "#cc241d",
+        "conflict": "#9d0006",
         "created": "#79740e",
         "deleted": "#9d0006",
-        "error": "#cc241d",
+        "error": "#9d0006",
         "hidden": "#928374",
-        "hint": "#458588",
+        "hint": "#076678",
         "ignored": "#928374",
-        "info": "#458588",
+        "info": "#076678",
         "modified": "#b57614",
         "predictive": "#928374",
         "renamed": "#b57614",
         "success": "#79740e",
         "unreachable": "#928374",
-        "warning": "#d79921",
+        "warning": "#b57614",
         "syntax": {
           "attribute": {
             "color": "#b57614"
           },
           "boolean": {
-            "color": "#d79921"
+            "color": "#b57614"
           },
           "comment": {
             "color": "#928374",
@@ -92,7 +92,7 @@
             "font_style": "italic"
           },
           "constant": {
-            "color": "#d79921"
+            "color": "#b57614"
           },
           "constructor": {
             "color": "#b57614"
@@ -101,13 +101,13 @@
             "color": "#3c3836"
           },
           "function": {
-            "color": "#d79921"
+            "color": "#b57614"
           },
           "keyword": {
-            "color": "#cc241d"
+            "color": "#9d0006"
           },
           "link_text": {
-            "color": "#458588",
+            "color": "#076678",
             "font_style": "normal"
           },
           "link_uri": {
@@ -115,7 +115,7 @@
             "font_style": "italic"
           },
           "number": {
-            "color": "#cc241d"
+            "color": "#9d0006"
           },
           "string": {
             "color": "#79740e"
@@ -127,16 +127,16 @@
             "color": "#79740e"
           },
           "string.special": {
-            "color": "#d79921"
+            "color": "#b57614"
           },
           "string.special.symbol": {
-            "color": "#d79921"
+            "color": "#b57614"
           },
           "tag": {
             "color": "#b57614"
           },
           "text.literal": {
-            "color": "#d79921"
+            "color": "#b57614"
           },
           "title": {
             "color": "#b57614",
@@ -149,7 +149,7 @@
             "color": "#3c3836"
           },
           "variable.special": {
-            "color": "#cc241d"
+            "color": "#9d0006"
           }
         }
       }

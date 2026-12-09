@@ -175,7 +175,9 @@ impl Workspace {
         ON.store(on, std::sync::atomic::Ordering::Relaxed);
         let factor = if on { state::with_settings(|s| s.present_zoom.clamp(50, 300)) as f32 / 100. } else { 1. };
         crate::zoom::set_scale(factor, cx);
-        self.tell_what_is_hidden();
+        if self.tell_what_is_hidden() {
+            cx.notify();
+        }
         for view in self.views() {
             view.update(cx, |task, cx| task.veil_ignored(cx));
         }

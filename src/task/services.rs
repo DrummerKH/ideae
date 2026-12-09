@@ -484,7 +484,7 @@ impl TaskView {
                     .py_1()
                     .gap_2()
                     .hover(|d| d.bg(cx.theme().accent))
-                    .child(div().text_color(gpui_kit::green()).child("●"))
+                    .child(div().text_color(crate::theme::signals(cx).good).child("●"))
                     .child(div().child(format!(":{}", l.port)))
                     .child(div().flex_1().min_w_0().truncate().text_xs().text_color(muted).child(format!("{} {}", l.name, l.pid)))
                     .child(
@@ -505,7 +505,7 @@ impl TaskView {
         let mut panel = v_flex().id("run-panel").size_full().overflow_y_scroll().track_scroll(&self.run_scroll).text_sm();
         panel = self.render_auto(panel, cx);
         if let Some(error) = &self.services_error {
-            panel = panel.child(div().px_3().py_2().child(crate::copying::message("services-error", error.clone(), gpui_kit::red(), cx)));
+            panel = panel.child(div().px_3().py_2().child(crate::copying::message("services-error", error.clone(), crate::theme::signals(cx).bad, cx)));
         }
         if self.services.is_empty() {
             panel = panel.child(
@@ -572,7 +572,7 @@ impl TaskView {
                     .py_1()
                     .gap_2()
                     .hover(|d| d.bg(cx.theme().accent))
-                    .child(div().text_color(if on { gpui_kit::green() } else { muted }).child(if on { "●" } else { "○" }))
+                    .child(div().text_color(if on { crate::theme::signals(cx).good } else { muted }).child(if on { "●" } else { "○" }))
                     .child(
                         v_flex()
                             .flex_1()

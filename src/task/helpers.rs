@@ -83,15 +83,29 @@ pub enum Told {
     Not,
 }
 
-pub fn status_glyph(status: &crate::agent::AgentStatus) -> Option<(&'static str, Hsla)> {
+pub fn status_glyph(status: &crate::agent::AgentStatus, cx: &App) -> Option<(&'static str, Hsla)> {
+    use crate::agent::AgentStatus::*;
+    let signals = crate::theme::signals(cx);
+    let color = match status {
+        Unknown => return None,
+        Idle | Exited => signals.idle,
+        Working => signals.working,
+        NeedsInput(_) => signals.asks,
+        Done => signals.good,
+    };
+    Some((status_sign(status)?, color))
+}
+
+/// The sign of an agent's status, without its color.
+pub fn status_sign(status: &crate::agent::AgentStatus) -> Option<&'static str> {
     use crate::agent::AgentStatus::*;
     Some(match status {
         Unknown => return None,
-        Idle => ("○", hsla(0., 0., 0.55, 1.)),
-        Working => ("●", hsla(0.58, 0.8, 0.55, 1.)),
-        NeedsInput(_) => ("!", hsla(0.08, 0.9, 0.55, 1.)),
-        Done => ("✓", hsla(0.33, 0.6, 0.45, 1.)),
-        Exited => ("×", hsla(0., 0., 0.55, 1.)),
+        Idle => "○",
+        Working => "●",
+        NeedsInput(_) => "!",
+        Done => "✓",
+        Exited => "×",
     })
 }
 

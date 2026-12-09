@@ -1087,7 +1087,7 @@ impl Workspace {
             );
         }
         if !waiting.is_empty() || !proposals.is_empty() {
-            rail = rail.child(heading("NEEDS YOU", hsla(0.08, 0.9, 0.55, 1.)));
+            rail = rail.child(heading("NEEDS YOU", crate::theme::signals(cx).asks));
             // A task an agent proposes: its title; a click brings the list, where it is started or declined.
             for (id, parent, title, _) in proposals {
                 let by = self.find(&parent).map(|(pi, ti)| self.projects[pi].tasks[ti].label()).unwrap_or_default();
@@ -1101,7 +1101,7 @@ impl Workspace {
                         .py_0p5()
                         .cursor_pointer()
                         .border_l_4()
-                        .border_color(hsla(0.08, 0.9, 0.55, 1.))
+                        .border_color(crate::theme::signals(cx).asks)
                         .hover(|row| row.bg(cx.theme().accent.opacity(0.6)))
                         .child(h_flex().w_full().gap_1().child(div().w(self.rail_px(10., 11., cx)).flex_none().text_xs().text_color(muted).child("+")).child(div().flex_1().min_w_0().truncate().text_size(self.rail_px(12., 13., cx)).child(title)))
                         .child(div().w_full().pl(self.rail_px(14., 15., cx)).text_size(self.rail_px(10., 11., cx)).line_height(self.rail_px(12., 14., cx)).text_color(muted).truncate().child("proposed"))
@@ -1504,7 +1504,7 @@ impl Workspace {
                 continue;
             }
             let asleep = v.is_none_or(|v| v.question_asleep(n));
-            let glyph = agent.and_then(|a| task::status_glyph(&a.status)).filter(|_| !asleep && !q.unread);
+            let glyph = agent.and_then(|a| task::status_glyph(&a.status, cx)).filter(|_| !asleep && !q.unread);
             let state = if q.unread && !asks {
                 "answered".to_string()
             } else if asleep {
@@ -1519,7 +1519,7 @@ impl Workspace {
             };
             let color = if front.contains(&n) { cx.theme().foreground } else { muted };
             let in_hand = focused == Some(crate::task::FrontRow::Question(n));
-            let icon = if q.unread { cx.theme().primary } else { muted };
+            let icon = if q.unread { crate::theme::signals(cx).accent } else { muted };
             let path = t.path.clone();
             rail = rail.child(
                 h_flex()
@@ -1568,7 +1568,7 @@ impl Workspace {
                 let (glyph, unseen) = match &task.view {
                     Some(view) => {
                         let view = view.read(cx);
-                        (crate::task::status_glyph(&view.agent.status), view.unseen)
+                        (crate::task::status_glyph(&view.agent.status, cx), view.unseen)
                     }
                     None => (None, false),
                 };
@@ -1673,9 +1673,9 @@ impl Workspace {
         let view = task.view.as_ref()?;
         let view = view.read(cx);
         if matches!(view.agent.status, AgentStatus::NeedsInput(_)) {
-            return Some(("asks".into(), Some(hsla(0.08, 0.9, 0.55, 1.))));
+            return Some(("asks".into(), Some(crate::theme::signals(cx).asks)));
         }
-        let marks = view.auto_marks();
+        let marks = view.auto_marks(cx);
         if let Some((failed, color)) = marks.iter().find(|(mark, _)| mark.starts_with('✗')) {
             return Some((failed.to_string(), Some(*color)));
         }
@@ -1696,8 +1696,8 @@ impl Workspace {
         let mut figures: Vec<(String, Option<Hsla>)> = Vec::new();
         if let Some(view) = &task.view {
             let view = view.read(cx);
-            if view.auto_marks().iter().any(|(mark, _)| *mark == "✓ check") {
-                figures.push(("✓".into(), Some(gpui_kit::green())));
+            if view.auto_marks(cx).iter().any(|(mark, _)| *mark == "✓ check") {
+                figures.push(("✓".into(), Some(crate::theme::signals(cx).good)));
             }
             let (changes, unpushed, services) = (view.change_count(), view.unpushed(), view.running_services(cx).len());
             if changes > 0 {
@@ -1707,7 +1707,7 @@ impl Workspace {
                 figures.push((format!("↑{unpushed}"), None));
             }
             if services > 0 {
-                figures.push((if services == 1 { "▶".into() } else { format!("▶{services}") }, Some(gpui_kit::green())));
+                figures.push((if services == 1 { "▶".into() } else { format!("▶{services}") }, Some(crate::theme::signals(cx).good)));
             }
         }
         if let Some(pr) = task.pr.as_ref().filter(|_| self.projects[pi].values().pull_requests) {
@@ -1716,8 +1716,8 @@ impl Workspace {
                 figures.push((format!("{} rev", pr.open_feedback), None));
             }
             figures.push(match (pr.state, pr.checks) {
-                (PrState::Open, Checks::Passed) => (format!("#{}✓", pr.number), Some(gpui_kit::green())),
-                (PrState::Open, Checks::Failed) => (format!("#{}✗", pr.number), Some(gpui_kit::red())),
+                (PrState::Open, Checks::Passed) => (format!("#{}✓", pr.number), Some(crate::theme::signals(cx).good)),
+                (PrState::Open, Checks::Failed) => (format!("#{}✗", pr.number), Some(crate::theme::signals(cx).bad)),
                 (PrState::Open, Checks::Pending) => (format!("#{}…", pr.number), None),
                 _ => (format!("#{}", pr.number), None),
             });
@@ -2298,7 +2298,7 @@ impl Workspace {
                     .pl(spx(18.))
                     .text_xs()
                     .truncate()
-                    .text_color(if asks { hsla(0.08, 0.9, 0.55, 1.) } else { muted })
+                    .text_color(if asks { crate::theme::signals(cx).asks } else { muted })
                     .child(details.join(" · ")),
             )
             .on_click(cx.listener(move |this, _, window, cx| this.open_group(&open, window, cx)))
@@ -2337,7 +2337,7 @@ impl Workspace {
             if !wanted || (closed && !nested) || !(all || q.title.to_lowercase().contains(query)) {
                 continue;
             }
-            let glyph = agent.and_then(|a| task::status_glyph(&a.status));
+            let glyph = agent.and_then(|a| task::status_glyph(&a.status, cx));
             let doing = agent.and_then(|a| match &a.status {
                 AgentStatus::Working => a.doing.clone(),
                 AgentStatus::NeedsInput(message) => Some(message.clone()),
@@ -2617,7 +2617,7 @@ impl Workspace {
             .when(crate::style::look().cards, |s| s.mt(spx(AIR_CARD_GAP - 2.)))
             .gap_0p5()
             .border_l_4()
-            .border_color(hsla(0.08, 0.9, 0.55, 1.))
+            .border_color(crate::theme::signals(cx).asks)
             .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
             .child(div().text_sm().truncate().child(format!("+ {title}")))
             .child(
@@ -2743,8 +2743,8 @@ impl Workspace {
     /// checks still running change nothing, so the card does not flicker at every push.
     fn pr_marks(&self, pr: &crate::pr::Pr, path: &std::path::Path, muted: Hsla, cx: &mut Context<Self>) -> PrMarks {
         use crate::pr::{Checks, PrState, Review};
-        let purple = hsla(0.75, 0.5, 0.62, 1.);
-        let orange = hsla(0.08, 0.9, 0.55, 1.);
+        let purple = crate::theme::signals(cx).merged;
+        let orange = crate::theme::signals(cx).asks;
         // An open one's says what its reviewers decided by its color alone: nothing yet, approved, changes asked for.
         let reviewed = match pr.review {
             Review::Waiting => muted,
@@ -2819,7 +2819,7 @@ impl Workspace {
                     .child(comments.to_string()),
             )
         });
-        let red = hsla(0.0, 0.7, 0.55, 1.);
+        let red = crate::theme::signals(cx).bad;
         let failed = failed.then(|| linked("-ci", div().text_color(red).child("✗ CI")));
         let conflicts = (open && pr.conflicts).then(|| linked("-conflict", div().text_color(red).child("conflict")));
         PrMarks { mark, comments, failed, conflicts }
@@ -2896,7 +2896,7 @@ impl Workspace {
                     AgentStatus::NeedsInput(message) => Some(message.clone()),
                     _ => None,
                 };
-                ((task::status_glyph(&v.agent.status), v.change_count(), v.unseen, needs), v.unpushed())
+                ((task::status_glyph(&v.agent.status, cx), v.change_count(), v.unseen, needs), v.unpushed())
             }
             None => ((None, 0, false, None), 0),
         };
@@ -3008,7 +3008,7 @@ impl Workspace {
             details.push(busy.to_string());
         }
         // How the project's setup and check went in it.
-        let auto_marks = t.view.as_ref().map(|v| v.read(cx).auto_marks()).unwrap_or_default();
+        let auto_marks = t.view.as_ref().map(|v| v.read(cx).auto_marks(cx)).unwrap_or_default();
         // A compact card's failures at its end, the rarest.
         let (auto_alarms, auto_marks): (Vec<_>, Vec<_>) = auto_marks.into_iter().partition(|(mark, _)| compact && mark.starts_with('✗'));
         let needs = if in_active { None } else { needs };
@@ -3031,7 +3031,7 @@ impl Workspace {
             div()
                 .id(SharedString::from(format!("clash-{}", path.display())))
                 .flex_none()
-                .text_color(hsla(0.0, 0.7, 0.55, 1.))
+                .text_color(crate::theme::signals(cx).bad)
                 .child("conflict")
                 .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(format!("Conflicts with {base}: a merge or a rebase would stop on the same lines")).build(window, cx))
                 .into_any_element()
@@ -3062,7 +3062,7 @@ impl Workspace {
         let drop_path = path.clone();
         // Its ticket's mark, a link: on the left of a full card's second line, on the right of a compact one's.
         let ticket_chip = {
-            let (link, this, at, path) = (cx.theme().link, cx.weak_entity(), click_path.clone(), path.clone());
+            let (link, bad, this, at, path) = (cx.theme().link, crate::theme::signals(cx).bad, cx.weak_entity(), click_path.clone(), path.clone());
             let why = why.clone().unwrap_or_default();
             move |(ticket, mark): (crate::state::TaskLink, String)| {
                 // Without a link it only looks like a ticket: grey, and a click says how to give it one.
@@ -3074,7 +3074,7 @@ impl Workspace {
                 div()
                     .id(SharedString::from(format!("ticket-{}", path.display())))
                     .flex_none()
-                    .text_color(if missing { gpui_kit::red() } else if linked { link } else { muted })
+                    .text_color(if missing { bad } else if linked { link } else { muted })
                     .hover(|s| s.underline())
                     .child(mark)
                     .tooltip(move |window, cx| {
@@ -3213,10 +3213,10 @@ impl Workspace {
                         .when_some(pr.filter(|_| !compact), |row, pr| {
                             use crate::pr::{Checks, PrState};
                             let color = match (pr.state, pr.checks) {
-                                (PrState::Merged, _) => hsla(0.75, 0.5, 0.62, 1.),
-                                (PrState::Open, Checks::Passed) => hsla(0.36, 0.6, 0.45, 1.),
-                                (PrState::Open, Checks::Failed) => hsla(0.0, 0.7, 0.55, 1.),
-                                (PrState::Open, _) => hsla(0.11, 0.8, 0.5, 1.),
+                                (PrState::Merged, _) => crate::theme::signals(cx).merged,
+                                (PrState::Open, Checks::Passed) => crate::theme::signals(cx).good,
+                                (PrState::Open, Checks::Failed) => crate::theme::signals(cx).bad,
+                                (PrState::Open, _) => crate::theme::signals(cx).pending,
                                 _ => muted,
                             };
                             let url = pr.url.clone();
@@ -3240,7 +3240,7 @@ impl Workspace {
                         .when_some(ticket.clone().filter(|_| !compact), |row, ticket| row.child(ticket_chip(ticket)))
                         .when_some(overlaps.clone().filter(|_| !compact), |row, overlaps| {
                             // Merges cleanly: told, and quietly. Would conflict: red, those counted.
-                            let (alarm, warn) = (gpui_kit::red(), hsla(0.11, 0.8, 0.5, 1.));
+                            let (alarm, warn) = (crate::theme::signals(cx).bad, crate::theme::signals(cx).pending);
                             let (n, clashing) = (overlaps.files, overlaps.conflicts);
                             let workspace = cx.weak_entity();
                             row.child(
@@ -3301,10 +3301,10 @@ impl Workspace {
                         .when_some(pr, |row, pr| {
                             use crate::pr::{Checks, PrState};
                             let color = match (pr.state, pr.checks) {
-                                (PrState::Merged, _) => hsla(0.75, 0.5, 0.62, 1.),
-                                (PrState::Open, Checks::Passed) => hsla(0.36, 0.6, 0.45, 1.),
-                                (PrState::Open, Checks::Failed) => hsla(0.0, 0.7, 0.55, 1.),
-                                (PrState::Open, _) => hsla(0.11, 0.8, 0.5, 1.),
+                                (PrState::Merged, _) => crate::theme::signals(cx).merged,
+                                (PrState::Open, Checks::Passed) => crate::theme::signals(cx).good,
+                                (PrState::Open, Checks::Failed) => crate::theme::signals(cx).bad,
+                                (PrState::Open, _) => crate::theme::signals(cx).pending,
                                 _ => muted,
                             };
                             let url = pr.url.clone();
@@ -3328,7 +3328,7 @@ impl Workspace {
                         .when_some(ticket.clone().filter(|_| !compact), |row, ticket| row.child(ticket_chip(ticket)))
                         .when_some(overlaps.clone().filter(|_| !compact), |row, overlaps| {
                             // Merges cleanly: told, and quietly. Would conflict: red, those counted.
-                            let (alarm, warn) = (gpui_kit::red(), hsla(0.11, 0.8, 0.5, 1.));
+                            let (alarm, warn) = (crate::theme::signals(cx).bad, crate::theme::signals(cx).pending);
                             let (n, clashing) = (overlaps.files, overlaps.conflicts);
                             let workspace = cx.weak_entity();
                             row.child(
@@ -3367,7 +3367,7 @@ impl Workspace {
                 })
             })
             .when_some(needs, |s, message| {
-                s.child(div().pl(under).text_xs().truncate().text_color(hsla(0.08, 0.9, 0.55, 1.)).child(message))
+                s.child(div().pl(under).text_xs().truncate().text_color(crate::theme::signals(cx).asks).child(message))
             })
             .when_some(lead, |s, (lead, asks)| {
                 s.child(
@@ -3380,7 +3380,7 @@ impl Workspace {
                         .line_height(spx(15.))
                         .line_clamp(if asks { 2 } else { 3 } + usize::from(density == Density::Comfortable))
                         .text_ellipsis()
-                        .text_color(if asks { hsla(0.08, 0.9, 0.55, 0.9) } else { muted.opacity(0.9) })
+                        .text_color(if asks { crate::theme::signals(cx).asks.opacity(0.9) } else { muted.opacity(0.9) })
                         .child(lead),
                 )
             })

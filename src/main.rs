@@ -67,6 +67,7 @@ mod prompts;
 mod procs;
 mod project_config;
 mod replace;
+mod ui_scale;
 mod said;
 mod search;
 mod mcp;
@@ -213,7 +214,7 @@ impl Render for Workspace {
                                             .child(self.sysmon.clone()),
                                     )
                                 })
-                                .when(shown.show_tokens && !quiet && self.tokens_of_the_day() > 0, |row| {
+                                .when(shown.show_tokens && !quiet && self.usage_shown.tokens > 0, |row| {
                                     row.child(
                                         div()
                                             .id("tokens-day")
@@ -221,13 +222,16 @@ impl Render for Workspace {
                                             .mr_2()
                                             .text_xs()
                                             .text_color(cx.theme().muted_foreground)
-                                            .child(format!("tokens 24h {}", usage::tokens(self.tokens_of_the_day())))
+                                            .child(format!("tokens 24h {}", usage::tokens(self.usage_shown.tokens)))
                                             .tooltip({
-                                                let mut told = "What the agents of the tasks open here took in the last 24 hours: input not read from the cache, and output".to_string();
-                                                for (name, n) in self.tokens_by_agent() {
-                                                    told.push_str(&format!("\n{name}: {}", usage::tokens(n)));
+                                                let by_agent = self.usage_shown.by_agent.clone();
+                                                move |window, cx| {
+                                                    let mut told = "What the agents of the tasks open here took in the last 24 hours: input not read from the cache, and output".to_string();
+                                                    for (name, n) in by_agent.iter() {
+                                                        told.push_str(&format!("\n{name}: {}", usage::tokens(*n)));
+                                                    }
+                                                    gpui_kit::component::tooltip::Tooltip::new(told).build(window, cx)
                                                 }
-                                                move |window, cx| gpui_kit::component::tooltip::Tooltip::new(told.clone()).build(window, cx)
                                             }),
                                     )
                                 })
@@ -239,7 +243,7 @@ impl Render for Workspace {
                                         .xsmall()
                                         .ghost()
                                         .label(format!("PRODUCTION unlocked {until}"))
-                                        .text_color(gpui_kit::red())
+                                        .text_color(crate::theme::signals(cx).bad)
                                         .tooltip("Statements run on production connections until then. Click to lock now")
                                         .on_click(|_, _, cx| crate::task::lock_now(cx))
                                 }))
@@ -435,6 +439,9 @@ impl Render for Workspace {
                 }
             }))
             .on_action(cx.listener(|this, _: &GoToFile, window, cx| this.finder(finder::FinderKind::Files, window, cx)))
+            .on_action(cx.listener(|this, _: &InterfaceLarger, _, cx| this.step_interface_text(Some(1.), cx)))
+            .on_action(cx.listener(|this, _: &InterfaceSmaller, _, cx| this.step_interface_text(Some(-1.), cx)))
+            .on_action(cx.listener(|this, _: &InterfaceAsSystem, _, cx| this.step_interface_text(None, cx)))
             .on_action(cx.listener(|this, _: &GoToSymbol, window, cx| this.finder(finder::FinderKind::Symbols, window, cx)))
             .on_action(cx.listener(|this, _: &SwitchTheme, window, cx| this.theme_picker(window, cx)))
             // Reached when nothing inside the task holds focus (a placeholder, a list).
@@ -458,7 +465,7 @@ impl Render for Workspace {
     }
 }
 
-actions!(ideae, [GoToFile, GoToSymbol, FindInFiles, ReplaceInFiles, NewTask, AskQuestion, Quit, OpenSettings, LanguageServerSettings, SwitchTheme]);
+actions!(ideae, [InterfaceLarger, InterfaceSmaller, InterfaceAsSystem, GoToFile, GoToSymbol, FindInFiles, ReplaceInFiles, NewTask, AskQuestion, Quit, OpenSettings, LanguageServerSettings, SwitchTheme]);
 
 impl Workspace {
     pub fn new_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -508,11 +515,16 @@ impl Workspace {
     /// agent nearest to one, every agent's in the tooltip, put in words only
     /// when it opens (this is drawn every frame).
     fn render_limits(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let limits = self.limits();
-        let most = |limits: &[meter::Limit]| limits.iter().map(|l| l.used).fold(0., f32::max);
-        let shown = limits.iter().max_by(|a, b| most(&a.1).total_cmp(&most(&b.1)))?.1.clone();
-        let text = shown.iter().map(|l| format!("{} {:.0}%", l.name, l.used)).collect::<Vec<_>>().join(" · ");
-        let color = if most(&shown) >= 90. { cx.theme().warning } else { cx.theme().muted_foreground };
+        // Those past their reset are left out as they are drawn: time passes them, nothing else tells.
+        fn live(at: u64, limits: &[meter::Limit], now: u64) -> impl Iterator<Item = &meter::Limit> {
+            limits.iter().filter(move |l| !l.stale(at, now))
+        }
+        let now = state::now();
+        let most = |at: u64, limits: &[meter::Limit]| live(at, limits, now).map(|l| l.used).fold(0., f32::max);
+        let (_, at, shown) = self.usage_shown.limits.iter().filter(|(_, at, l)| live(*at, l, now).next().is_some()).max_by(|a, b| most(a.1, &a.2).total_cmp(&most(b.1, &b.2)))?;
+        let text = live(*at, shown, now).map(|l| format!("{} {:.0}%", l.name, l.used)).collect::<Vec<_>>().join(" · ");
+        let color = if most(*at, shown) >= 90. { cx.theme().warning } else { cx.theme().muted_foreground };
+        let limits = self.usage_shown.limits.clone();
         Some(
             div()
                 .id("plan-limits")
@@ -521,7 +533,15 @@ impl Workspace {
                 .text_xs()
                 .text_color(color)
                 .child(text)
-                .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(limits_told(&limits, state::now())).build(window, cx)),
+                .tooltip(move |window, cx| {
+                    let now = state::now();
+                    let live: Vec<(String, Vec<meter::Limit>)> = limits
+                        .iter()
+                        .map(|(name, at, l)| (name.clone(), l.iter().filter(|l| !l.stale(*at, now)).cloned().collect::<Vec<_>>()))
+                        .filter(|(_, l)| !l.is_empty())
+                        .collect();
+                    gpui_kit::component::tooltip::Tooltip::new(limits_told(&live, now)).build(window, cx)
+                }),
         )
     }
 
@@ -539,7 +559,7 @@ impl Workspace {
                 .ghost()
                 .disabled(self.updating)
                 .label(label)
-                .text_color(cx.theme().primary)
+                .text_color(crate::theme::signals(cx).accent)
                 .tooltip(format!(
                     "Release {} is out. Click to download it ({} MB) and restart; the agents go on.",
                     release.tag,
@@ -561,7 +581,7 @@ impl Workspace {
                 .ghost()
                 .disabled(self.rebuilding)
                 .label(label)
-                .text_color(cx.theme().primary)
+                .text_color(crate::theme::signals(cx).accent)
                 .tooltip(format!(
                     "{} new commit{} on {}. Click to pull them and build (cargo build --release, a few minutes); ↻ new build then restarts into it.",
                     behind.commits,
@@ -590,7 +610,7 @@ impl Workspace {
                 .ghost()
                 .label(if self.restarting { "↻ restarting…".to_string() } else { format!("↻ new build {}", build_watch::clock(new.built)) })
                 .disabled(self.restarting)
-                .text_color(cx.theme().primary)
+                .text_color(crate::theme::signals(cx).accent)
                 .tooltip(tip)
                 .on_click(cx.listener(|this, _, window, cx| this.restart(window, cx))),
         )
@@ -603,7 +623,7 @@ impl Workspace {
             .ghost()
             .icon(gpui_kit::component::IconName::Battery)
             // Always there, dim until it is on: the one switch of the app that is wanted in a hurry.
-            .when(saving, |b| b.text_color(hsla(0.11, 0.9, 0.55, 1.)))
+            .when(saving, |b| b.text_color(crate::theme::signals(cx).pending))
             .when(!saving, |b| b.text_color(cx.theme().muted_foreground.opacity(0.6)))
             .tooltip(if saving {
                 "Power saving is on: no language servers, no background fetch, no pull request status, no load readout. Click to turn it off."
@@ -837,7 +857,8 @@ fn main() {
     procs::catch_quit_signals();
 
     menu::before_launch();
-    let app = gpui_kit::application().with_assets(task::Assets);
+    ui_scale::set_at_start(ui_scale::interface_text(&state::settings()));
+    let app = gpui_kit::Application::with_platform(std::rc::Rc::new(ui_scale::Scaled(gpui_kit::platform::current_platform(false)))).with_assets(task::Assets);
     // macOS hands a link of the app's scheme to the app, not to a new process.
     app.on_open_urls(|urls| {
         for url in urls {
@@ -847,6 +868,7 @@ fn main() {
     app
         .run(move |cx| {
             gpui_kit::init(cx);
+            ui_scale::read_system_text(cx);
             gpui_cn::init(cx);
             theme::init(cx);
             grammars::register();

@@ -162,11 +162,12 @@ fn language_of(content_type: Option<&str>) -> &'static str {
     }
 }
 
-fn status_color(status: u16) -> Hsla {
+fn status_color(status: u16, cx: &App) -> Hsla {
+    let signals = crate::theme::signals(cx);
     match status {
-        200..=299 => gpui_kit::green(),
-        300..=399 => hsla(0.12, 0.85, 0.5, 1.),
-        _ => gpui_kit::red(),
+        200..=299 => signals.good,
+        300..=399 => signals.pending,
+        _ => signals.bad,
     }
 }
 
@@ -591,7 +592,7 @@ impl FileView {
         let files: Vec<PathBuf> = http.envs.files.clone();
         let (root, dir) = (self.root.clone(), self.path.parent().map(std::path::Path::to_path_buf));
         let production = chosen.as_deref().is_some_and(client::is_production);
-        let envs = Button::new("http-env").xsmall().ghost().child(div().when(production, |label| label.text_color(gpui_kit::red()).font_semibold()).child(env_label)).tooltip(format!("Variables from {} and {}", client::ENV_FILE, client::PRIVATE_ENV_FILE)).dropdown_menu(move |mut menu, _, _| {
+        let envs = Button::new("http-env").xsmall().ghost().child(div().when(production, |label| label.text_color(crate::theme::signals(cx).bad).font_semibold()).child(env_label)).tooltip(format!("Variables from {} and {}", client::ENV_FILE, client::PRIVATE_ENV_FILE)).dropdown_menu(move |mut menu, _, _| {
             {
                 let this = this.clone();
                 menu = menu.item(PopupMenuItem::new("No environment").checked(chosen.is_none()).on_click(move |_, _, cx| {
@@ -679,7 +680,7 @@ impl FileView {
                         }))
                     }
                 }))
-                .when_some(errors, |bar, errors| bar.child(div().flex_none().text_color(gpui_kit::red()).child(errors)))
+                .when_some(errors, |bar, errors| bar.child(div().flex_none().text_color(crate::theme::signals(cx).bad).child(errors)))
                 .child(div().flex_1())
                 .when_some(state, |bar, state| bar.child(div().flex_none().text_color(cx.theme().muted_foreground).child(state)))
                 .into_any_element(),
@@ -719,16 +720,16 @@ impl FileView {
         let summary = sent.map(|sent| match &sent.outcome {
             Ok(answer) => h_flex()
                 .gap_2()
-                .child(div().font_semibold().text_color(status_color(answer.status)).child(format!("{} {}", answer.status, answer.reason)))
+                .child(div().font_semibold().text_color(status_color(answer.status, cx)).child(format!("{} {}", answer.status, answer.reason)))
                 .child(div().text_color(muted).child(took_said(answer.took)))
                 .child(div().text_color(muted).child(if answer.cut { format!("{}+ (cut)", size_said(answer.body.len())) } else { size_said(answer.body.len()) }))
                 .into_any_element(),
-            Err(_) => div().font_semibold().text_color(gpui_kit::red()).child("Failed").into_any_element(),
+            Err(_) => div().font_semibold().text_color(crate::theme::signals(cx).bad).child("Failed").into_any_element(),
         });
         let tests_label = sent.filter(|s| s.scripted()).map(|s| {
             let passed = s.tests.iter().filter(|t| t.ok).count();
             let label = if s.script_error.is_some() { "Tests: script failed".to_string() } else { format!("Tests {passed}/{}", s.tests.len()) };
-            (label, if s.tests_failed() { gpui_kit::red() } else { gpui_kit::green() })
+            (label, if s.tests_failed() { crate::theme::signals(cx).bad } else { crate::theme::signals(cx).good })
         });
         let skipped = sent.filter(|s| !s.skipped.is_empty()).map(|s| format!("Not run here: {}", s.skipped.join(", ")));
         let tab = |id: &'static str, label: &'static str, view: View, cx: &mut Context<Self>| {
@@ -772,7 +773,7 @@ impl FileView {
                 None => tab("http-tests", "Tests", View::Tests, cx),
             })
             .child(history)
-            .when_some(skipped, |bar, skipped| bar.child(div().flex_none().text_color(hsla(0.08, 0.9, 0.5, 1.)).child(skipped)))
+            .when_some(skipped, |bar, skipped| bar.child(div().flex_none().text_color(crate::theme::signals(cx).pending).child(skipped)))
             .child(div().flex_1())
             .child(Button::new("http-copy").xsmall().ghost().label("Copy").tooltip("The body as it came").on_click(cx.listener(|this, _, _, cx| this.copy_http_body(cx))))
             .child(Button::new("http-curl").xsmall().ghost().label("Copy as curl").on_click(cx.listener(|this, _, _, cx| this.copy_as_curl(cx))))
@@ -1001,7 +1002,7 @@ impl TaskView {
             panel = panel.child(heading("SENT"));
             for (ix, s) in sent.iter().enumerate() {
                 let (path, at) = (s.path.clone(), s.line);
-                let status = s.status.map_or_else(|| ("failed".to_string(), gpui_kit::red()), |status| (status.to_string(), if s.failed { gpui_kit::red() } else { status_color(status) }));
+                let status = s.status.map_or_else(|| ("failed".to_string(), crate::theme::signals(cx).bad), |status| (status.to_string(), if s.failed { crate::theme::signals(cx).bad } else { status_color(status, cx) }));
                 panel = panel.child(
                     line(("http-sent", ix))
                         .child(div().flex_none().w(px(42.)).text_color(status.1).child(status.0))

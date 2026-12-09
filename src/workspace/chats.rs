@@ -254,7 +254,9 @@ impl Workspace {
                             this.leave_task(window, cx);
                         }
                         window.push_notification(Notification::info(format!("\"{title}\" is deleted: its folder is in the system's trash.")).title("Chat deleted"), cx);
-                        this.tell_what_is_hidden();
+                        if this.tell_what_is_hidden() {
+                            cx.notify();
+                        }
                         this.save(cx);
                     }
                     Err(e) => {

@@ -651,11 +651,11 @@ impl ReplaceView {
                 let unsaved = self.unsaved.contains(&fx);
                 let toggle = entity.clone();
                 let old = HighlightStyle {
-                    background_color: Some(hsla(0.0, 0.8, 0.55, 0.25)),
+                    background_color: Some(crate::theme::signals(cx).bad.opacity(0.25)),
                     strikethrough: Some(StrikethroughStyle { thickness: px(1.), color: None }),
                     ..Default::default()
                 };
-                let new = HighlightStyle { background_color: Some(hsla(0.33, 0.7, 0.45, 0.3)), font_weight: Some(FontWeight::BOLD), ..Default::default() };
+                let new = HighlightStyle { background_color: Some(crate::theme::signals(cx).good.opacity(0.3)), font_weight: Some(FontWeight::BOLD), ..Default::default() };
                 let mut highlights = vec![(hit.old.clone(), old)];
                 if !hit.new.is_empty() {
                     highlights.push((hit.new.clone(), new));

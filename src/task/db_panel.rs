@@ -424,7 +424,7 @@ fn draw_line(line: &Line, ix: usize, view: &WeakEntity<TaskView>, cx: &mut App) 
             .gap_2()
             .text_xs()
             .cursor_pointer()
-            .child(div().text_color(gpui_kit::red()).child("PRODUCTION"))
+            .child(div().text_color(crate::theme::signals(cx).bad).child("PRODUCTION"))
             .child(div().text_color(muted).child(match guard::unlocked_until() {
                 Some(until) => format!("unlocked {until} · click to lock"),
                 None => "locked · click to unlock".into(),
@@ -438,7 +438,7 @@ fn draw_line(line: &Line, ix: usize, view: &WeakEntity<TaskView>, cx: &mut App) 
             })
             .into_any_element(),
         Line::Connection { id, name, detail, color, production, open } => {
-            let color = hue(*color).unwrap_or(if *production { gpui_kit::red() } else { cx.theme().primary });
+            let color = hue(*color).unwrap_or(if *production { crate::theme::signals(cx).bad } else { crate::theme::signals(cx).accent });
             let (click, menu_id, menu_view) = (id.clone(), id.clone(), view.clone());
             row(format!("db-c-{id}").into(), 0, Some(*open), "side-icons/database.svg", color, name.clone(), Some(detail.clone()), cx)
                 .test_support()
@@ -519,7 +519,7 @@ fn draw_line(line: &Line, ix: usize, view: &WeakEntity<TaskView>, cx: &mut App) 
                 .into_any_element()
         }
         Line::Note { depth, text, failed, unlock } => {
-            let color = if *failed { gpui_kit::red() } else { muted };
+            let color = if *failed { crate::theme::signals(cx).bad } else { muted };
             let note = h_flex()
                 .id(("db-note", ix))
                 .h(px(LINE))

@@ -71,17 +71,18 @@ impl Auto {
 
 impl TaskView {
     /// The marks the task's row has for its setup and its check.
-    pub fn auto_marks(&self) -> Vec<(&'static str, Hsla)> {
-        let muted = hsla(0., 0., 0.55, 1.);
+    pub fn auto_marks(&self, cx: &App) -> Vec<(&'static str, Hsla)> {
+        let signals = crate::theme::signals(cx);
+        let muted = signals.idle;
         let setup = match &self.auto.setup {
-            Some(RunState::Failed(_)) => Some(("✗ setup", gpui_kit::red())),
+            Some(RunState::Failed(_)) => Some(("✗ setup", signals.bad)),
             Some(RunState::Running) => Some(("setting up…", muted)),
             _ => None,
         };
         let check = match self.auto.check.as_ref().map(|c| &c.state) {
-            Some(RunState::Failed(_)) => Some(("✗ check", gpui_kit::red())),
+            Some(RunState::Failed(_)) => Some(("✗ check", signals.bad)),
             Some(RunState::Running) => Some(("checking…", muted)),
-            Some(RunState::Passed) => Some(("✓ check", gpui_kit::green())),
+            Some(RunState::Passed) => Some(("✓ check", signals.good)),
             _ => None,
         };
         setup.into_iter().chain(check).collect()
@@ -408,7 +409,7 @@ impl TaskView {
     /// from the Run panel; and a failed CI, to the agent.
     pub(super) fn render_auto_badges(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut out = Vec::new();
-        for (ix, (mark, color)) in self.auto_marks().into_iter().enumerate() {
+        for (ix, (mark, color)) in self.auto_marks(cx).into_iter().enumerate() {
             let tip = match self.auto.check.as_ref().filter(|_| mark.ends_with("check")) {
                 Some(check) => format!("{} · the Run panel has its output", check.command),
                 None if mark.starts_with('✗') => "The setup failed: its terminal, ⚙ setup, has the output; the Run panel runs it again".to_string(),
@@ -449,7 +450,7 @@ impl TaskView {
                     .xsmall()
                     .ghost()
                     .label(if self.auto.ci_busy { "CI ✗ reading log…" } else { "CI ✗ → agent" })
-                    .text_color(gpui_kit::red())
+                    .text_color(crate::theme::signals(cx).bad)
                     .disabled(self.auto.ci_busy)
                     .tooltip("Send the end of the failed CI job's log to the agent, to fix (gh run view --log-failed)")
                     .on_click(cx.listener(|this, _, window, cx| {
@@ -497,9 +498,9 @@ impl TaskView {
         let state_label = |state: &RunState| -> (String, Hsla) {
             match state {
                 RunState::Running => ("running…".into(), muted),
-                RunState::Passed => ("passed".into(), gpui_kit::green()),
-                RunState::Failed(Some(code)) => (format!("failed (exit {code})"), gpui_kit::red()),
-                RunState::Failed(None) => ("failed".into(), gpui_kit::red()),
+                RunState::Passed => ("passed".into(), crate::theme::signals(cx).good),
+                RunState::Failed(Some(code)) => (format!("failed (exit {code})"), crate::theme::signals(cx).bad),
+                RunState::Failed(None) => ("failed".into(), crate::theme::signals(cx).bad),
                 RunState::Stopped => ("stopped".into(), muted),
             }
         };

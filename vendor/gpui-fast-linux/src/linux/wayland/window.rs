@@ -1553,7 +1553,9 @@ impl WaylandWindowStatePtr {
             bounds = input_handler.ime_candidate_bounds();
             self.state.borrow_mut().input_handler = Some(input_handler);
         }
-        bounds
+        // ideae patch: gpui's places are smaller than the window's by the interface scale.
+        let scale = crate::interface_scale();
+        bounds.map(|b| b.scale(scale).map(|v| px(v.0)))
     }
 
     pub fn set_size_and_scale(&self, size: Option<Size<Pixels>>, scale: Option<f32>) {

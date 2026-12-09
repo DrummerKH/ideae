@@ -102,7 +102,7 @@ impl TaskView {
                         .gap(px(5.))
                         .font_semibold()
                         .cursor_pointer()
-                        .hover(|s| s.text_color(cx.theme().primary))
+                        .hover(|s| s.text_color(crate::theme::signals(cx).accent))
                         .map(|name| {
                             let head = if b.head.is_empty() { "…" } else { b.head.as_str() };
                             match look.icons {
@@ -120,8 +120,8 @@ impl TaskView {
             })
             .when_some(b.upstream.clone(), |this, up| {
                 this.child(div().text_color(cx.theme().muted_foreground).child(format!("→ {up}")))
-                    .when(b.ahead > 0, |this| this.child(div().text_color(gpui_kit::green()).child(format!("↑{}", b.ahead))))
-                    .when(b.behind > 0, |this| this.child(div().text_color(gpui_kit::red()).child(format!("↓{}", b.behind))))
+                    .when(b.ahead > 0, |this| this.child(div().text_color(crate::theme::signals(cx).good).child(format!("↑{}", b.ahead))))
+                    .when(b.behind > 0, |this| this.child(div().text_color(crate::theme::signals(cx).bad).child(format!("↓{}", b.behind))))
             })
             .when(b.upstream.is_none() && !b.head.is_empty(), |this| {
                 this.child(div().text_color(cx.theme().muted_foreground).child("no upstream"))
@@ -135,7 +135,7 @@ impl TaskView {
                         .ghost()
                         .disabled(busy)
                         .label(format!("Rebase{}", if clash { " ⚠" } else { "" }))
-                        .when(clash, |button| button.text_color(gpui_kit::yellow()))
+                        .when(clash, |button| button.text_color(crate::theme::signals(cx).pending))
                         .tooltip(if clash {
                             format!("{base} has changed the same lines as this branch in {}: a rebase would stop there. A click asks the agent to do it and resolve them.", b.base_conflicts.join(", "))
                         } else {
@@ -225,7 +225,7 @@ impl TaskView {
                             (behind, true) => format!("Pull ↓{behind}"),
                             (behind, false) => format!("Pull ↓{behind} ⚠"),
                         })
-                        .when(!b.pull_conflicts.is_empty(), |button| button.text_color(gpui_kit::yellow()))
+                        .when(!b.pull_conflicts.is_empty(), |button| button.text_color(crate::theme::signals(cx).pending))
                         .tooltip(if b.pull_conflicts.is_empty() {
                             "Fast-forward, or rebase local commits; not tried when it would conflict".to_string()
                         } else {

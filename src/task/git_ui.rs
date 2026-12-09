@@ -97,7 +97,7 @@ impl TaskView {
                 div()
                     .id(SharedString::from(format!("marked-{path}")))
                     .text_xs()
-                    .text_color(gpui_kit::red())
+                    .text_color(crate::theme::signals(cx).bad)
                     .cursor_pointer()
                     .child(format!("⚠ conflict left in {path}:{}", line + 1))
                     .on_click(cx.listener(move |this, _, window, cx| this.open_file(open.clone(), line, window, cx)))
@@ -111,7 +111,7 @@ impl TaskView {
                         .gap_1()
                         .items_start()
                         // All of it: what git says first is seldom why.
-                        .child(div().flex_1().min_w_0().child(crate::copying::message("git-action-message", message.trim().to_string(), if ok { gpui_kit::green() } else { gpui_kit::red() }, cx)))
+                        .child(div().flex_1().min_w_0().child(crate::copying::message("git-action-message", message.trim().to_string(), if ok { crate::theme::signals(cx).good } else { crate::theme::signals(cx).bad }, cx)))
                         .when(self.discard_undo.is_some(), |row| {
                             row.child(
                                 Button::new("undo-discard")
@@ -674,8 +674,8 @@ impl TaskView {
                     // As a list, a file has its folder after its name: there is no tree to tell it.
                     .when_some(folder_shown(&file.path), |row, folder| row.child(div().flex_1().min_w_0().truncate().text_xs().text_color(cx.theme().muted_foreground).child(folder))),
             )
-            .children(self.agent_mark(&file.path))
-            .when(viewed, |row| row.child(div().text_xs().text_color(gpui_kit::green()).child("✓")))
+            .children(self.agent_mark(&file.path, cx))
+            .when(viewed, |row| row.child(div().text_xs().text_color(crate::theme::signals(cx).good).child("✓")))
             // Its counts, and in their place while the pointer or the keyboard is on the row, Stage: no room kept for
             // it, nothing drawn over the other. Viewed is marked in the diff, and from the row's menu.
             .child(
@@ -688,8 +688,8 @@ impl TaskView {
                         h_flex()
                             .gap_2()
                             .map(|counts| if keyboard { counts.invisible() } else { counts.group_hover("change-row", |s| s.invisible()) })
-                            .child(div().text_xs().text_color(gpui_kit::green()).child(format!("+{}", file.additions)))
-                            .child(div().text_xs().text_color(gpui_kit::red()).child(format!("-{}", file.deletions))),
+                            .child(div().text_xs().text_color(crate::theme::signals(cx).good).child(format!("+{}", file.additions)))
+                            .child(div().text_xs().text_color(crate::theme::signals(cx).bad).child(format!("-{}", file.deletions))),
                     )
                     .child(
                         h_flex()

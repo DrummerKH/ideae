@@ -41,13 +41,13 @@
         "title_bar.background": "#F9F5E4",
         "title_bar.border": "#E7E5D4",
         "status_bar.background": "#F9F5E4",
-        "base.red": "#e67e80",
-        "base.green": "#a7c080",
-        "base.yellow": "#dbbc7f",
-        "base.blue": "#7fbbb3",
-        "base.magenta": "#d699b6",
-        "base.magenta.light": "#d699b699",
-        "base.cyan": "#83c092"
+        "base.red": "#f85552",
+        "base.green": "#8da101",
+        "base.yellow": "#dfa000",
+        "base.blue": "#3a94c5",
+        "base.magenta": "#df69ba",
+        "base.magenta.light": "#df69ba99",
+        "base.cyan": "#35a77c"
       },
       "highlight": {
         "editor.foreground": "#5F6D75",
@@ -56,26 +56,26 @@
         "editor.line_number": "#959a9d",
         "editor.active_line_number": "#5F6D75",
         "editor.invisible": "#959a9d66",
-        "conflict": "#e67e80",
-        "created": "#a7c080",
-        "deleted": "#e67e80",
-        "error": "#e67e80",
+        "conflict": "#f85552",
+        "created": "#8da101",
+        "deleted": "#f85552",
+        "error": "#f85552",
         "hidden": "#959a9d",
-        "hint": "#7fbbb3",
+        "hint": "#3a94c5",
         "ignored": "#959a9d",
-        "info": "#7fbbb3",
-        "modified": "#dbbc7f",
+        "info": "#3a94c5",
+        "modified": "#dfa000",
         "predictive": "#5F6D75",
-        "renamed": "#a7c080",
-        "success": "#a7c080",
+        "renamed": "#8da101",
+        "success": "#8da101",
         "unreachable": "#959a9d",
-        "warning": "#dbbc7f",
+        "warning": "#dfa000",
         "syntax": {
           "attribute": {
-            "color": "#dbbc7f"
+            "color": "#dfa000"
           },
           "boolean": {
-            "color": "#e69875"
+            "color": "#f57d26"
           },
           "comment": {
             "color": "#959a9d",
@@ -86,22 +86,22 @@
             "font_style": "italic"
           },
           "constant": {
-            "color": "#e69875"
+            "color": "#f57d26"
           },
           "constructor": {
-            "color": "#a7c080"
+            "color": "#8da101"
           },
           "embedded": {
             "color": "#5F6D75"
           },
           "function": {
-            "color": "#a7c080"
+            "color": "#8da101"
           },
           "keyword": {
-            "color": "#e67e80"
+            "color": "#f85552"
           },
           "link_text": {
-            "color": "#7fbbb3",
+            "color": "#3a94c5",
             "font_style": "normal"
           },
           "link_uri": {
@@ -109,41 +109,41 @@
             "font_style": "italic"
           },
           "number": {
-            "color": "#e69875"
+            "color": "#f57d26"
           },
           "string": {
-            "color": "#a7c080"
+            "color": "#8da101"
           },
           "string.escape": {
-            "color": "#a7c080"
+            "color": "#8da101"
           },
           "string.regex": {
-            "color": "#a7c080"
+            "color": "#8da101"
           },
           "string.special": {
-            "color": "#dbbc7f"
+            "color": "#dfa000"
           },
           "string.special.symbol": {
-            "color": "#dbbc7f"
+            "color": "#dfa000"
           },
           "tag": {
-            "color": "#a7c080"
+            "color": "#8da101"
           },
           "text.literal": {
-            "color": "#dbbc7f"
+            "color": "#dfa000"
           },
           "title": {
-            "color": "#e69875",
+            "color": "#f57d26",
             "font_weight": 600
           },
           "type": {
-            "color": "#7fbbb3"
+            "color": "#3a94c5"
           },
           "property": {
             "color": "#5F6D75"
           },
           "variable.special": {
-            "color": "#e67e80"
+            "color": "#f85552"
           }
         }
       }
@@ -189,8 +189,8 @@
         "base.green": "#a7c080",
         "base.yellow": "#dbbc7f",
         "base.blue": "#7fbbb3",
-        "base.magenta": "#844d64",
-        "base.magenta.light": "#844d6499",
+        "base.magenta": "#d699b6",
+        "base.magenta.light": "#d699b699",
         "base.cyan": "#83c092"
       },
       "highlight": {

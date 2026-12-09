@@ -811,7 +811,7 @@ impl FileView {
         let text = state.text();
         let before = (1..=4).find_map(|back| cursor.checked_sub(back).filter(|at| text.char_at(*at).is_some())).unwrap_or(cursor);
         let at = state.range_to_bounds(&(before..cursor)).or_else(|| state.range_to_bounds(&(cursor..cursor)))?;
-        let strong = HighlightStyle { font_weight: Some(FontWeight::BOLD), color: Some(cx.theme().primary), ..Default::default() };
+        let strong = HighlightStyle { font_weight: Some(FontWeight::BOLD), color: Some(crate::theme::signals(cx).accent), ..Default::default() };
         let highlights: Vec<_> = active.clone().map(|range| (range, strong)).into_iter().collect();
         Some(
             deferred(
@@ -1299,7 +1299,7 @@ impl FileView {
                 div()
                     .id("lsp-status")
                     .flex_none()
-                    .when(self.lsp_ok == Some(true) && !self.is_busy(), |s| s.text_color(gpui_kit::green()))
+                    .when(self.lsp_ok == Some(true) && !self.is_busy(), |s| s.text_color(crate::theme::signals(cx).good))
                     // How to use it, where it takes no room.
                     .when(self.lsp_ok == Some(true) && self.lsp_problem().is_none(), |s| {
                         let told = format!(
@@ -1309,10 +1309,10 @@ impl FileView {
                         s.tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(told.clone()).build(window, cx))
                     })
                     .when(self.lsp_ok == Some(false) && self.lsp_status.contains("failed"), |s| {
-                        s.text_color(gpui_kit::red())
+                        s.text_color(crate::theme::signals(cx).bad)
                     })
                     .when_some(self.lsp_problem().filter(|_| !self.is_busy()), |s, problem| {
-                        s.text_color(gpui_kit::red()).tooltip(move |window, cx| {
+                        s.text_color(crate::theme::signals(cx).bad).tooltip(move |window, cx| {
                             gpui_kit::component::tooltip::Tooltip::new(problem.clone()).build(window, cx)
                         })
                     })
@@ -1365,7 +1365,7 @@ impl FileView {
                         .xsmall()
                         .ghost()
                         .label("no licence")
-                        .text_color(hsla(0.12, 0.9, 0.5, 1.))
+                        .text_color(crate::theme::signals(cx).pending)
                         .tooltip(
                             "intelephense runs without a licence: no rename, go to implementation, inlay hints or code actions. \
                              Enter a licence key in Settings, or choose phpactor for PHP there.",
@@ -1464,7 +1464,7 @@ impl Render for FileView {
             cx.defer_in(window, move |this, window, cx| this.apply_look(look, window, cx));
         }
         let veil = self.veiled && crate::workspace::present::on() && crate::state::with_settings(|s| s.present_veil);
-        let warning = hsla(0.08, 0.9, 0.55, 1.);
+        let warning = crate::theme::signals(cx).pending;
         v_flex()
             .size_full()
             .on_action(cx.listener(|this, _: &SaveFile, window, cx| {
@@ -1546,7 +1546,7 @@ impl Render for FileView {
                 )
             })
             .when_some(self.error.clone(), |this, error| {
-                this.child(div().px_3().py_1().child(crate::copying::message("file-error", error, gpui_kit::red(), cx)))
+                this.child(div().px_3().py_1().child(crate::copying::message("file-error", error, crate::theme::signals(cx).bad, cx)))
             })
             .when(veil, |this| {
                 this.child(

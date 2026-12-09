@@ -133,7 +133,7 @@ impl FileView {
         let staged = popup.hunk.as_ref().map(|(_, staged)| *staged);
         let why_not = if self.dirty { "Save the file first: staging takes what is on disk" } else { "Not a change of the worktree (the marks are against the base branch)" };
         let mono = cx.theme().mono_font_family.clone();
-        let removed = hsla(0.0, 0.7, 0.55, 1.);
+        let removed = crate::theme::signals(cx).bad;
         let body = if popup.old.is_empty() {
             div().px_3().py_2().text_xs().text_color(cx.theme().muted_foreground).child("Added lines: nothing was here before.").into_any_element()
         } else {

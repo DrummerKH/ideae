@@ -344,7 +344,7 @@ impl TaskView {
                     let name: SharedString = tab.title.trim_start_matches("? ").to_string().into();
                     let asleep = matches!(tab.kind, TabKind::Asleep);
                     let color = cx.theme().muted_foreground;
-                    let status = tab.agent.and_then(|who| self.agent_of(who)).and_then(|a| status_glyph(&a.status)).filter(|_| !asleep);
+                    let status = tab.agent.and_then(|who| self.agent_of(who)).and_then(|a| status_glyph(&a.status, cx)).filter(|_| !asleep);
                     let (root, who) = (self.root.clone(), tab.agent.and_then(|who| self.agent_of(who)).and_then(|a| a.session_ref()));
                     Tab::new().child(wrap(
                         h_flex()
@@ -510,7 +510,7 @@ impl TaskView {
                 label = format!("[{letter}] {label}").into();
             }
         }
-        if let Some((glyph, _)) = tab.agent.and_then(|who| self.agent_of(who)).and_then(|a| status_glyph(&a.status)) {
+        if let Some(glyph) = tab.agent.and_then(|who| self.agent_of(who)).and_then(|a| status_sign(&a.status)) {
             label = format!("{glyph} {label}").into();
         }
         if matches!(tab.kind, TabKind::Browser(_)) && !tab.shown.is_empty() && tab.shown != "about:blank" {
@@ -598,6 +598,7 @@ impl TaskView {
                                         // letter for the kind, the word in the tooltip.
                                         let name = item.name.as_str();
                                         let (mark, color) = crate::finder::kind_mark(&item.kind);
+                                        let color = crate::theme::readable(color, cx);
                                         let kind = SharedString::from(item.kind.clone());
                                         div()
                                             .id(("decl", ix))

@@ -721,7 +721,7 @@ fn edit_dialog(editing: Option<Entry>, draft: Rc<RefCell<state::Settings>>, laye
                             window.refresh();
                         })))
                     })
-                    .when_some(error.borrow().clone(), |form, e| form.child(div().text_xs().text_color(gpui_kit::red()).child(e)))
+                    .when_some(error.borrow().clone(), |form, e| form.child(div().text_xs().text_color(crate::theme::signals(cx).bad).child(e)))
                     .child(div().text_xs().text_color(muted).child(match now {
                         Kind::Jira => "Its address is all ideae needs to make links. A token reads a ticket's title and status: Jira Cloud's from id.atlassian.com → Security → API tokens (no admin needed), with your email; Server/Data Center's personal access token alone. Kept in the system's keyring by host and account; nothing is asked of the network without one.",
                         Kind::Linear => "Its address is all ideae needs to make links. A personal API key (Linear → Settings → Security & access) reads a ticket's title and status. Kept in the system's keyring; nothing is asked of the network without one.",

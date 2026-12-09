@@ -103,7 +103,7 @@ impl TaskView {
                     (true, false) => "RIGHT",
                     (true, true) => "RIGHT, BELOW",
                 };
-                let color = if self.current == pane { cx.theme().primary } else { cx.theme().muted_foreground };
+                let color = if self.current == pane { crate::theme::signals(cx).accent } else { cx.theme().muted_foreground };
                 list = list.child(div().px_3().pt_1p5().pb_0p5().text_xs().text_color(color).child(name));
             }
             list = list.child(self.render_listed_tab(ix, pane, split, keyboard && n == self.side_selected, cx));
