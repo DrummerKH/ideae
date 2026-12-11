@@ -670,6 +670,11 @@ impl TaskView {
         self.pr.as_ref().is_some_and(|pr| matches!(pr.state, crate::pr::PrState::Open | crate::pr::PrState::Draft))
     }
 
+    /// What Changes' toolbar shows of the task.
+    pub(super) fn changes_told(&self) -> super::changes::OfTask {
+        super::changes::OfTask { request_open: self.request_open(), steps: self.steps.done.len(), commits: self.branch_commits.list.len() }
+    }
+
     /// Review…'s end: the comments in Changes (yours and the agent's
     /// findings) posted on the open request with a text and a verdict, at a
     /// click; those off its diff go into the text.
