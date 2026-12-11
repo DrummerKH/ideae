@@ -205,6 +205,8 @@ pub fn run(adopt: bool) {
         eprintln!("ideae daemon: {e}");
         return;
     }
+    // Its login, read while it lives: a logout leaves the daemon, and Welcome tells it after one too.
+    let _ = super::desktop_login();
     let shared: Shared = Arc::new(Mutex::new(Server { alone_since: Some(Instant::now()), ..Default::default() }));
     let mut handover = None;
     let mut mcp = None;
@@ -415,6 +417,7 @@ fn serve(shared: Shared, stream: UnixStream) {
                     app: NOTIFY.get().is_some(),
                     owners: true,
                     mcp_port: MCP.get().and_then(|l| l.local_addr().ok()).map(|a| a.port()),
+                    login: super::desktop_login(),
                 };
                 s.send(client, proto::encode_msg(&welcome));
             }

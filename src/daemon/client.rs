@@ -236,14 +236,23 @@ pub fn window_id() -> String {
     format!("{host}:{}", crate::state::state_path().display())
 }
 
+/// The daemon found at the start was of a login that ended, and was replaced: the window says so.
+pub static REPLACED_ANOTHER_LOGIN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// A connection that said hello: the writer, the reader, the kept hooks,
 /// the sessions that run, its MCP server's port.
 fn dial(upgrade: bool) -> Option<Dialed> {
     let path = proto::socket_path();
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut deadline = Instant::now() + Duration::from_secs(10);
     let mut started = false;
     let mut upgraded = !upgrade;
     let mut replaced = false;
+    // A daemon of a login that ended was asked to go; it ran terminals, which end with it.
+    let mut left_login = false;
+    let mut ended_terminals = false;
+    // This window's login at the screen, while it has the screen: a program left from a login that ended (a tmux
+    // server that outlived it) replaces no daemon.
+    let ours = ideae_core::daemon::desktop_login().filter(|_| upgrade && has_the_screen());
     loop {
         let stream = match UnixStream::connect(&path) {
             Ok(stream) => stream,
@@ -270,7 +279,23 @@ fn dial(upgrade: bool) -> Option<Dialed> {
         let welcome = proto::read_frame(&mut reader);
         let _ = reader.set_read_timeout(None);
         match welcome {
-            Ok(Frame::Msg(Msg::Welcome { protocol, version, hooks, sessions, owners, mcp_port, .. })) => {
+            Ok(Frame::Msg(Msg::Welcome { protocol, version, hooks, sessions, owners, mcp_port, app, login, .. })) => {
+                // Left from a login that ended: its terminals have no network, new ones fail to log in. A new
+                // window replaces it, as Exit and a start again did; its agents go on when started again. Once: one
+                // that stays (another window at work on it) is attached to as it is.
+                if upgrade && !left_login && ideae_core::daemon::of_another_login(app, login, ours) {
+                    left_login = true;
+                    ended_terminals = !sessions.is_empty();
+                    let _ = proto::write_msg(&mut writer, &Msg::Shutdown);
+                    wait_gone(&mut reader);
+                    // Time to start its own, however long the other took to go.
+                    deadline = Instant::now() + Duration::from_secs(10);
+                    continue;
+                }
+                // Told only once the one there is of this login: the other gone, not staying.
+                if ended_terminals && login.is_some() && login == ours {
+                    REPLACED_ANOTHER_LOGIN.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
                 if protocol == proto::PROTOCOL && (version == crate::build_watch::build_id() || upgraded) {
                     if owners {
                         proto::write_msg(&mut writer, &Msg::Owner { owner: window_id() }).ok()?;
@@ -298,13 +323,7 @@ fn dial(upgrade: bool) -> Option<Dialed> {
                     replaced = true;
                     let _ = proto::write_msg(&mut writer, &Msg::Shutdown);
                 }
-                // It exits once done; wait for that, then connect again. One
-                // that could not hand over says so, or goes on sending what
-                // its agents report: then it is attached to as it is.
-                let _ = reader.set_read_timeout(Some(Duration::from_secs(15)));
-                let patience = Instant::now() + Duration::from_secs(20);
-                while Instant::now() < patience && matches!(proto::read_frame(&mut reader), Ok(frame) if !matches!(frame, Frame::Msg(Msg::Stays))) {}
-                std::thread::sleep(Duration::from_millis(200));
+                wait_gone(&mut reader);
             }
             // An old daemon that does not understand: replace it.
             _ if !upgraded => {
@@ -315,6 +334,45 @@ fn dial(upgrade: bool) -> Option<Dialed> {
             _ => return None,
         }
     }
+}
+
+/// A daemon asked to go (`Upgrade`, `Shutdown`) exits once done: waits for that, to connect again. One that could
+/// not hand over or stays (another window at work on it) says so, or goes on sending what its agents report: then
+/// it is attached to as it is.
+fn wait_gone(reader: &mut UnixStream) {
+    let _ = reader.set_read_timeout(Some(Duration::from_secs(15)));
+    let patience = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < patience && matches!(proto::read_frame(reader), Ok(frame) if !matches!(frame, Frame::Msg(Msg::Stays))) {}
+    std::thread::sleep(Duration::from_millis(200));
+}
+
+/// The window server has a session for this process's login. One left from a login that ended keeps that login's
+/// audit session, flags and all, and has none.
+#[cfg(target_os = "macos")]
+fn has_the_screen() -> bool {
+    use std::ffi::c_void;
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGSessionCopyCurrentDictionary() -> *const c_void;
+    }
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFRelease(object: *const c_void);
+    }
+    // SAFETY: a dictionary this process owns, released here, or null where there is no session.
+    unsafe {
+        let session = CGSessionCopyCurrentDictionary();
+        if session.is_null() {
+            return false;
+        }
+        CFRelease(session);
+    }
+    true
+}
+
+#[cfg(not(target_os = "macos"))]
+fn has_the_screen() -> bool {
+    false
 }
 
 fn size_of(viewport: Viewport) -> Size {

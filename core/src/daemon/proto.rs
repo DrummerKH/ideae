@@ -258,6 +258,9 @@ pub enum Msg {
         /// ([`crate::mcp::http`]), for the Claude Code agents it runs.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mcp_port: Option<u16>,
+        /// The login at the screen it started in ([`super::desktop_login`]): another than a window's is one that ended.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        login: Option<i32>,
     },
     /// The answer to an `Upgrade` or a `Shutdown` that did not happen: this
     /// daemon goes on serving its sessions.
@@ -411,5 +414,18 @@ mod tests {
             Frame::Bytes { kind, id, bytes } => assert_eq!((kind, id.as_str(), bytes.as_slice()), (KIND_BYTES, "a#agent", &b"\x1b[1mhi"[..])),
             _ => panic!("bytes expected"),
         }
+    }
+
+    /// A daemon of before tells no login, and one with none writes none: a window of either build reads the other's.
+    #[test]
+    fn a_welcome_without_a_login_reads() {
+        let before: Msg = serde_json::from_str(r#"{"t":"Welcome","protocol":1,"version":"x","sessions":[],"hooks":[]}"#).unwrap();
+        assert!(matches!(before, Msg::Welcome { login: None, .. }));
+        let json = |login| match serde_json::to_value(Msg::Welcome { protocol: 1, version: "x".into(), sessions: Vec::new(), hooks: Vec::new(), ping: false, socket: None, calls: false, watches: false, opened: false, app: true, owners: true, mcp_port: None, login }).unwrap() {
+            serde_json::Value::Object(fields) => fields,
+            _ => panic!("an object"),
+        };
+        assert!(!json(None).contains_key("login"));
+        assert_eq!(json(Some(100129)).get("login"), Some(&serde_json::json!(100129)));
     }
 }
