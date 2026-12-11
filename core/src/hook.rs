@@ -141,16 +141,21 @@ fn normal(path: &Path) -> PathBuf {
 /// `Bash:1f…`: the tool and a print of its input, to tell the same call
 /// made again.
 fn call_print(payload: &Value) -> Option<String> {
-    use std::hash::{Hash as _, Hasher as _};
     let tool = payload["tool_name"].as_str()?;
     // Waiting on purpose: output of a shell in the background read again, a pause.
     let polls = matches!(tool, "BashOutput" | "TaskOutput") || payload["tool_input"]["command"].as_str().is_some_and(|c| c.contains("sleep "));
     if polls {
         return None;
     }
+    Some(call_of(tool, &payload["tool_input"]))
+}
+
+/// A tool call's print: its name, a colon, a hash of its input.
+pub fn call_of(tool: &str, input: &Value) -> String {
+    use std::hash::{Hash as _, Hasher as _};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    payload["tool_input"].to_string().hash(&mut hasher);
-    Some(format!("{tool}:{:016x}", hasher.finish()))
+    input.to_string().hash(&mut hasher);
+    format!("{tool}:{:016x}", hasher.finish())
 }
 
 /// Whether a tool call waits for the user to answer.
@@ -216,7 +221,21 @@ pub fn run(args: &[String], log: Option<&Path>) -> Option<(String, String)> {
     let (event, payload) = if event == "Codex" {
         // Codex gives the JSON as the last argument, and only at a turn's end.
         match args.last().and_then(|json| codex_payload(json)) {
-            Some(payload) => ("Stop", payload),
+            // A subagent's turn ends with a notify of its own: its end, not its agent's.
+            Some(payload) => match codex_home().and_then(|home| crate::children::codex::of_thread(&home, payload["session_id"].as_str().unwrap_or_default())) {
+                Some((transcript, spawned)) => {
+                    // Of the session it came from: up past the subagents that started it.
+                    let mut root = spawned.parent.clone();
+                    for _ in 0..8 {
+                        match codex_home().and_then(|home| crate::children::codex::of_thread(&home, &root)) {
+                            Some((_, up)) => root = up.parent,
+                            None => break,
+                        }
+                    }
+                    ("SubagentStop", codex_subagent(payload, &transcript, spawned, &root))
+                }
+                None => ("Stop", payload),
+            },
             None => return None,
         }
     } else {
@@ -235,7 +254,8 @@ pub fn run(args: &[String], log: Option<&Path>) -> Option<(String, String)> {
     // Claude Code's own (it names the event in the payload): what it had
     // under way is noted, and told when a conversation goes on in a new process.
     let mut cut_off = None;
-    if payload["hook_event_name"].is_string() {
+    let sub = sub_of(event, &payload);
+    if payload["hook_event_name"].is_string() && sub.child.is_none() {
         let tree = crate::cut::worktree_of(&task, &payload);
         // `.ideae/out/` kept out of git before the agent writes there.
         if let Some(tree) = tree.as_deref().filter(|_| event == "SessionStart") {
@@ -258,10 +278,13 @@ pub fn run(args: &[String], log: Option<&Path>) -> Option<(String, String)> {
     };
     let said = match event {
         "Stop" => crate::said::last_words(&payload),
+        // What a subagent reported, for its row.
+        "SubagentStop" => payload["last_assistant_message"].as_str().map(|m| crate::said::cap(m.trim(), 4000)).filter(|m| !m.is_empty()),
         "PreToolUse" => crate::said::asks(&payload),
         // A resumed conversation: what the process before had under way.
         "SessionStart" => cut_off,
         // What you sent, for what you say again and again (a long paste is no instruction).
+        "UserPromptSubmit" if sub.automatic => None,
         "UserPromptSubmit" => payload["prompt"].as_str().map(str::trim).filter(|p| !p.is_empty() && p.chars().count() <= 4000).map(str::to_string),
         _ => None,
     };
@@ -280,6 +303,7 @@ pub fn run(args: &[String], log: Option<&Path>) -> Option<(String, String)> {
         "worktree": if event == "PreToolUse" { worktree_added(&payload) } else { None },
         "call": if event == "PreToolUse" && !asks_user { call_print(&payload) } else { None },
         "plan": plan_of(event, &payload),
+        "sub": if sub.is_empty() { Value::Null } else { json!(sub) },
     });
     #[cfg(unix)]
     if Path::new(&socket).file_name().is_some_and(|name| name.to_string_lossy().starts_with("daemon")) {
@@ -296,10 +320,54 @@ pub fn run(args: &[String], log: Option<&Path>) -> Option<(String, String)> {
             plan: line["plan"].as_str().map(str::to_string),
             agent,
             at: 0,
+            sub,
         });
         return None;
     }
     Some((socket, line.to_string()))
+}
+
+/// What a Claude Code hook tells of the agent's subagents: the one it is
+/// of (`agent_id`, on its start, its stop and its tool calls), those still
+/// at work in the background when a turn ends (`background_tasks`), and
+/// whether a prompt is the harness's own (a background subagent's report).
+pub fn sub_of(event: &str, payload: &Value) -> crate::status::Sub {
+    let text = |v: &Value| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    let mut sub = crate::status::Sub {
+        child: text(&payload["agent_id"]).map(|id| id.strip_prefix("agent-").unwrap_or(&id).to_string()),
+        kind: text(&payload["agent_type"]),
+        ..Default::default()
+    };
+    // `--agent` sets agent_type on the agent's own events: a kind alone is no subagent.
+    if sub.child.is_none() {
+        sub.kind = None;
+    } else {
+        sub.transcript = text(&payload["agent_transcript_path"]);
+        sub.parent = text(&payload["parent_agent_id"]);
+        sub.about = text(&payload["description"]).map(|d| crate::said::cap(&d, 200));
+    }
+    match event {
+        "Stop" => {
+            sub.waiting = payload["background_tasks"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|t| t["type"] == "subagent" && t["status"].as_str().is_none_or(|s| s == "running"))
+                .filter_map(|t| Some(crate::status::Waiting { id: text(&t["id"]).map(|id| id.strip_prefix("agent-").unwrap_or(&id).to_string())?, kind: text(&t["agent_type"]), about: text(&t["description"]).map(|d| crate::said::cap(&d, 200)) }))
+                .collect();
+        }
+        "UserPromptSubmit" => sub.automatic = payload["prompt"].as_str().is_some_and(|p| automatic_prompt(p)),
+        _ => {}
+    }
+    sub
+}
+
+/// A prompt the agent's harness sent itself: what a subagent or a command
+/// in the background reported when it ended.
+pub fn automatic_prompt(prompt: &str) -> bool {
+    let prompt = prompt.trim_start();
+    // A subagent's hand-back comes after a line of the harness's ("Another Claude session sent a message:").
+    prompt.starts_with("<task-notification>") || prompt.lines().take(2).any(|line| line.trim_start().starts_with("<agent-message from="))
 }
 
 /// Debug builds: every hook as it came, to hooks.log next to the state, so
@@ -389,6 +457,27 @@ pub fn foreign(agent: &str, event: &str, payload: Value) -> Option<(&'static str
 }
 
 /// Codex's notify payload as a Stop's: only a turn's end says anything.
+/// Where Codex keeps its sessions, as the agent that runs this was told.
+fn codex_home() -> Option<std::path::PathBuf> {
+    std::env::var_os("CODEX_HOME").map(std::path::PathBuf::from).or_else(|| std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(|h| std::path::PathBuf::from(h).join(".codex")))
+}
+
+/// A Codex subagent's turn's end, as Claude Code's SubagentStop says it:
+/// of the session of the thread that spawned it.
+fn codex_subagent(mut payload: Value, transcript: &Path, spawned: crate::children::codex::Spawned, root: &str) -> Value {
+    payload["agent_id"] = json!(spawned.id);
+    payload["agent_type"] = json!(spawned.role.or(spawned.name).unwrap_or_else(|| "subagent".into()));
+    payload["agent_transcript_path"] = json!(transcript.display().to_string());
+    if let Some(about) = spawned.asked {
+        payload["description"] = json!(about);
+    }
+    if spawned.parent != root {
+        payload["parent_agent_id"] = json!(spawned.parent);
+    }
+    payload["session_id"] = json!(root);
+    payload
+}
+
 pub fn codex_payload(json: &str) -> Option<serde_json::Value> {
     let v: serde_json::Value = serde_json::from_str(json).ok()?;
     (v["type"] == "agent-turn-complete").then(|| {
@@ -411,4 +500,64 @@ fn an_agent_s_own_hooks_as_claude_s() {
     assert_eq!((event, payload["session_id"].as_str()), ("UserPromptSubmit", Some("c1")));
     assert_eq!(foreign("Antigravity", "Stop", json!({ "session_id": "kept" })).unwrap().1["session_id"], "kept");
     assert!(foreign("Other", "Stop", json!({})).is_none());
+}
+
+/// Codex's notify of a spawned thread's turn: its subagent's end, of the
+/// session at the top; the thread of the session itself, its own Stop.
+#[cfg(test)]
+#[test]
+fn a_codex_subagent_s_turn_is_its_own() {
+    let home = std::env::temp_dir().join(format!("hook-codex-{}", std::process::id()));
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let day = (now / 86_400) as i64;
+    // As codex.rs names days.
+    let (y, m, d) = {
+        let z = day + 719_468;
+        let era = z.div_euclid(146_097);
+        let doe = z - era * 146_097;
+        let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let d = doy - (153 * mp + 2) / 5 + 1;
+        let m = if mp < 10 { mp + 3 } else { mp - 9 };
+        (yoe + era * 400 + i64::from(m <= 2), m, d)
+    };
+    let dir = home.join(format!("sessions/{y:04}/{m:02}/{d:02}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let meta = |id: &str, parent: &str| json!({ "type": "session_meta", "payload": { "id": id, "source": { "subagent": { "thread_spawn": { "parent_thread_id": parent, "depth": 1, "agent_role": "worker" } } } } }).to_string() + "\n";
+    std::fs::write(dir.join("rollout-x-t-child.jsonl"), meta("t-child", "t-main")).unwrap();
+    std::fs::write(dir.join("rollout-x-t-grand.jsonl"), meta("t-grand", "t-child")).unwrap();
+    let (path, spawned) = crate::children::codex::of_thread(&home, "t-grand").unwrap();
+    let told = codex_subagent(json!({ "session_id": "t-grand", "last_assistant_message": "Done." }), &path, spawned, "t-main");
+    assert_eq!((told["session_id"].as_str(), told["agent_id"].as_str(), told["parent_agent_id"].as_str(), told["agent_type"].as_str()), (Some("t-main"), Some("t-grand"), Some("t-child"), Some("worker")));
+    let sub = sub_of("SubagentStop", &told);
+    assert_eq!((sub.child.as_deref(), sub.parent.as_deref(), sub.transcript.map(std::path::PathBuf::from)), (Some("t-grand"), Some("t-child"), Some(path)));
+    assert!(crate::children::codex::of_thread(&home, "t-main").is_none());
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// As Claude Code 2.1 sent them, a subagent in the background started from
+/// a turn that then ended.
+#[cfg(test)]
+#[test]
+fn a_subagent_told_apart_from_its_agent() {
+    let start = json!({ "session_id": "s", "hook_event_name": "SubagentStart", "agent_id": "ab5f", "agent_type": "general-purpose" });
+    assert_eq!(sub_of("SubagentStart", &start), crate::status::Sub { child: Some("ab5f".into()), kind: Some("general-purpose".into()), ..Default::default() });
+    let call = json!({ "hook_event_name": "PreToolUse", "agent_id": "agent-ab5f", "agent_type": "general-purpose", "tool_name": "Bash" });
+    assert_eq!(sub_of("PreToolUse", &call).child.as_deref(), Some("ab5f"), "the agent- prefix of the docs' example taken off");
+    let own = json!({ "hook_event_name": "PreToolUse", "agent_type": "reviewer", "tool_name": "Bash" });
+    assert!(sub_of("PreToolUse", &own).is_empty(), "an agent run with --agent is no subagent");
+    let stop = json!({ "hook_event_name": "Stop", "background_tasks": [
+        { "id": "ab5f", "type": "subagent", "status": "running", "description": "Run sleep and echo", "agent_type": "general-purpose" },
+        { "id": "b1", "type": "shell", "status": "running" },
+        { "id": "c2", "type": "subagent", "status": "completed" },
+        { "id": "agent-d3", "type": "subagent" },
+    ] });
+    let waiting = sub_of("Stop", &stop).waiting;
+    assert_eq!(waiting, [crate::status::Waiting { id: "ab5f".into(), kind: Some("general-purpose".into()), about: Some("Run sleep and echo".into()) }, crate::status::Waiting { id: "d3".into(), ..Default::default() }]);
+    assert!(sub_of("Stop", &json!({ "background_tasks": [] })).is_empty());
+    let back = json!({ "prompt": "<task-notification>\n<task-id>ab5f</task-id>\n<status>completed</status>" });
+    assert!(sub_of("UserPromptSubmit", &back).automatic);
+    assert!(automatic_prompt("Another Claude session sent a message:\n<agent-message from=\"ab5f\">\n[Subagent hand-back]"));
+    assert!(!automatic_prompt("Please read <task-notification> handling in hook.rs"));
 }

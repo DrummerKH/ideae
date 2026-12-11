@@ -36,6 +36,24 @@ pub struct Thread {
     /// does not read back inside a tagged op.
     #[serde(with = "pairs")]
     pub checkpoints: std::collections::BTreeMap<usize, String>,
+    /// Sessions the agent started for parts of its work (ACP's `subagent_update`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub children: Vec<ChildInfo>,
+}
+
+/// A subagent's session, as its agent announced it.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct ChildInfo {
+    pub id: String,
+    pub title: Option<String>,
+    pub about: Option<String>,
+    /// `running`, `idle`, `requires_action`, `unknown`.
+    pub state: String,
+    /// Where the host keeps what it says and does.
+    pub transcript: String,
+    /// The subagent that started it, when one did.
+    pub parent: Option<String>,
 }
 
 mod pairs {
@@ -227,6 +245,8 @@ pub enum Op {
     Policy { policy: String },
     Images { yes: bool },
     Checkpoint { ix: usize, tree: String },
+    /// A subagent's session announced, or what is known of it changed.
+    Child { child: ChildInfo },
 }
 
 impl Thread {
@@ -263,6 +283,10 @@ impl Thread {
             Op::Checkpoint { ix, tree } => {
                 self.checkpoints.insert(ix, tree);
             }
+            Op::Child { child } => match self.children.iter_mut().find(|c| c.id == child.id) {
+                Some(known) => *known = child,
+                None => self.children.push(child),
+            },
         }
     }
 

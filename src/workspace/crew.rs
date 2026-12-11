@@ -313,6 +313,24 @@ impl Workspace {
             .filter(|t| t.spawned_by.as_deref() == Some(path) && t.busy.is_none() && (archive || t.view.is_some()))
             .map(|t| t.path.clone())
             .collect();
+        // Archive asks of an agent at work already (one waiting for its subagents is).
+        let working = if archive { 0 } else { self.entry_mut(path).map_or(0, |e| e.children.iter().filter(|r| r.state == crate::workspace::children::ChildState::Running).count()) };
+        if children.is_empty() && working > 0 {
+            let (this, path) = (cx.weak_entity(), path.to_path_buf());
+            window.open_alert_dialog(cx, move |dialog, _, _| {
+                let (this, path) = (this.clone(), path.clone());
+                dialog
+                    .confirm()
+                    .title(format!("Pause while {}?", if working == 1 { "a subagent works".to_string() } else { format!("{working} subagents work") }))
+                    .description("Its agent started them for parts of its work. They stop with it; what they did so far stays in the worktree.")
+                    .ok_text("Pause")
+                    .on_ok(move |_, window, cx| {
+                        let _ = this.update(cx, |w, cx| end(w, &path, window, cx));
+                        true
+                    })
+            });
+            return;
+        }
         if children.is_empty() {
             return end(self, path, window, cx);
         }
@@ -599,7 +617,7 @@ mod tests {
         };
         // What Claude Code says when it is up, which its prompt waits for.
         let up = |cx: &mut gpui_kit::TestAppContext, task: &Path, agent: Option<&str>| {
-            let event = HookEvent { task: task.to_path_buf(), agent: agent.map(str::to_string), event: "SessionStart".into(), message: None, kind: None, file: None, said: None, replayed: None, session: None, guessed: false, worktree: None, call: None, plan: None };
+            let event = HookEvent { task: task.to_path_buf(), agent: agent.map(str::to_string), event: "SessionStart".into(), message: None, kind: None, file: None, said: None, replayed: None, session: None, guessed: false, sub: Default::default(), worktree: None, call: None, plan: None };
             step(cx, &mut |w, window, cx| w.on_hook(event.clone(), window, cx));
         };
         let id_in = |a: &Answer| a.text.split("id ").nth(1).and_then(|s| s.split(|c: char| !c.is_ascii_digit()).next()).and_then(|n| n.parse::<u64>().ok()).expect("an id");
@@ -622,7 +640,7 @@ mod tests {
         assert_eq!(workspace.update(cx, |w, _| w.active.clone()), Some(parent.clone()), "what you look at stays");
         let early = call(cx, &parent, None, "wait_for", serde_json::json!({ "id": q, "timeout_seconds": 1 }));
         assert!(early.text.starts_with("Still at it"), "{}", early.text);
-        let said = HookEvent { task: repo.clone(), agent: Some("q-1".into()), event: "Stop".into(), message: None, kind: None, file: None, said: Some("In src/login.rs.".into()), replayed: None, session: None, guessed: false, worktree: None, call: None, plan: None };
+        let said = HookEvent { task: repo.clone(), agent: Some("q-1".into()), event: "Stop".into(), message: None, kind: None, file: None, said: Some("In src/login.rs.".into()), replayed: None, session: None, guessed: false, sub: Default::default(), worktree: None, call: None, plan: None };
         step(cx, &mut |w, window, cx| w.on_hook(said.clone(), window, cx));
         let answer = call(cx, &parent, None, "wait_for", serde_json::json!({ "id": q }));
         assert_eq!(answer.text, "In src/login.rs.");

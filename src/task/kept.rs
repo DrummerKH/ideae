@@ -25,6 +25,16 @@ pub enum FrontRow {
     Question(u32),
     /// Its place in the task's kept tabs.
     Kept(usize),
+    /// A subagent's transcript, by [`child_key`] of its id.
+    Child(u64),
+}
+
+/// A subagent's id as [`FrontRow::Child`] keeps it.
+pub fn child_key(id: &str) -> u64 {
+    use std::hash::{Hash as _, Hasher as _};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    id.hash(&mut hasher);
+    hasher.finish()
 }
 
 /// One kept tab and another: a file by its path, a page by where it is
@@ -110,6 +120,9 @@ impl TaskView {
         let Some(tab) = self.focused_ix().and_then(|ix| self.tabs.get(ix)) else { return FrontRow::Own };
         if let Some(Who::Question(n)) = tab.agent {
             return FrontRow::Question(n);
+        }
+        if let TabKind::Child(view) = &tab.kind {
+            return FrontRow::Child(child_key(view.read(cx).id()));
         }
         match self.kept.iter().position(|k| self.shows_kept(tab, k, cx)) {
             Some(at) => FrontRow::Kept(at),

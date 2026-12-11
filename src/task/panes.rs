@@ -306,6 +306,7 @@ impl TaskView {
             Some(TabKind::ServerLog(view)) => view.clone().into_any_element(),
             Some(TabKind::Resources(view)) => view.clone().into_any_element(),
             Some(TabKind::Insights(view)) => view.clone().into_any_element(),
+            Some(TabKind::Child(view)) => view.clone().into_any_element(),
             None => div().into_any_element(),
         }
     }

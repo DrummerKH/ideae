@@ -32,6 +32,8 @@ const EVENTS: &[&str] = &[
     "Notification",
     "Stop",
     "SessionEnd",
+    "SubagentStart",
+    "SubagentStop",
 ];
 
 pub use ideae_core::status::{AgentStatus, HookEvent, asked_again};
@@ -146,6 +148,8 @@ impl Bridge {
         let bridge = Self { socket, socket_file, settings, plugin, mcp, mcp_http };
         if !cfg!(test) {
             let _ = std::thread::Builder::new().name("meters-clean".into()).spawn(crate::meter::clean);
+            let plugin = bridge.plugin.clone();
+            let _ = std::thread::Builder::new().name("opencode-children-clean".into()).spawn(move || crate::agents::opencode::clean_children(&plugin));
         }
         bridge.write_settings()?;
         let exe = std::env::current_exe().ok();
@@ -294,6 +298,7 @@ fn parse_line(line: &str) -> Option<HookEvent> {
         worktree: v["worktree"].as_str().map(str::to_string),
         call: v["call"].as_str().map(str::to_string),
         plan: v["plan"].as_str().map(str::to_string),
+        sub: serde_json::from_value(v["sub"].clone()).unwrap_or_default(),
     })
 }
 
@@ -338,7 +343,7 @@ mod tests {
     }
 
     fn note(message: &str, kind: Option<&str>) -> Option<AgentStatus> {
-        HookEvent { task: PathBuf::new(), agent: None, event: "Notification".into(), message: Some(message.into()), kind: kind.map(Into::into), file: None, said: None, replayed: None, session: None, guessed: false, worktree: None, call: None, plan: None }
+        HookEvent { task: PathBuf::new(), agent: None, event: "Notification".into(), message: Some(message.into()), kind: kind.map(Into::into), file: None, said: None, replayed: None, session: None, guessed: false, sub: Default::default(), worktree: None, call: None, plan: None }
             .status()
     }
 
@@ -389,7 +394,7 @@ mod tests {
             said: None,
             replayed: None,
             session: None,
-            guessed: false,
+            guessed: false, sub: Default::default(),
             worktree: None,
             call: None,
             plan: None,

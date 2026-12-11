@@ -64,6 +64,7 @@ enum Kind {
     Question,
     Task,
     Review,
+    Subagent,
 }
 
 impl Kind {
@@ -72,6 +73,7 @@ impl Kind {
             Kind::Question => "side-icons/message-circle-question-mark.svg",
             Kind::Task => "side-icons/notepad-text.svg",
             Kind::Review => "side-icons/eye.svg",
+            Kind::Subagent => "side-icons/bot.svg",
         }
     }
 
@@ -81,6 +83,7 @@ impl Kind {
             Kind::Question => cx.theme().yellow,
             Kind::Task => cx.theme().muted_foreground,
             Kind::Review => cx.theme().cyan,
+            Kind::Subagent => cx.theme().blue,
         }
     }
 }
@@ -883,7 +886,7 @@ impl Workspace {
             .tooltip("Sort the projects, how much room a task takes")
             .dropdown_menu(move |menu, window, cx| {
                 let now = density();
-                let sides = crate::state::with_settings(|s| s.show_side_worktrees);
+                let (sides, open_children) = crate::state::with_settings(|s| (s.show_side_worktrees, s.subagents_open));
                 let groups = grouped();
                 let this = this.clone();
                 menu.submenu("Sort projects", window, cx, move |menu, _, _| {
@@ -915,6 +918,12 @@ impl Workspace {
                 .item(PopupMenuItem::new("Worktrees made by agents").checked(sides).on_click(move |_, _, cx| {
                     let mut settings = crate::state::settings();
                     settings.show_side_worktrees = !sides;
+                    crate::state::set_settings(settings);
+                    cx.refresh_windows();
+                }))
+                .item(PopupMenuItem::new("Subagents unfolded").checked(open_children).on_click(move |_, _, cx| {
+                    let mut settings = crate::state::settings();
+                    settings.subagents_open = !open_children;
                     crate::state::set_settings(settings);
                     cx.refresh_windows();
                 }))
@@ -2331,6 +2340,9 @@ impl Workspace {
         let front = self.front_row(pi, ti, cx);
         // Under its task's row, a step in.
         let nested = matches!(rows, QuestionRows::All);
+        if nested {
+            list = self.render_children(list, pi, ti, crate::task::Who::Main, cx);
+        }
         for q in t.questions.iter().filter(|q| q.closed == 0 || (!query.is_empty() && q.title.to_lowercase().contains(query))) {
             let closed = q.closed != 0;
             let (n, path) = (q.id, t.path.clone());
@@ -2497,6 +2509,127 @@ impl Workspace {
                         let (title, answer) = (q.title.clone(), q.answer.clone());
                         move |menu, _, _| menu.item(crate::copying::item("Copy title", title.clone())).when(!answer.is_empty(), |menu| menu.item(crate::copying::item("Copy answer", answer.clone())))
                     }),
+            );
+            if !closed && matches!(rows, QuestionRows::All | QuestionRows::Asked) {
+                list = self.render_children(list, pi, ti, crate::task::Who::Question(n), cx);
+            }
+        }
+        list
+    }
+
+    /// The subagents of one of a task's agents, a step in under its row
+    /// (children.rs): those at work, and those done since it was last given a prompt.
+    fn render_children(&self, mut list: Stateful<Div>, pi: usize, ti: usize, who: crate::task::Who, cx: &mut Context<Self>) -> Stateful<Div> {
+        use crate::workspace::children::ChildState;
+        let rows = self.children_of(pi, ti, who);
+        if rows.is_empty() {
+            return list;
+        }
+        let t = &self.projects[pi].tasks[ti];
+        let theme = cx.theme();
+        let (muted, signals) = (theme.muted_foreground, crate::theme::signals(cx));
+        let cards = crate::style::look().cards;
+        // Under a question's row, a step further in; one a subagent started, one more.
+        let depth = |row: &crate::workspace::children::ChildRow| {
+            // Under the row of them all, when there is one, a step in.
+            let mut depth = if who == crate::task::Who::Main { 1. } else { 2. } + if rows.len() > 1 { 1. } else { 0. };
+            let mut parent = row.child.parent.clone();
+            while let Some(id) = parent.take().filter(|_| depth < 5.) {
+                depth += 1.;
+                parent = rows.iter().find(|r| r.child.id == id).and_then(|r| r.child.parent.clone());
+            }
+            depth
+        };
+        let front = self.front_row(pi, ti, cx);
+        // Two or more: one row for them all, opened to list them.
+        if rows.len() > 1 {
+            let key = (t.path.clone(), who);
+            let open = self.children_folds.get(&key).copied().unwrap_or_else(|| crate::state::with_settings(|s| s.subagents_open));
+            let working = rows.iter().filter(|r| r.state == ChildState::Running).count();
+            let mut text = format!("{} {} subagents", if open { "▾" } else { "▸" }, rows.len());
+            if working > 0 {
+                text.push_str(&format!(" · {working} at work"));
+            }
+            let in_hand = !open && rows.iter().any(|r| front == Some(crate::task::FrontRow::Child(crate::task::child_key(&r.child.id))));
+            let base = if who == crate::task::Who::Main { 1. } else { 2. };
+            list = list.child(
+                h_flex()
+                    .id(SharedString::from(format!("children-{}-{who:?}", t.path.display())))
+                    .test_support()
+                    .when(cards, |s| s.mx(air_inset(cx)).rounded(px(AIR_RADIUS)))
+                    .pl(spx(12. + 14. * base))
+                    .pr_3()
+                    .py_0p5()
+                    .gap_2()
+                    .text_xs()
+                    .cursor_pointer()
+                    .when(in_hand, |s| s.bg(cx.theme().accent))
+                    .hover(|s| s.bg(cx.theme().accent.opacity(0.6)))
+                    .child(div().flex_none().w(spx(10.)).text_color(if working > 0 { signals.working } else { signals.good }).child(if working > 0 { "●" } else { "✓" }))
+                    .child(kind_mark(Kind::Subagent, cx))
+                    .child(div().flex_1().min_w_0().truncate().text_color(muted).child(text))
+                    .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Subagents its agent started: a click lists or folds them. Folded or not at first: the ⋯ menu above").build(window, cx))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.children_folds.insert(key.clone(), !open);
+                        cx.notify();
+                    })),
+            );
+            if !open {
+                return list;
+            }
+        }
+        for row in &rows {
+            let (glyph, color) = match row.state {
+                ChildState::Running => ("●", signals.working),
+                ChildState::Done => ("✓", signals.good),
+                ChildState::Interrupted => ("○", signals.idle),
+            };
+            let second: Vec<String> = [
+                row.child.kind.clone(),
+                Some(row.took()),
+                match row.state {
+                    ChildState::Running => row.doing.clone().or_else(|| row.child.background.then(|| "in the background".to_string())),
+                    ChildState::Interrupted => Some("ended with its agent".to_string()),
+                    ChildState::Done => None,
+                },
+                row.child.worktree.as_ref().map(|_| "own worktree".to_string()),
+            ]
+            .into_iter()
+            .flatten()
+            .collect();
+            let id = row.child.id.clone();
+            let in_hand = front == Some(crate::task::FrontRow::Child(crate::task::child_key(&id)));
+            let (path, open) = (t.path.clone(), id.clone());
+            let told: SharedString = match (&row.said, row.state) {
+                (Some(said), _) => said.chars().take(600).collect::<String>().into(),
+                (None, ChildState::Running) => "A subagent its agent started: a click shows what it does".into(),
+                (None, _) => "A subagent its agent started: a click shows what it did. Gone from here at your next prompt to its agent.".into(),
+            };
+            list = list.child(
+                v_flex()
+                    .id(SharedString::from(format!("child-{}-{id}", t.path.display())))
+                    .test_support()
+                    .when(cards, |s| s.mx(air_inset(cx)).rounded(px(AIR_RADIUS)))
+                    .pl(spx(12. + 14. * depth(row)))
+                    .pr_3()
+                    .py_0p5()
+                    .cursor_pointer()
+                    .when(in_hand, |s| s.bg(cx.theme().accent))
+                    .hover(|s| s.bg(cx.theme().accent.opacity(0.6)))
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .min_w_0()
+                            .items_center()
+                            .child(div().flex_none().w(spx(10.)).text_xs().text_color(color).child(glyph))
+                            .child(kind_mark(Kind::Subagent, cx))
+                            .child(div().flex_1().min_w_0().truncate().text_size(spx(12.)).line_height(spx(17.)).child(row.title())),
+                    )
+                    .when(!second.is_empty() && density() != Density::Compact, |s| {
+                        s.child(div().pl(spx(18.)).h(spx(15.)).min_w_0().truncate().text_size(spx(11.)).line_height(spx(15.)).text_color(muted).child(second.join(" · ")))
+                    })
+                    .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(told.clone()).build(window, cx))
+                    .on_click(cx.listener(move |this, _, window, cx| this.open_child(&path, &open, window, cx))),
             );
         }
         list
@@ -2667,7 +2800,7 @@ impl Workspace {
                 .text_color(cx.theme().muted_foreground)
                 .cursor_pointer()
                 .hover(|s| s.text_color(cx.theme().foreground))
-                .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Worktrees agents made for themselves: opened without an agent").build(window, cx))
+                .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Worktrees agents made for themselves: opened without an agent, a subagent's with its transcript").build(window, cx))
                 .child(text)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if !this.open_sides.remove(&fold) {
@@ -3556,7 +3689,7 @@ mod tests {
         let repo = dir.join("repo");
         workspace.update(cx, |w, _| {
             for t in &mut w.projects[0].tasks[35..] {
-                t.side = Some(crate::workspace::side::Side { parent: None, ahead: 0, dirty: false, about: None });
+                t.side = Some(crate::workspace::side::Side { parent: None, ahead: 0, dirty: false, about: None, child: None });
             }
             w.open_paused.insert(repo.clone());
         });

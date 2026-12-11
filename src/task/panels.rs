@@ -545,6 +545,7 @@ impl TaskView {
             TabKind::ServerLog(_) => drawn("side-icons/server.svg"),
             TabKind::Resources(_) => drawn("side-icons/activity.svg"),
             TabKind::Insights(_) => drawn("side-icons/lightbulb.svg"),
+            TabKind::Child(_) => drawn("side-icons/bot.svg"),
             _ => return None,
         })
     }

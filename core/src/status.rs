@@ -25,6 +25,55 @@ impl AgentStatus {
     }
 }
 
+/// What a hook tells of the subagents an agent starts for parts of its work
+/// (Claude Code's `Agent` tool): which one an event is of, and which still
+/// work in the background when the agent's turn ends.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Sub {
+    /// The subagent the event is of (its `agent_id`): its start, its stop
+    /// and its tool calls, none of them the agent's own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub child: Option<String>,
+    /// Its kind: `Explore`, `general-purpose`, an agent of the project's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// Its own transcript, where the event tells it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transcript: Option<String>,
+    /// The subagent that started it, when one did.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    /// What it was asked to do, in a few words, where the event tells it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub about: Option<String>,
+    /// Of the agent's Stop: its subagents still at work in the background.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub waiting: Vec<Waiting>,
+    /// Of a UserPromptSubmit: sent by the agent's own harness (what a
+    /// subagent in the background reported back), not by you.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub automatic: bool,
+}
+
+impl Sub {
+    pub fn is_empty(&self) -> bool {
+        *self == Sub::default()
+    }
+}
+
+/// A subagent still at work when its agent's turn ended.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Waiting {
+    pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// What it was asked to do, in a few words.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub about: Option<String>,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct HookEvent {
     /// The task's worktree root.
@@ -56,6 +105,8 @@ pub struct HookEvent {
     /// Of a tool call that gives a plan: its steps as JSON `[[text, status], …]`
     /// (ideae_core::plan).
     pub plan: Option<String>,
+    /// Of the agent's subagents.
+    pub sub: Sub,
 }
 
 impl HookEvent {
@@ -74,7 +125,21 @@ impl HookEvent {
         }
     }
 
+    /// A subagent's that waits for you (a permission, a question): its
+    /// agent's as much, told and shown as the agent's own would be.
+    pub fn child_asks(&self) -> bool {
+        self.sub.child.is_some() && matches!(HookEvent { sub: Sub::default(), ..self.clone() }.status(), Some(AgentStatus::NeedsInput(_)))
+    }
+
     pub fn status(&self) -> Option<AgentStatus> {
+        // A subagent's: at work from its start to its stop.
+        if self.sub.child.is_some() {
+            return match self.event.as_str() {
+                "SubagentStop" => Some(AgentStatus::Done),
+                "SubagentStart" | "PreToolUse" | "PostToolUse" => Some(AgentStatus::Working),
+                _ => None,
+            };
+        }
         Some(match self.event.as_str() {
             "SessionStart" => AgentStatus::Idle,
             "PreToolUse" if self.kind.as_deref() == Some(ASKS_USER) => AgentStatus::NeedsInput(

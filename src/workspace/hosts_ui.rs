@@ -1021,6 +1021,13 @@ exec cat >> '{pwds}.told'
         let chat = crate::acp::journal_path(&task);
         assert!(crate::hosts::is_remote(&chat) && crate::hostfs::stat(&chat).is_ok_and(|s| s.file), "its conversation is kept there: {}", chat.display());
 
+        // A transcript there read as it grows (a subagent's): from where it was read to.
+        std::fs::write(worktree.join("t.jsonl"), "a\nb\n").unwrap();
+        let transcript = task.join("t.jsonl");
+        assert_eq!(crate::hostfs::read_from(&transcript, 0).unwrap(), Some((4, b"a\nb\n".to_vec())));
+        assert_eq!(crate::hostfs::read_from(&transcript, 2).unwrap(), Some((4, b"b\n".to_vec())));
+        assert_eq!(crate::hostfs::read_from(&transcript, 4).unwrap(), None, "not grown: its length alone looked at");
+
         // Its language server runs there: found by the login shell there (the stand-in, and no
         // other), told and telling files by their names there, which here are its keys.
         let go = task.join("main.go");

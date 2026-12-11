@@ -98,6 +98,7 @@ mod unicode_tests;
 mod outline;
 mod term;
 mod chat;
+pub mod child;
 mod file;
 mod minimap;
 mod preview;
@@ -127,7 +128,7 @@ pub mod steps;
 pub mod reviewer;
 mod chat_bar;
 pub use repeats::{MINE_SAID, Offer, RuleOf, RuleTarget, SKILL_BYTES, SKILLS_READ, read_skills, reads_claude_files, rule_dialog, rule_file, write_rule_file};
-pub use kept::{FrontRow, KeptState};
+pub use kept::{FrontRow, KeptState, child_key};
 mod change_popup;
 mod file_tree;
 mod strip;
@@ -181,6 +182,8 @@ enum TabKind {
     Resources(Entity<resources::ResourcesView>),
     /// A project's Insights, in its main checkout: not kept over a restart.
     Insights(Entity<insights::InsightsView>),
+    /// A subagent's transcript, read: not kept over a restart.
+    Child(Entity<child::ChildView>),
     /// The task's shell, started when the task is first seen: a run of many
     /// tasks starts no shell (and what its rc runs) for those not looked at.
     ShellLater,
@@ -2475,7 +2478,7 @@ impl TaskView {
                         })
                 })
             }
-            Some(TabKind::ServerLog(_) | TabKind::Resources(_) | TabKind::Insights(_)) => self.remove_tab(ix, window, cx),
+            Some(TabKind::ServerLog(_) | TabKind::Resources(_) | TabKind::Insights(_) | TabKind::Child(_)) => self.remove_tab(ix, window, cx),
             Some(TabKind::File(_) | TabKind::Browser(_) | TabKind::Binary(_) | TabKind::Diff(_) | TabKind::Changes | TabKind::History) => {
                 self.remember_closed(ix, cx);
                 self.remove_tab(ix, window, cx)
@@ -4107,7 +4110,7 @@ fn closed_in_bulk(tab: &TabItem, cx: &App) -> bool {
         && !(crate::style::look().tab_heads && view_rank(tab).is_some())
         && match &tab.kind {
             TabKind::File(f) => !f.read(cx).dirty && f.read(cx).saving.is_none() && !f.read(cx).sql_busy() && !f.read(cx).sql_holds(cx),
-            TabKind::Binary(_) | TabKind::Browser(_) | TabKind::Diff(_) | TabKind::ServerLog(_) | TabKind::Resources(_) | TabKind::Insights(_) | TabKind::Changes | TabKind::History => true,
+            TabKind::Binary(_) | TabKind::Browser(_) | TabKind::Diff(_) | TabKind::ServerLog(_) | TabKind::Resources(_) | TabKind::Insights(_) | TabKind::Child(_) | TabKind::Changes | TabKind::History => true,
             TabKind::Terminal(_) | TabKind::Chat(_) | TabKind::Asleep | TabKind::ShellLater => false,
         }
 }

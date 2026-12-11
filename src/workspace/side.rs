@@ -6,6 +6,8 @@
 
 use std::path::{Path, PathBuf};
 
+use ideae_core::children::Child;
+
 /// A worktree an agent made, and what is in it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Side {
@@ -17,6 +19,8 @@ pub struct Side {
     pub dirty: bool,
     /// What it was made for, as the agent that made it was asked.
     pub about: Option<String>,
+    /// The subagent it is of: its transcript is shown when it is opened.
+    pub child: Option<Child>,
 }
 
 /// Whether `path`, a worktree of the repository whose worktrees are `all`
@@ -38,56 +42,71 @@ pub fn made_by_agent(path: &Path, all: &[PathBuf]) -> Option<Option<PathBuf>> {
     temporary(path).then_some(None)
 }
 
-/// What a Claude Code subagent's worktree (`.claude/worktrees/agent-<id>`)
-/// is for: the description it was started with, which Claude Code keeps
-/// next to the subagent's transcript, under the projects folder of the
-/// session that started it (`from`, the worktree that session ran in).
-pub fn about(path: &Path, from: &Path) -> Option<String> {
+/// The Claude Code subagent a worktree (`.claude/worktrees/agent-<id>`)
+/// is of: what it was asked, its transcript. Claude Code keeps them under
+/// the projects folder of the session that started it (`from`, the
+/// worktree that session ran in), in the config folder of one of the
+/// Claude Code profiles.
+pub fn subagent(path: &Path, from: &Path) -> Option<Child> {
     use std::{collections::HashMap, sync::Mutex, time::{Duration, Instant}};
-    // Asked every time the worktrees are read again; it never changes.
-    static KNOWN: Mutex<Option<HashMap<PathBuf, Result<String, (Instant, Instant)>>>> = Mutex::new(None);
+    // Asked every time the worktrees are read again.
+    static KNOWN: Mutex<Option<HashMap<PathBuf, Result<(Child, Instant), (Instant, Instant)>>>> = Mutex::new(None);
     let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
     let known = known.get_or_insert_with(HashMap::new);
-    // Not found: Claude Code may write it a moment after the worktree, so
-    // looked for at every read for a minute, then every five (each look
-    // reads a folder of every session of the project).
+    // Found: read again now and then while it may still work. Not found:
+    // Claude Code may write it a moment after the worktree, so looked for
+    // at every read for a minute, then every five (each look reads a
+    // folder of every session of the project).
     match known.get(path) {
-        Some(Ok(about)) => return Some(about.clone()),
+        Some(Ok((child, read))) if child.finished || read.elapsed() < Duration::from_secs(30) => return Some(child.clone()),
         Some(Err((first, last))) if first.elapsed() >= Duration::from_secs(60) && last.elapsed() < Duration::from_secs(300) => return None,
         _ => {}
     }
     if known.len() >= 256 {
         known.clear();
     }
-    let about = read_about(path, from);
-    let entry = match &about {
-        Some(about) => Ok(about.clone()),
+    let child = read_subagent(path, from, &config_dirs());
+    let entry = match &child {
+        Some(child) => Ok((child.clone(), Instant::now())),
         None => Err((known.get(path).and_then(|was| was.as_ref().err()).map_or_else(Instant::now, |(first, _)| *first), Instant::now())),
     };
     known.insert(path.to_path_buf(), entry);
-    about
+    child
 }
 
-fn read_about(path: &Path, from: &Path) -> Option<String> {
+/// Where the Claude Code profiles keep their sessions, the default first.
+fn config_dirs() -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".claude"))).into_iter().collect();
+    for profile in crate::state::with_settings(|s| s.agents.clone()) {
+        if matches!(profile.kind, crate::agents::Kind::Claude | crate::agents::Kind::Glm)
+            && let Some(dir) = crate::agents::claude::config_dir(&profile)
+            && !dirs.contains(&dir)
+        {
+            dirs.push(dir);
+        }
+    }
+    dirs
+}
+
+fn read_subagent(path: &Path, from: &Path, configs: &[PathBuf]) -> Option<Child> {
     let id = path.file_name()?.to_str()?.strip_prefix("agent-")?;
-    let config = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".claude")))?;
-    let project = config.join("projects").join(project_dir(from));
     let file = format!("agent-{id}.meta.json");
     // A session folder each; the subagent's is in the one that started it.
-    let meta = std::fs::read_dir(&project).ok()?.flatten().map(|session| session.path().join("subagents").join(&file)).find(|meta| meta.is_file())?;
-    described(&std::fs::read_to_string(meta).ok()?)
+    let meta = configs
+        .iter()
+        .filter_map(|config| std::fs::read_dir(config.join("projects").join(project_dir(from))).ok())
+        .flat_map(|dir| dir.flatten())
+        .map(|session| session.path().join("subagents").join(&file))
+        .find(|meta| meta.is_file())?;
+    let mut child = ideae_core::children::claude::child(id, &std::fs::read_to_string(&meta).ok()?, &meta.with_file_name(format!("agent-{id}.jsonl")));
+    child.about = child.about.map(|about| about.chars().take(120).collect());
+    Some(child)
 }
 
 /// Claude Code's folder name for a working directory: each character that
 /// is not a letter or a digit becomes a dash.
 fn project_dir(path: &Path) -> String {
     path.to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect()
-}
-
-fn described(meta: &str) -> Option<String> {
-    let meta: serde_json::Value = serde_json::from_str(meta).ok()?;
-    let description = meta["description"].as_str().map(str::trim).filter(|d| !d.is_empty())?;
-    Some(description.chars().take(120).collect())
 }
 
 /// Under the system's temporary or cache folders, or Claude Code's own.
@@ -106,7 +125,7 @@ fn temporary(path: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{described, made_by_agent, project_dir};
+    use super::{made_by_agent, project_dir, read_subagent};
     use std::path::PathBuf;
 
     #[test]
@@ -127,9 +146,17 @@ mod tests {
     #[test]
     fn a_subagent_tells_what_it_is_for() {
         assert_eq!(project_dir(std::path::Path::new("/w/my.repo_x")), "-w-my-repo-x");
-        let meta = r#"{"agentType":"general-purpose","worktreePath":"/w/repo/.claude/worktrees/agent-1","description":"Fix the login form","name":"login"}"#;
-        assert_eq!(described(meta).as_deref(), Some("Fix the login form"));
-        assert_eq!(described(r#"{"description":"  "}"#), None);
-        assert_eq!(described("not json"), None);
+        let config = std::env::temp_dir().join(format!("ideae-side-{}", std::process::id()));
+        let from = std::path::Path::new("/w/repo");
+        let session = config.join("projects").join(project_dir(from)).join("s1").join("subagents");
+        std::fs::create_dir_all(&session).unwrap();
+        let meta = r#"{"agentType":"general-purpose","worktreePath":"/w/repo/.claude/worktrees/agent-a1","description":"Fix the login form","finished":true}"#;
+        std::fs::write(session.join("agent-a1.meta.json"), meta).unwrap();
+        let child = read_subagent(&from.join(".claude/worktrees/agent-a1"), from, std::slice::from_ref(&config)).unwrap();
+        assert_eq!((child.id.as_str(), child.about.as_deref(), child.finished), ("a1", Some("Fix the login form"), true));
+        assert_eq!(child.transcript, session.join("agent-a1.jsonl"));
+        assert!(read_subagent(&from.join(".claude/worktrees/agent-b2"), from, &[config.clone()]).is_none());
+        assert!(read_subagent(&from.join("elsewhere"), from, &[config.clone()]).is_none());
+        let _ = std::fs::remove_dir_all(config);
     }
 }

@@ -71,6 +71,19 @@ pub struct TaskEntry {
     pub head: Option<git::Head>,
     /// A worktree an agent made for itself (side.rs), not a task of the user's.
     pub side: Option<side::Side>,
+    /// Subagents its agents started, while they matter (children.rs): not saved.
+    pub children: Vec<children::ChildRow>,
+    /// Its agents whose turn ended with subagents at work in the background.
+    /// With what each said when its turn ended.
+    pub waiting: Vec<(crate::task::Who, Option<String>)>,
+    pub scanning_children: bool,
+    /// Subagents put away (done before a prompt of yours): not listed again from their files.
+    pub children_gone: std::collections::HashSet<String>,
+    /// Its listed subagents' transcripts, read as far as they were, by id.
+    pub child_readers: std::collections::HashMap<String, ideae_core::children::Reader>,
+    /// ideae's update_plan called by a subagent (its hook came first): the
+    /// calls' prints, not taken for the task's plan when they come.
+    pub child_plans: Vec<(String, std::time::Instant)>,
     /// The agent chosen when it was made, by profile id; empty for its
     /// project's or the default.
     pub agent: String,
@@ -140,6 +153,12 @@ impl TaskEntry {
                 base: t.base.clone(),
                 head: None,
                 side: None,
+                children: Vec::new(),
+                waiting: Vec::new(),
+                scanning_children: false,
+                children_gone: Default::default(),
+                child_readers: Default::default(),
+                child_plans: Vec::new(),
                 agent: t.agent.clone(),
                 choices: t.choices.clone(),
                 sessions: t.sessions.clone(),
@@ -210,6 +229,7 @@ pub mod agents_ui;
 pub mod archive_ui;
 mod repeats_ui;
 pub mod chats;
+pub mod children;
 mod steps_ui;
 mod insights;
 mod elsewhere;
@@ -500,6 +520,8 @@ pub struct Workspace {
     /// The agents' worktrees shown under a task (or a project's path, for
     /// those in temporary places): folded until opened.
     pub open_sides: std::collections::HashSet<PathBuf>,
+    /// An agent's subagents opened or folded here, against Settings' way (sidebar.rs).
+    pub children_folds: std::collections::HashMap<(PathBuf, crate::task::Who), bool>,
     /// The projects whose Paused line is open, by their path.
     pub open_paused: std::collections::HashSet<PathBuf>,
     /// The task whose menu a right click opened: its tooltip would cover
@@ -532,6 +554,9 @@ pub struct Workspace {
     /// it was asked about by itself already; and those that changed since
     /// it spoke.
     judges: std::collections::HashMap<String, variants::Run>,
+    /// Subagents' files read again while some are at work (children.rs).
+    children_poll: Task<()>,
+    children_polling: bool,
     judging: std::collections::HashMap<String, (variants::RunSlot, Task<()>)>,
     judged: std::collections::HashSet<String>,
     stale_verdicts: std::collections::HashSet<String>,
@@ -655,6 +680,7 @@ impl Workspace {
                 said: h.said,
                 session: h.session,
                 guessed: false,
+                sub: h.sub,
                 worktree: h.worktree,
                 call: h.call,
                 plan: h.plan,
@@ -1063,6 +1089,7 @@ impl Workspace {
             group_card: None,
             collapsed_groups: Default::default(),
             open_sides: Default::default(),
+            children_folds: Default::default(),
             open_paused: Default::default(),
             menu_on: None,
             variant_info: Default::default(),
@@ -1091,6 +1118,8 @@ impl Workspace {
             check: None,
             check_queue: Vec::new(),
             judges: Default::default(),
+            children_poll: Task::ready(()),
+            children_polling: false,
             judging: Default::default(),
             judged: Default::default(),
             stale_verdicts: Default::default(),
@@ -1647,6 +1676,8 @@ impl Workspace {
         }
         let entry = self.entry_mut(path)?;
         entry.view = Some(view.clone());
+        self.show_side_child(path, &view, window, cx);
+        let entry = self.entry_mut(path)?;
         // Come back while nobody looked: what a restore does on the spot.
         if let Some(told) = entry.woke.take() {
             if !told.is_empty() {
@@ -3134,8 +3165,9 @@ impl Workspace {
                                     let base = worktrees.iter().find(|o| &o.path == from).map(|o| o.branch.clone()).unwrap_or_default();
                                     let (ahead, dirty) = git::work_beyond_kept(&w.path, &base);
                                     // Claude Code's notes of it are on its machine.
-                                    let about = if crate::hosts::is_remote(&w.path) { None } else { side::about(&w.path, from) };
-                                    Some((w.path.clone(), side::Side { parent, ahead, dirty, about }))
+                                    let child = if crate::hosts::is_remote(&w.path) { None } else { side::subagent(&w.path, from) };
+                                    let about = child.as_ref().and_then(|c| c.about.clone());
+                                    Some((w.path.clone(), side::Side { parent, ahead, dirty, about, child }))
                                 })
                                 .collect();
                             // Removed since: forgotten. One not made yet (its hook comes
@@ -3266,6 +3298,34 @@ impl Workspace {
     // ------------------------------------------------------------ hooks
 
     fn on_hook(&mut self, event: agent::HookEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // A subagent's, not the agent's: its row's alone, unless it waits for you (then its agent does,
+        // until the subagent goes on).
+        if event.sub.child.is_some() {
+            let asks = event.child_asks();
+            let own = agent::HookEvent { sub: Default::default(), ..event.clone() };
+            let who = crate::task::Who::of_tag(event.agent.as_deref());
+            let held = !asks
+                && matches!(event.event.as_str(), "PreToolUse" | "PostToolUse")
+                && self.entry_mut(&event.task).and_then(|e| e.view.clone()).is_some_and(|v| v.read(cx).agent_of(who).is_some_and(|a| matches!(a.status, agent::AgentStatus::NeedsInput(_))));
+            self.child_heard(event, cx);
+            if asks {
+                self.on_hook(own, window, cx);
+            } else if held {
+                self.on_hook(agent::HookEvent { event: "PostToolUse".into(), call: None, file: None, message: None, said: None, ..own }, window, cx);
+            }
+            return;
+        }
+        if self.children_see(&event, cx) {
+            return;
+        }
+        // A turn begins: an agent that tells nothing of its subagents is watched for them.
+        if event.event == "UserPromptSubmit" {
+            // Once the event made it Working.
+            cx.spawn(async move |this, cx| {
+                let _ = this.update(cx, |this, cx| this.watch_children(cx));
+            })
+            .detach();
+        }
         if let crate::task::Who::Question(n) = crate::task::Who::of_tag(event.agent.as_deref()) {
             return self.question_heard(n, event, window, cx);
         }
@@ -3281,8 +3341,8 @@ impl Workspace {
             self.projects[pi].made_by_agents.insert(made, event.task.clone());
         }
         // Its plan, as it writes it: each step done has the worktree taken (task/steps.rs). The task's own
-        // agent's alone: a question's list is its own errand.
-        if let (None, None, Some((plan, text))) = (&event.agent, event.replayed, event.plan.as_deref().and_then(ideae_core::plan::of_report).filter(|(p, _)| !p.is_empty()))
+        // agent's alone: a question's list or a subagent's is its own errand.
+        if let (None, None, None, Some((plan, text))) = (&event.agent, &event.sub.child, event.replayed, event.plan.as_deref().and_then(ideae_core::plan::of_report).filter(|(p, _)| !p.is_empty()))
             && let Some(view) = self.entry_mut(&event.task).and_then(|e| e.view.clone())
         {
             let from = if event.event == "PostToolUse" { crate::task::steps::PlanFrom::Approved } else { crate::task::steps::PlanFrom::Kept("todo") };
@@ -4767,7 +4827,7 @@ mod ticket_tests {
         };
         let turn = |cx: &mut gpui_kit::TestAppContext, task: &std::path::Path| {
             for (event, said) in [("UserPromptSubmit", None), ("Stop", Some("The issue asks to fix the login form."))] {
-                let hook = HookEvent { task: task.to_path_buf(), agent: None, event: event.into(), message: None, kind: None, file: None, said: said.map(str::to_string), replayed: None, session: None, guessed: false, worktree: None, call: None, plan: None };
+                let hook = HookEvent { task: task.to_path_buf(), agent: None, event: event.into(), message: None, kind: None, file: None, said: said.map(str::to_string), replayed: None, session: None, guessed: false, sub: Default::default(), worktree: None, call: None, plan: None };
                 step(cx, &mut |w, window, cx| w.on_hook(hook.clone(), window, cx));
             }
         };

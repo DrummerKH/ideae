@@ -48,7 +48,7 @@ pub fn journal_found(root: &std::path::Path, tag: Option<&str>) -> std::path::Pa
     if !is_file(&now) && is_file(&before) { before } else { now }
 }
 
-/// Every file a task's conversation may have (journal and logs, under
+/// Every file a task's conversation may have (journal, logs and its subagents' folder, under
 /// either name), and its checkpoints' thread names: what goes with it.
 pub fn journal_files(root: &std::path::Path) -> (Vec<std::path::PathBuf>, Vec<String>) {
     let mut files = Vec::new();
@@ -56,7 +56,7 @@ pub fn journal_files(root: &std::path::Path) -> (Vec<std::path::PathBuf>, Vec<St
     for journal in [journal_path(root), journal_before(root)] {
         let log = host::log_path(&journal);
         threads.push(checkpoint::thread_name(Some(&journal)));
-        files.extend([log.with_extension("log.old"), log, journal]);
+        files.extend([log.with_extension("log.old"), log, ideae_core::acp::children_dir(&journal), journal]);
     }
     (files, threads)
 }
@@ -227,6 +227,22 @@ mod tests {
         w.until("undone", |t, _| t.entries.len() > notice + 1);
         assert_eq!(std::fs::read_to_string(dir.join("f.txt")).unwrap(), "edited\n");
 
+        // A subagent: its own session, kept apart from the conversation, its updates in its own file.
+        let said = w.thread.entries.len();
+        w.send(ToHost::prompt("delegate"));
+        w.until("the subagent's end", |t, _| t.status == Status::Done && t.children.first().is_some_and(|c| c.state == "idle"));
+        let child = w.thread.children[0].clone();
+        assert_eq!((child.id.as_str(), child.title.as_deref(), child.about.as_deref()), ("fake-child", Some("Explorer"), Some("Find the form")));
+        assert!(!w.thread.entries[said..].iter().any(|e| matches!(e, Entry::Agent { text } if text.contains("In f.txt"))), "not in its agent's conversation");
+        let transcript = std::path::PathBuf::from(&child.transcript);
+        let mut reader = ideae_core::children::Reader::of(&transcript);
+        let mut read = crate::acp::thread::Thread::default();
+        for op in reader.read(&transcript).unwrap() {
+            read.apply(op);
+        }
+        assert!(matches!(read.entries.as_slice(), [Entry::User { .. }, Entry::Tool(_), Entry::Agent { text }] if text == "In f.txt."), "{:?}", read.entries);
+        assert_eq!(reader.over, Some(true));
+
         w.send(ToHost::prompt("read it"));
         w.until("a read", |_, heard| heard.iter().any(|m| matches!(m, ToWindow::Read { .. })));
         let Some(ToWindow::Read { request, .. }) = w.heard.iter().rev().find(|m| matches!(m, ToWindow::Read { .. })).cloned() else { unreachable!() };
@@ -255,6 +271,9 @@ mod tests {
         w.until("the session again", |t, _| t.status == Status::Done && t.option("model").is_some());
         assert_eq!(w.thread.entries, before, "the thread from the journal, the replay not added");
         assert!(w.thread.commands.iter().any(|c| c.name == "review"), "its commands, told while it loaded");
+        assert_eq!(w.thread.children.iter().map(|c| c.state.as_str()).collect::<Vec<_>>(), ["idle"], "its subagent of before, not at work again");
+        let written = std::fs::read_to_string(&child.transcript).unwrap();
+        assert_eq!(written.matches("In f.txt.").count(), 1, "its transcript not written twice: {written}");
         w.send(ToHost::Stop);
         let _ = std::fs::remove_dir_all(&dir);
     }

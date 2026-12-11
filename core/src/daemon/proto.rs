@@ -167,14 +167,22 @@ pub struct Hook {
     /// on connect tells whether it came after the task was last looked at.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub at: u64,
+    /// Of the agent's subagents ([`crate::status::Sub`]).
+    #[serde(default, skip_serializing_if = "crate::status::Sub::is_empty")]
+    pub sub: crate::status::Sub,
 }
 
 impl Hook {
     /// What the latest report is kept by: its task, and its agent there.
     pub fn key(&self) -> String {
-        match &self.agent {
+        let key = match &self.agent {
             Some(agent) => format!("{}#{agent}", self.task),
             None => self.task.clone(),
+        };
+        // A subagent's latest is its own: the agent's stays what it was.
+        match &self.sub.child {
+            Some(child) => format!("{key}>{child}"),
+            None => key,
         }
     }
 }
@@ -196,6 +204,7 @@ impl Hook {
             plan: self.plan.clone(),
             agent: self.agent.clone(),
             replayed: None,
+            sub: self.sub.clone(),
         }
     }
 }

@@ -64,6 +64,8 @@ pub struct ChatView {
     /// Each choice's values, shared with its menu rather than copied each frame.
     option_values: HashMap<String, Rc<Vec<crate::acp::thread::OptionValue>>>,
     _reading: Task<()>,
+    /// A conversation only read (a subagent's transcript): no prompt, no host.
+    readonly: Option<FocusHandle>,
 }
 
 struct Search {
@@ -261,10 +263,26 @@ impl ChatView {
             _restore_wait: Task::ready(()),
             option_values: HashMap::new(),
             _reading: Task::ready(()),
+            readonly: None,
             #[cfg(test)]
             sent: Rc::default(),
         };
         this
+    }
+
+    /// A conversation only to read: what `ops` (see [`Self::read`]) make of it.
+    pub(super) fn reader(id: String, cwd: PathBuf, task: WeakEntity<TaskView>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut this = Self::unlinked(id, HostSpec { cwd, ..Default::default() }, task, window, cx);
+        this.readonly = Some(cx.focus_handle());
+        this.thread.status = Status::Done;
+        this
+    }
+
+    /// What came of a conversation only read.
+    pub(super) fn read(&mut self, ops: Vec<Op>, cx: &mut Context<Self>) {
+        if !ops.is_empty() {
+            self.hear(ops.into_iter().map(|op| ToWindow::Op { op }).collect(), cx);
+        }
     }
 
     fn connect(&mut self, cx: &mut Context<Self>) {
@@ -301,7 +319,7 @@ impl ChatView {
                     match &op {
                         Op::Set { ix, .. } | Op::Append { ix, .. } => self.forget(Some(*ix)),
                         Op::Reset { .. } => self.forget(None),
-                        Op::Status { .. } | Op::Session { .. } | Op::Usage { .. } => changed = true,
+                        Op::Status { .. } | Op::Session { .. } | Op::Usage { .. } | Op::Child { .. } => changed = true,
                         _ => {}
                     }
                     let offered = matches!(op, Op::Options { .. });
@@ -450,7 +468,10 @@ impl ChatView {
     }
 
     pub fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.input.read(cx).focus_handle(cx)
+        match &self.readonly {
+            Some(focus) => focus.clone(),
+            None => self.input.read(cx).focus_handle(cx),
+        }
     }
 
     #[cfg(all(test, unix))]
@@ -1641,6 +1662,19 @@ impl Render for ChatView {
         });
         let images: Vec<_> = images.collect();
         let entries = cx.processor(|this, row: usize, window, cx| this.render_row(row, window, cx));
+        if let Some(focus) = &self.readonly {
+            return v_flex()
+                .size_full()
+                .bg(bg)
+                .track_focus(focus)
+                .capture_action(cx.listener(Self::escape))
+                .capture_action(cx.listener(Self::search_action))
+                .children(search)
+                .when(self.thread.entries.is_empty(), |this| this.child(div().p_4().text_xs().text_color(muted).child("Nothing written yet")))
+                .when(!self.thread.entries.is_empty(), |this| this.child(list(self.list.clone(), entries).flex_1().min_h_0()))
+                .children(plan)
+                .into_any_element();
+        }
         v_flex()
             .size_full()
             .bg(bg)
@@ -1722,6 +1756,7 @@ impl Render for ChatView {
                             }),
                     ),
             )
+            .into_any_element()
     }
 }
 

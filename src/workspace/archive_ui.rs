@@ -1212,7 +1212,7 @@ exec cat > "$OUT/$name.told"
         wait(cx, "the agent to resume", &mut |_| out(&again, "args").contains(&format!("--resume {id}")));
 
         // It is up: the note goes in first.
-        let up = HookEvent { task: again.clone(), agent: None, event: "SessionStart".into(), message: None, kind: None, file: None, said: None, replayed: None, session: Some(id.clone()), guessed: false, worktree: None, call: None, plan: None };
+        let up = HookEvent { task: again.clone(), agent: None, event: "SessionStart".into(), message: None, kind: None, file: None, said: None, replayed: None, session: Some(id.clone()), guessed: false, sub: Default::default(), worktree: None, call: None, plan: None };
         step(cx, &mut |w, window, cx| w.on_hook(up.clone(), window, cx));
         wait(cx, "the note to reach the agent", &mut |_| out(&again, "told").contains("comes in my next message"));
         let told = out(&again, "told");

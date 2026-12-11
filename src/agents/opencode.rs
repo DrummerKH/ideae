@@ -24,13 +24,21 @@ pub struct OpenCode;
 const CONTENT_ENV: &str = "OPENCODE_CONFIG_CONTENT";
 
 /// The plugin: each event of the session in this folder runs `ideae --hook`
-/// with what Claude Code's hooks would say.
+/// with what Claude Code's hooks would say. A session another started
+/// (`info.parentID`, its `task` tool) is a subagent's: its events are told
+/// as a subagent's of the session at the top, and what it says and does is
+/// written to `opencode-children/opencode-<session>.jsonl` beside the
+/// plugin's file (core/src/children/opencode.rs reads it).
 pub fn plugin_source(exe: &Path) -> String {
     let exe = serde_json::to_string(&exe.display().to_string()).unwrap_or_default();
     format!(
         r#"// Written by ideae: tells the app what the OpenCode of a task does.
 import {{ spawn }} from "node:child_process";
+import {{ appendFileSync, mkdirSync }} from "node:fs";
+import {{ dirname, join }} from "node:path";
+import {{ fileURLToPath }} from "node:url";
 const exe = {exe};
+const dir = join(dirname(fileURLToPath(import.meta.url)), "opencode-children");
 function tell(event, payload) {{
   if (!process.env.IDEAE_SOCK || !process.env.IDEAE_TASK) return;
   try {{
@@ -40,34 +48,137 @@ function tell(event, payload) {{
     child.stdin.end(JSON.stringify(payload));
   }} catch {{}}
 }}
-// Sessions a session of this one started (its subagents): their lists are not the task's plan.
-const children = new Set();
-export const IdeaePlugin = async () => ({{
-  event: async ({{ event }}) => {{
-    const p = (event && event.properties) || {{}};
-    const session_id = p.sessionID;
-    switch (event && event.type) {{
-      case "session.created":
-        if (p.info && p.info.parentID) children.add(p.info.id);
-        break;
-      case "todo.updated":
-        if (Array.isArray(p.todos) && !children.has(session_id)) tell("Plan", {{ session_id, tool_name: "todowrite", tool_input: {{ todos: p.todos }} }});
-        break;
-      case "session.status":
-        if (p.status && p.status.type === "busy") tell("UserPromptSubmit", {{ session_id }});
-        else if (p.status && p.status.type === "idle") tell("Stop", {{ session_id }});
-        break;
-      case "permission.asked":
-        tell("Notification", {{ session_id, notification_type: "permission_prompt", message: "OpenCode needs your permission" + (p.permission ? ": " + p.permission : "") }});
-        break;
-      case "question.asked":
-        tell("Notification", {{ session_id, notification_type: "question", message: "OpenCode has a question for you" }});
-        break;
+// OpenCode's tools as Claude Code's, whose words ideae knows.
+const tools = {{ bash: "Bash", read: "Read", edit: "Edit", write: "Write", grep: "Grep", glob: "Glob", webfetch: "WebFetch", todowrite: "TodoWrite" }};
+function toolInput(input) {{
+  const i = input || {{}};
+  return {{ ...i, file_path: i.filePath, old_string: i.oldString, new_string: i.newString }};
+}}
+export const IdeaePlugin = async ({{ client }}) => {{
+  const parents = new Map();
+  const titles = new Map();
+  const roles = new Map();
+  const running = new Set();
+  const last = new Map();
+  async function parentOf(id) {{
+    if (!id) return null;
+    if (parents.has(id)) return parents.get(id);
+    let parent = null;
+    try {{
+      const r = await client.session.get({{ path: {{ id }} }});
+      const info = (r && r.data) || r || {{}};
+      parent = info.parentID || null;
+      if (info.title) titles.set(id, info.title);
+    }} catch {{}}
+    parents.set(id, parent);
+    return parent;
+  }}
+  async function rootOf(id) {{
+    let at = id;
+    for (let i = 0; i < 8; i++) {{
+      const up = await parentOf(at);
+      if (!up) return at;
+      at = up;
     }}
-  }},
-}});
+    return at;
+  }}
+  const file = (id) => join(dir, "opencode-" + id + ".jsonl");
+  function write(id, line) {{
+    try {{
+      mkdirSync(dir, {{ recursive: true }});
+      appendFileSync(file(id), JSON.stringify(line) + "\n");
+    }} catch {{}}
+  }}
+  async function child(id) {{
+    const parent = await parentOf(id);
+    if (!parent) return null;
+    const root = await rootOf(parent);
+    return {{ session_id: root, agent_id: id, agent_type: "subagent", parent_agent_id: parent !== root ? parent : undefined, agent_transcript_path: file(id), description: titles.get(id) }};
+  }}
+  return {{
+    event: async ({{ event }}) => {{
+      const p = (event && event.properties) || {{}};
+      const session_id = p.sessionID;
+      switch (event && event.type) {{
+        case "session.created": {{
+          const info = p.info || {{}};
+          if (!info.id) break;
+          parents.set(info.id, info.parentID || null);
+          if (info.title) titles.set(info.id, info.title);
+          const c = info.parentID && (await child(info.id));
+          if (c) tell("SubagentStart", c);
+          break;
+        }}
+        // The plan it keeps: the session's at the top alone, a subagent's list is its own errand.
+        case "todo.updated":
+          if (Array.isArray(p.todos) && !(await parentOf(session_id))) tell("Plan", {{ session_id, tool_name: "todowrite", tool_input: {{ todos: p.todos }} }});
+          break;
+        case "session.status": {{
+          const busy = p.status && p.status.type === "busy";
+          const idle = p.status && p.status.type === "idle";
+          if (!busy && !idle) break;
+          const c = await child(session_id);
+          if (c) {{
+            write(session_id, {{ type: "status", busy }});
+            tell(busy ? "SubagentStart" : "SubagentStop", {{ ...c, last_assistant_message: idle ? last.get(session_id) : undefined }});
+          }} else tell(busy ? "UserPromptSubmit" : "Stop", {{ session_id }});
+          break;
+        }}
+        case "message.updated": {{
+          const info = p.info || {{}};
+          if (info.id) roles.set(info.id, info.role);
+          if (info.role === "assistant" && info.time && info.time.completed && (await parentOf(info.sessionID || session_id))) write(info.sessionID || session_id, {{ type: "message", info }});
+          break;
+        }}
+        case "message.part.updated": {{
+          const part = p.part || {{}};
+          const id = part.sessionID || session_id;
+          if (!(await parentOf(id))) break;
+          const role = roles.get(part.messageID) || "assistant";
+          if (part.type === "tool") {{
+            const st = part.state || {{}};
+            const c = await child(id);
+            const tool_name = tools[part.tool] || part.tool;
+            if (st.status === "running" && !running.has(part.id)) {{
+              running.add(part.id);
+              write(id, {{ type: "part", role, part }});
+              if (c) tell("PreToolUse", {{ ...c, tool_name, tool_input: toolInput(st.input) }});
+            }} else if (st.status === "completed" || st.status === "error") {{
+              running.delete(part.id);
+              write(id, {{ type: "part", role, part }});
+              if (c) tell("PostToolUse", {{ ...c, tool_name, tool_input: toolInput(st.input) }});
+            }}
+          }} else if ((part.type === "text" || part.type === "reasoning") && (role === "user" || (part.time && part.time.end))) {{
+            write(id, {{ type: "part", role, part }});
+            if (role === "assistant" && part.type === "text" && part.text) last.set(id, part.text);
+          }}
+          break;
+        }}
+        case "permission.asked":
+          tell("Notification", {{ session_id: await rootOf(session_id), notification_type: "permission_prompt", message: "OpenCode needs your permission" + (p.permission ? ": " + p.permission : "") }});
+          break;
+        case "question.asked":
+          tell("Notification", {{ session_id: await rootOf(session_id), notification_type: "question", message: "OpenCode has a question for you" }});
+          break;
+      }}
+    }},
+  }};
+}};
 "#
     )
+}
+
+/// What the plugin wrote of child sessions, beside its file: those not
+/// written to for a fortnight go.
+pub fn clean_children(plugin: &Path) {
+    let Some(dir) = plugin.parent().map(|d| d.join("opencode-children")) else { return };
+    let Ok(entries) = std::fs::read_dir(&dir) else { return };
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(14 * 86_400);
+    for e in entries.flatten() {
+        if e.metadata().and_then(|m| m.modified()).is_ok_and(|t| t < old) {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
 }
 
 impl Adapter for OpenCode {
@@ -189,6 +300,86 @@ mod tests {
         let source = plugin_source(Path::new("/opt/ide \"ae\""));
         assert!(source.contains(r#"const exe = "/opt/ide \"ae\"";"#), "{source}");
         assert!(source.contains("\"session.status\"") && source.contains("\"todo.updated\""));
+    }
+
+    /// The plugin in a real node, a stand-in OpenCode: a child session is
+    /// told as a subagent of the session at the top, its transcript written
+    /// and read; the session's own events stay its own. No node: skipped.
+    #[cfg(unix)]
+    #[test]
+    fn the_plugin_tells_a_child_session_as_a_subagent() {
+        use std::os::unix::fs::PermissionsExt as _;
+        if std::process::Command::new("node").arg("--version").output().is_err() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("ideae-oc-plugin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let told = dir.join("told");
+        let hook = dir.join("hook");
+        // One write a line: each event is a process of its own, at once.
+        std::fs::write(&hook, format!("#!/bin/sh\nd=$(cat)\nprintf '%s %s\\n' \"$2\" \"$d\" >> '{}'\n", told.display())).unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let plugin = dir.join("plugin.mjs");
+        std::fs::write(&plugin, plugin_source(&hook)).unwrap();
+        let driver = r#"
+const { IdeaePlugin } = await import(process.argv[2]);
+const client = { session: { get: async ({ path: { id } }) => ({ data: { id, parentID: id === "ses_child" ? "ses_main" : undefined } }) } };
+const p = await IdeaePlugin({ client });
+const e = (type, properties) => p.event({ event: { type, properties } });
+await e("session.status", { sessionID: "ses_main", status: { type: "busy" } });
+await e("session.created", { sessionID: "ses_child", info: { id: "ses_child", parentID: "ses_main", title: "Find the form" } });
+await e("session.status", { sessionID: "ses_child", status: { type: "busy" } });
+await e("todo.updated", { sessionID: "ses_child", todos: [{ content: "Its own part", status: "in_progress" }] });
+await e("todo.updated", { sessionID: "ses_main", todos: [{ content: "The task's step", status: "in_progress" }] });
+await e("message.updated", { sessionID: "ses_child", info: { id: "m0", sessionID: "ses_child", role: "user" } });
+await e("message.part.updated", { sessionID: "ses_child", part: { id: "p0", sessionID: "ses_child", messageID: "m0", type: "text", text: "Find the form" } });
+await e("message.updated", { sessionID: "ses_child", info: { id: "m1", sessionID: "ses_child", role: "assistant" } });
+const tool = (status) => ({ id: "p1", sessionID: "ses_child", messageID: "m1", type: "tool", callID: "c1", tool: "read", state: { status, input: { filePath: "/w/form.ts" }, output: status === "completed" ? "ok" : undefined } });
+await e("message.part.updated", { sessionID: "ses_child", part: tool("running") });
+await e("message.part.updated", { sessionID: "ses_child", part: tool("running") });
+await e("message.part.updated", { sessionID: "ses_child", part: tool("completed") });
+await e("message.part.updated", { sessionID: "ses_child", part: { id: "p2", sessionID: "ses_child", messageID: "m1", type: "text", text: "In form.ts", time: { start: 1, end: 2 } } });
+await e("message.updated", { sessionID: "ses_child", info: { id: "m1", sessionID: "ses_child", role: "assistant", modelID: "glm-5", cost: 0.02, tokens: { input: 10, output: 5, cache: { read: 0, write: 0 } }, time: { completed: 3 } } });
+await e("session.status", { sessionID: "ses_child", status: { type: "idle" } });
+await e("session.status", { sessionID: "ses_main", status: { type: "idle" } });
+await new Promise((r) => setTimeout(r, 700));
+"#;
+        let script = dir.join("driver.mjs");
+        std::fs::write(&script, driver).unwrap();
+        let out = std::process::Command::new("node").arg(&script).arg(&plugin).env("IDEAE_SOCK", "/nowhere").env("IDEAE_TASK", "/w").output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let told = std::fs::read_to_string(&told).unwrap();
+        let mut events: Vec<(String, serde_json::Value)> = told.lines().filter_map(|l| l.split_once(' ')).map(|(e, j)| (e.to_string(), serde_json::from_str(j).unwrap())).collect();
+        // Each its own process: in the order they ran, not as they were started.
+        events.sort_by_key(|(e, j)| (j["agent_id"].is_string(), e != "UserPromptSubmit", e.clone()));
+        let names: Vec<&str> = events.iter().map(|(e, _)| e.as_str()).collect();
+        assert_eq!(names, ["UserPromptSubmit", "Plan", "Stop", "PostToolUse", "PreToolUse", "SubagentStart", "SubagentStart", "SubagentStop"], "{told}");
+        for (event, json) in &events {
+            assert_eq!(json["session_id"], "ses_main", "{event}: of the session at the top");
+        }
+        let plan = &events.iter().find(|(e, _)| e == "Plan").unwrap().1;
+        assert_eq!(plan["tool_input"]["todos"][0]["content"], "The task's step", "the session's own list, not its subagent's");
+        let start = &events.iter().find(|(e, _)| e == "SubagentStart").unwrap().1;
+        assert_eq!((start["agent_id"].as_str(), start["description"].as_str()), (Some("ses_child"), Some("Find the form")));
+        let pre = &events.iter().find(|(e, _)| e == "PreToolUse").unwrap().1;
+        assert_eq!((pre["tool_name"].as_str(), pre["tool_input"]["file_path"].as_str()), (Some("Read"), Some("/w/form.ts")));
+        let stop = &events.iter().find(|(e, _)| e == "SubagentStop").unwrap().1;
+        assert_eq!(stop["last_assistant_message"], "In form.ts");
+        let transcript = std::path::PathBuf::from(stop["agent_transcript_path"].as_str().unwrap());
+        assert_eq!(transcript, dir.join("opencode-children/opencode-ses_child.jsonl"));
+        let mut reader = ideae_core::children::Reader::of(&transcript);
+        let mut thread = ideae_core::acp::thread::Thread::default();
+        for op in reader.read(&transcript).unwrap() {
+            thread.apply(op);
+        }
+        use ideae_core::acp::thread::Entry;
+        assert!(matches!(thread.entries.as_slice(), [Entry::User { .. }, Entry::Tool(t), Entry::Agent { .. }] if t.status == "completed" && t.title == "Reading form.ts"), "{:?}", thread.entries);
+        assert_eq!((reader.over, (reader.usd * 100.).round()), (Some(true), 2.));
+        clean_children(&plugin);
+        assert!(transcript.exists(), "a new one stays");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

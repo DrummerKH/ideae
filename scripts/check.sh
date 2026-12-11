@@ -36,6 +36,7 @@ cargo test -- --ignored \
   two_agents \
   a_question_beside \
   agents_start_agents \
+  agents_start_subagents \
   a_ticket_task_is_named \
   the_tasks_of_the_last_run \
   a_window_that_does_not_read \

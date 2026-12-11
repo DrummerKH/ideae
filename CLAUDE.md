@@ -19,6 +19,7 @@ src/workspace/side.rs      worktrees an agent made for itself: told apart, folde
 src/workspace/automation.rs  a project's setup, teardown and check, the trust its .ideae.toml needs, hints, Project settings…
 src/workspace/agents_ui.rs choosing agents: the picker, a project's agent, Continue with another agent
 src/workspace/crew.rs      agents a task's agent starts through the MCP server: a question beside the main thread, a task the user allows; waiting for what they say
+src/workspace/children.rs  subagents of a task's agents (Claude Code's `Agent` tool): heard by their hooks, read from their files, a row under their agent while they work or until its next prompt; an agent's turn that ends with some in the background is not over
 src/workspace/questions.rs questions asked aside: an agent of their own beside the main thread's (`Who::Question`), their rows, closing and asking again
 src/workspace/insights.rs  Insights read in the background (on the tab's opening, new ones counted hourly), their actions, events noted
 src/workspace/archive_ui.rs Archive (a task's everyday end), the archived list, Restore, an agent's worktree removed
@@ -53,7 +54,8 @@ src/task/          one task, a module: what is private to it is seen by all of i
   by_commit.rs     Changes By commit: the branch's own commits since its base, one at a time, kept by hash; viewed by commit
   change_popup.rs  a change of an open file, from its mark in the gutter: what was there, Revert, Stage
   term.rs          a terminal tab
-  chat.rs          an ACP agent's tab: the conversation, permission answers, the agent's choices, the prompt
+  chat.rs          an ACP agent's tab: the conversation, permission answers, the agent's choices, the prompt; read only, a subagent's transcript
+  child.rs         a subagent's tab: its transcript read as it grows into a read-only chat, what it is, how long it ran
   tell.rs          what a task tells its agent through ideae's MCP server, and its language servers' answers to it
   session.rs       session save/restore, language servers asleep
   services.rs      the Run panel
@@ -125,6 +127,8 @@ src/local_time.rs  the machine's calendar: weekdays and hours for Defer
 src/crash.rs       what a panic leaves: crashes.log next to the state, told at the next start
 core/src/plan.rs   an agent's plan as steps, from each agent's form of it (a todo list, update_plan, a plan's Markdown)
 core/src/test_tmp.rs  a test run's temporary files in a folder of its own, gone when it ends
+core/src/children/  subagents, no gpui: a transcript read as it grows into a chat's ops (mod.rs Reader), with the files its edits changed and what it spent; claude.rs their meta files listed,
+                   codex.rs spawned threads' rollouts, opencode.rs what ideae's plugin writes of a child session, acp.rs a chat agent's child session as its host writes it
 core/src/sessions/  agents' past sessions for Insights: every transcript (claude.rs, codex.rs, acp.rs: a chat's journal) read into one
                    stream of events, a digest per session in an index read on as files grow (<state>/insights/<project>.idx, bounded);
                    rules.rs the findings: a problem with its cost, its cause, a fix ready to apply, thresholds against the project's own baseline
@@ -186,6 +190,7 @@ scripts/           Xvfb driver for UI checks, ui-scale-traits.py (in check.sh), 
 - So do agent profiles (two agents, session ids, guessed status, carrying a task on): `cargo test -- --ignored two_agents` after changing agents/ or how an agent is started.
 - And questions asked aside (their agent, its reports apart from the task's, the main thread's session kept): `cargo test -- --ignored a_question_beside` after changing questions or how a task's agents are told apart.
 - And agents started by agents (a question, a task the user allows, waiting for their answers): `cargo test -- --ignored agents_start_agents` after changing crew.rs or the MCP server's tools.
+- And subagents (their rows, their tab, an agent waiting for those in the background): `cargo test -- --ignored agents_start_subagents` after changing children.rs, child.rs or the hooks of subagents.
 - And a task made from a ticket's key alone, named after its agent's first turn (its title, not its branch): `cargo test -- --ignored a_ticket_task_is_named` after changing how a new task's title comes about.
 - Saving a file and following it on disk have one too: `cargo test -- --ignored an_open_file` after changing how an open file is written, reloaded or refreshed.
 - So has the start: `cargo test -- --ignored the_tasks_of_the_last_run` after changing how the tasks of the last run are restored.

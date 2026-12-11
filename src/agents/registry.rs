@@ -303,9 +303,9 @@ mod tests {
         let goose = entry(&format!(r#"{{"id":"goose","name":"goose","version":"1.0","distribution":{{"binary":{{"{plat}":{{"archive":"https://x/goose.tar.gz","cmd":"./goose","args":["acp"]}}}}}}}}"#));
         assert_eq!(how(&goose, &|p| p == "goose"), How::Installed("goose acp".into()));
         assert_eq!(how(&goose, &|_| false), How::Download);
-        let claude = entry(r#"{"id":"claude-acp","name":"Claude Agent","version":"1","distribution":{"npx":{"package":"@agentclientprotocol/claude-agent-acp@0.108.0"}}}"#);
+        let claude = entry(r#"{"id":"claude-acp","name":"Claude Agent","version":"1","distribution":{"npx":{"package":"@agentclientprotocol/claude-agent-acp@0.117.0"}}}"#);
         let How::Package(command) = how(&claude, &|p| p == "npx") else { panic!() };
-        assert_eq!(adjust(&claude, command), "npx -y @agentclientprotocol/claude-agent-acp@0.108.0 --hide-claude-auth");
+        assert_eq!(adjust(&claude, command), "npx -y @agentclientprotocol/claude-agent-acp@0.117.0 --hide-claude-auth");
         assert_eq!(kind_of(&claude), Kind::Claude);
     }
 

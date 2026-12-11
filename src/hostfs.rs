@@ -103,6 +103,27 @@ pub fn read(path: &Path) -> io::Result<Vec<u8>> {
     }
 }
 
+/// A file's length and its bytes from `offset` on, when it grew past it
+/// (shorter: its length alone); there, a look at its length first.
+pub fn read_from(path: &Path, offset: u64) -> io::Result<Option<(u64, Vec<u8>)>> {
+    let Some((host, there)) = crate::hosts::split(path) else { return ideae_core::children::read_from(path, offset) };
+    let len = stat(path)?.len;
+    if len == offset {
+        return Ok(None);
+    }
+    if len < offset {
+        return Ok(Some((len, Vec::new())));
+    }
+    let file = there.to_string_lossy().into_owned();
+    let start = format!("+{}", offset + 1);
+    let out = run(&crate::hosts::join(&host, Path::new("/")), "tail", &["-c", &start, &file], &[], None)?;
+    if !out.success() {
+        return Err(io::Error::other(out.stderr));
+    }
+    // What was written since its length was looked at comes too: the reader goes by what it took.
+    Ok(Some((len, out.stdout)))
+}
+
 pub fn read_to_string(path: &Path) -> io::Result<String> {
     String::from_utf8(read(path)?).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
 }
@@ -140,6 +161,20 @@ pub fn remove(path: &Path) -> io::Result<()> {
     match std::fs::remove_file(path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
         done => done,
+    }
+}
+
+/// Removes a file, or a folder with all in it.
+pub fn remove_all(path: &Path) -> io::Result<()> {
+    if let Some((host, there)) = crate::hosts::split(path) {
+        let out = run(&crate::hosts::join(&host, Path::new("/")), "rm", &["-rf", &there.to_string_lossy()], &[], None)?;
+        return if out.success() { Ok(()) } else { Err(io::Error::other(out.stderr)) };
+    }
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(path),
+        Ok(_) => std::fs::remove_file(path),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
     }
 }
 

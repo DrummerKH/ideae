@@ -100,7 +100,7 @@ impl TaskView {
             said: None,
             replayed: None,
             session: None,
-            guessed: true,
+            guessed: true, sub: Default::default(),
             worktree: None,
             call: None,
             plan: None,

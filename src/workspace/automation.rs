@@ -159,6 +159,9 @@ impl Workspace {
                 if request.agent.is_some() {
                     return reply(Answer::error("The plan is the task's own agent's: a question asked aside keeps none."));
                 }
+                if self.a_child_s_plan(&request.root, &request.args) {
+                    return reply(Answer::error("The plan is the task's own agent's: a subagent keeps its part's steps to itself."));
+                }
                 let Some(plan) = crate::task::steps::plan_in(&request.args) else {
                     return reply(Answer::error("No steps: give plan, a list of {step, status}."));
                 };
@@ -1253,7 +1256,7 @@ mod tests {
             pid.unwrap()
         });
 
-        let hook = |event: &str| HookEvent { task: path.clone(), agent: None, event: event.into(), message: None, kind: None, file: None, said: None, replayed: None, session: None, guessed: false, worktree: None, call: None, plan: None };
+        let hook = |event: &str| HookEvent { task: path.clone(), agent: None, event: event.into(), message: None, kind: None, file: None, said: None, replayed: None, session: None, guessed: false, sub: Default::default(), worktree: None, call: None, plan: None };
         let turn = |cx: &mut TestAppContext| {
             step(cx, &mut |w, window, cx| w.on_hook(hook("UserPromptSubmit"), window, cx));
             step(cx, &mut |w, window, cx| w.on_hook(hook("Stop"), window, cx));

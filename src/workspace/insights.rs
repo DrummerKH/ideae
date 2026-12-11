@@ -79,7 +79,7 @@ fn read(job: &Job) -> (Read, Vec<String>) {
 
 /// How Claude Code of `profile` is paid for: by the token on a key (or
 /// another provider's), else a subscription.
-fn billing(profile: &crate::agents::Profile) -> Billing {
+pub(crate) fn billing(profile: &crate::agents::Profile) -> Billing {
     let key = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"].iter().any(|k| profile.var(k).is_some());
     if key || profile.kind == crate::agents::Kind::Glm { Billing::Tokens } else { Billing::Subscription }
 }

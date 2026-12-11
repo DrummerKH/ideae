@@ -489,10 +489,23 @@ fn serve(shared: Shared, stream: UnixStream) {
                     hook.said = s.hooks.get(&hook.key()).filter(|before| carries(before, &hook)).and_then(|before| before.said.clone());
                 }
                 let asked = s.hooks.get(&hook.key()).and_then(|before| event_of(before).status()).is_some_and(|was| crate::status::asked_again(&was, &event_of(&hook)));
-                if s.clients.is_empty() && !asked {
+                // A subagent's tells nobody, unless it waits for you: its agent tells what matters.
+                if s.clients.is_empty() && !asked && (hook.sub.child.is_none() || event_of(&hook).child_asks()) {
                     notify(&hook);
                 }
                 s.broadcast(&proto::encode_msg(&Msg::Hook(hook.clone())));
+                // The agent's subagents of a turn before: not heard again by a window that comes.
+                // (Codex tells no prompt: its turn's end with none left in the background.)
+                let over = match hook.event.as_str() {
+                    "SessionEnd" => true,
+                    "UserPromptSubmit" => !hook.sub.automatic,
+                    "Stop" => hook.sub.waiting.is_empty(),
+                    _ => false,
+                };
+                if hook.sub.child.is_none() && over {
+                    let prefix = format!("{}>", hook.key());
+                    s.hooks.retain(|key, _| !key.starts_with(&prefix));
+                }
                 // A report of no status (a plan) is not where the agent is: a window that comes later hears the one before.
                 if event_of(&hook).status().is_some() {
                     s.hooks.insert(hook.key(), hook);
@@ -848,7 +861,9 @@ fn kill(shared: &Shared, id: &str) {
         let prefix = format!("{task}#");
         // A question's agent: its own report goes with it.
         if let Some(agent) = name.strip_prefix("acp-").unwrap_or(name).strip_prefix("q-") {
-            s.hooks.remove(&format!("{task}#q-{agent}"));
+            let key = format!("{task}#q-{agent}");
+            let children = format!("{key}>");
+            s.hooks.retain(|k, _| *k != key && !k.starts_with(&children));
         }
         if !s.sessions.keys().any(|other| other.starts_with(&prefix)) {
             s.hooks.retain(|_, hook| hook.task != task);
@@ -1236,6 +1251,7 @@ mod tests {
     fn a_report_without_words_keeps_those_that_still_hold() {
         let hook = |event: &str, kind: Option<&str>, message: Option<&str>| Hook {
             task: "/w/t".into(),
+            sub: Default::default(),
             event: event.into(),
             message: message.map(Into::into),
             kind: kind.map(Into::into),

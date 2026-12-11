@@ -176,6 +176,12 @@ mod tests {
         hear(cx, "PreToolUse", json!({ "tool_name": "TodoWrite", "agent_id": "a1b2", "tool_input": { "todos": [{ "content": "Its own part", "status": "in_progress" }] } }), None);
         hear(cx, "PreToolUse", json!({ "tool_name": "TodoWrite", "tool_input": { "todos": [{ "content": "A question's errand", "status": "in_progress" }] } }), Some("q-1"));
         assert!(update_plan(cx, Some("q-1"), &[("A question's errand", "in_progress")]).error);
+        // A subagent of Claude Code calls ideae's update_plan too: its hook tells the call is its own.
+        let part = json!({ "plan": [{ "step": "Its own part", "status": "in_progress" }] });
+        let sub = ideae_core::status::Sub { child: Some("a1b2".into()), kind: Some("Explore".into()), ..Default::default() };
+        let event = HookEvent { task: repo.clone(), event: "PreToolUse".into(), call: Some(ideae_core::hook::call_of("mcp__ideae__update_plan", &part)), sub, ..HookEvent::default() };
+        cx.update_window(handle.into(), |_, window, cx| workspace.update(cx, |w, cx| w.on_hook(event, window, cx))).unwrap();
+        assert!(update_plan(cx, None, &[("Its own part", "in_progress")]).error, "a subagent's plan");
         assert_eq!(texts(cx).len(), 3, "still the task's plan");
 
         // Approved, its agent keeps the plan with ideae's tool, in the same words: steps done are kept as they end.

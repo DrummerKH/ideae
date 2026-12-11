@@ -148,6 +148,13 @@ made to ask, and the rules answer it. A variant left to work answers yes.
 adapter runs its Bash this way) show their output live on their card, and
 end with the agent (killed when one ignores being asked to).
 
+**Subagents.** The host tells the agent it takes subagents as sessions of
+their own (ACP's `subagents` capability; Claude Code's adapter does from
+0.117, which the app runs, a profile of an older one of the app's moved on
+to it). A child session's updates go to a file of its own beside the
+thread's journal, not into the conversation; its row and tab are as a
+terminal agent's subagents' (docs/features.md, Subagents).
+
 **Around the chat.** **@** mentions a file of the task: it goes to the agent
 as a link to it. **Follow** opens the files the agent read or changed
 beside the chat, at their line; when it changes files by a command of its
@@ -363,6 +370,7 @@ or `opencode run`. Any other program cannot be asked that way.
 | Variants run unasked | `--permission-mode auto` | `--sandbox workspace-write --ask-for-approval never` | `--auto` | `--yolo` (still asks what is risky) | `--mode auto` (its sandbox) | as typed |
 | Tokens and context | transcript | rollout file (`$CODEX_HOME/sessions`) | not read (SQLite) | — | — | — |
 | One question | `claude -p` | `codex exec -` | `opencode run` | — | — | — |
+| Subagents | hooks, their transcripts | spawned threads' rollouts, their turn ends by `notify` | plugin events; it writes their transcripts | — | — | — |
 | Archived sessions | transcript and subagents | rollout file | its database, left as it is | its folder, left as it is | its folder, left as it is | — |
 
 Nothing of an agent's own configuration is written. Claude Code gets its

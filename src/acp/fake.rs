@@ -75,6 +75,8 @@ pub fn serve() {
     let _ = std::fs::write(std::env::current_dir().unwrap().join("agent.pid"), std::process::id().to_string());
     let mut io = Io { lines: std::io::stdin().lock().lines(), next: 0 };
     let mut model = "small".to_string();
+    // The client takes subagents as sessions of their own.
+    let mut subagents = false;
     let mut waiting: Vec<Value> = Vec::new();
     loop {
         let msg = match waiting.pop() {
@@ -88,12 +90,15 @@ pub fn serve() {
         let params = msg.get("params").cloned().unwrap_or(Value::Null);
         let session = params.get("sessionId").and_then(Value::as_str).unwrap_or("fake-1").to_string();
         match msg.get("method").and_then(Value::as_str).unwrap_or_default() {
-            "initialize" => io.reply(&id, json!({
+            "initialize" => {
+                subagents = params.pointer("/clientCapabilities/subagents").is_some_and(Value::is_object);
+                io.reply(&id, json!({
                 "protocolVersion": 1,
                 "agentCapabilities": { "loadSession": true },
                 "authMethods": [],
                 "agentInfo": { "name": "fake", "version": "1" },
-            })),
+            }));
+            }
             "session/new" => {
                 io.reply(&id, json!({ "sessionId": "fake-1", "configOptions": options(&model) }));
                 io.update("fake-1", json!({ "sessionUpdate": "available_commands_update", "availableCommands": [
@@ -107,6 +112,12 @@ pub fn serve() {
             "session/load" => {
                 io.update(&session, json!({ "sessionUpdate": "user_message_chunk", "content": { "type": "text", "text": "from before" } }));
                 io.update(&session, json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "replayed" } }));
+                if subagents {
+                    // Its subagent of before, told again.
+                    io.update(&session, json!({ "sessionUpdate": "subagent_update", "sessionId": "fake-child", "title": "Explorer", "state": { "state": "running" } }));
+                    io.update("fake-child", json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "In f.txt." } }));
+                    io.update(&session, json!({ "sessionUpdate": "subagent_update", "sessionId": "fake-child", "state": { "state": "idle" } }));
+                }
                 io.update(&session, json!({ "sessionUpdate": "available_commands_update", "availableCommands": [
                     { "name": "review", "description": "Review the changes of the task" },
                     { "name": "init", "description": "Write an AGENTS.md for the project" },
@@ -123,7 +134,15 @@ pub fn serve() {
                 let text = params.pointer("/prompt/0/text").and_then(Value::as_str).unwrap_or_default().to_string();
                 let cwd = std::env::current_dir().unwrap();
                 let file = cwd.join("f.txt");
-                if text.contains("edit") {
+                if text.contains("delegate") && subagents {
+                    // A subagent: a session of its own, announced, then its own traffic.
+                    io.update(&session, json!({ "sessionUpdate": "subagent_update", "sessionId": "fake-child", "title": "Explorer", "description": "Find the form", "state": { "state": "running" } }));
+                    io.update("fake-child", json!({ "sessionUpdate": "user_message_chunk", "content": { "type": "text", "text": "Find the form" } }));
+                    io.update("fake-child", json!({ "sessionUpdate": "tool_call", "toolCallId": "c1", "title": "Read f.txt", "kind": "read", "status": "completed", "locations": [{ "path": file }] }));
+                    io.update("fake-child", json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "In f.txt." } }));
+                    io.update(&session, json!({ "sessionUpdate": "subagent_update", "sessionId": "fake-child", "state": { "state": "idle" } }));
+                    io.update(&session, json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "Delegated." } }));
+                } else if text.contains("edit") {
                     let tool = json!({ "toolCallId": "t1", "title": "Edit f.txt", "kind": "edit", "status": "pending",
                         "locations": [{ "path": file }] });
                     io.update(&session, json!({ "sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Edit f.txt", "kind": "edit", "status": "pending" }));

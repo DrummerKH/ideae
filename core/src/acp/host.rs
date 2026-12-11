@@ -134,6 +134,8 @@ pub struct Host {
     /// What the agent's process before had under way when it ended, told
     /// with the next prompt.
     cut: crate::cut::Cut,
+    /// Its subagents' sessions: where what each says and does is written.
+    children: HashMap<String, PathBuf>,
 }
 
 impl Host {
@@ -141,7 +143,17 @@ impl Host {
         if let (Some(journal), Some(before)) = (&spec.journal, &spec.journal_before) {
             super::carry_journal(before, journal, &spec.cwd);
         }
-        let (thread, journal, snapshot_bytes, cut) = open_journal(spec.journal.as_deref());
+        let (mut thread, journal, snapshot_bytes, cut) = open_journal(spec.journal.as_deref());
+        // Subagents of a process of before: not at work in this one; their files where the journal is now.
+        for child in thread.children.iter_mut() {
+            if child.state == "running" {
+                child.state = "unknown".into();
+            }
+            if let (Some(journal), Some(name)) = (&spec.journal, Path::new(&child.transcript).file_name()) {
+                child.transcript = super::children_dir(journal).join(name).display().to_string();
+            }
+        }
+        let children = thread.children.iter().map(|c| (c.id.clone(), PathBuf::from(&c.transcript))).collect();
         let mut host = Self {
             spec,
             thread,
@@ -169,6 +181,7 @@ impl Host {
             starting: None,
             restarted: None,
             cut,
+            children,
             otherwise: None,
             window_here: true,
             asked_at: HashMap::new(),
@@ -253,6 +266,8 @@ impl Host {
                         "fs": { "readTextFile": true, "writeTextFile": true },
                         "terminal": true,
                         "auth": { "terminal": true },
+                        // Its subagents as sessions of their own, not their calls in its conversation.
+                        "subagents": {},
                         "_meta": { "terminal-auth": true },
                     },
                     "clientInfo": { "name": "ideae", "version": env!("CARGO_PKG_VERSION") },
@@ -536,7 +551,20 @@ impl Host {
             (Some(method), None) => {
                 if method == "session/update" {
                     if let Some(update) = msg.pointer("/params/update") {
-                        self.update(update);
+                        // A subagent's session: to its own file.
+                        match msg.pointer("/params/sessionId").and_then(Value::as_str).filter(|id| self.children.contains_key(*id)) {
+                            Some(child) if update.get("sessionUpdate").and_then(Value::as_str) == Some("subagent_update") => {
+                                let child = child.to_string();
+                                self.child_announced(Some(child), update);
+                            }
+                            // Told again by a session loaded: its file has it.
+                            Some(_) if self.replaying => {}
+                            Some(child) => {
+                                let file = self.children[child].clone();
+                                child_wrote(&file, update);
+                            }
+                            None => self.update(update),
+                        }
                     }
                 }
             }
@@ -997,6 +1025,7 @@ impl Host {
                     }
                 }
             }
+            "subagent_update" => self.child_announced(None, update),
             "session_info_update" => {
                 if let Some(title) = update.get("title").and_then(Value::as_str) {
                     self.emit(Op::Title { title: title.to_string() });
@@ -1004,6 +1033,39 @@ impl Host {
             }
             _ => {}
         }
+    }
+
+    /// A subagent's session announced (by the agent's own session, or by
+    /// the subagent `parent`), or what is known of it changed: kept in the
+    /// thread for the window, its state in its file too.
+    fn child_announced(&mut self, parent: Option<String>, update: &Value) {
+        let Some(id) = update.get("sessionId").and_then(Value::as_str).filter(|id| !id.is_empty()) else { return };
+        // A session loaded tells its subagents again: those the thread has are of before, as they were.
+        if self.replaying && self.thread.children.iter().any(|c| c.id == id) {
+            return;
+        }
+        let dir = match &self.spec.journal {
+            Some(journal) => super::children_dir(journal),
+            None => std::env::temp_dir().join("ideae-acp-children"),
+        };
+        let file = self.children.entry(id.to_string()).or_insert_with(|| dir.join(format!("acp-{}.jsonl", id.replace(['/', '\\'], "_")))).clone();
+        let mut child = self.thread.children.iter().find(|c| c.id == id).cloned().unwrap_or_else(|| super::thread::ChildInfo { id: id.to_string(), state: "running".into(), parent, ..Default::default() });
+        child.transcript = file.display().to_string();
+        let text = |key: &str| update.get(key).and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty()).map(str::to_string);
+        if let Some(title) = text("title") {
+            child.title = Some(title);
+        }
+        if let Some(about) = text("description") {
+            child.about = Some(about);
+        }
+        if let Some(state) = update.pointer("/state/state").and_then(Value::as_str) {
+            child.state = state.to_string();
+            child_wrote(&file, update);
+        }
+        if self.thread.children.iter().any(|c| *c == child) {
+            return;
+        }
+        self.emit(Op::Child { child });
     }
 
     /// Streamed text: onto the entry being written, else a new one.
@@ -1752,6 +1814,17 @@ fn option_value(v: &Value) -> Option<OptionValue> {
 }
 
 /// A content block as text: what an image or a resource is, by its name.
+/// A subagent's session update, a line of its file.
+fn child_wrote(file: &Path, update: &Value) {
+    use std::io::Write as _;
+    if let Some(dir) = file.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(file) {
+        let _ = writeln!(f, "{update}");
+    }
+}
+
 fn block_text(block: &Value) -> String {
     match block.get("type").and_then(Value::as_str) {
         Some("text") => block.get("text").and_then(Value::as_str).unwrap_or_default().to_string(),

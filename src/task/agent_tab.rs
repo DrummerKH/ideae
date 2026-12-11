@@ -47,6 +47,9 @@ pub struct AgentState {
     queued: Option<String>,
     /// What a chat agent was last reported doing, not to report it twice.
     told: Option<(String, Option<String>)>,
+    /// A chat agent's subagents as last reported, by id: their state. None
+    /// until its thread is first seen: those of its journal are of before.
+    children_told: Option<std::collections::HashMap<String, String>>,
     /// When it last reported anything.
     pub heard_at: Option<std::time::Instant>,
     /// The tool calls of its turn so far, the latest last, a few.
@@ -76,6 +79,7 @@ impl AgentState {
             pending_prompt: None,
             queued: None,
             told: None,
+            children_told: None,
             heard_at: None,
             calls: Default::default(),
             looping: None,
@@ -1040,7 +1044,7 @@ impl TaskView {
         cx.spawn_in(window, async move |this, cx| {
             cx.background_spawn(async move {
                 for file in old {
-                    let _ = crate::hostfs::remove(&file);
+                    let _ = crate::hostfs::remove_all(&file);
                 }
                 for thread in threads {
                     crate::acp::forget_checkpoints(&root, &thread);
@@ -1301,7 +1305,7 @@ impl TaskView {
             None => Policy::Ask,
         };
         crate::acp::wire::HostSpec {
-            command: launch.profile.command.clone(),
+            command: launch.profile.kind.acp_command_now(&launch.profile.command),
             cwd: root.clone(),
             env,
             // Only a session the agent made: an id the app chose for a terminal
@@ -1380,6 +1384,39 @@ impl TaskView {
                 }
             }
         }
+        // Its subagents, told as Claude Code's hooks tell them: their rows are the workspace's.
+        let children = thread.children.clone();
+        let root = self.root.clone();
+        if let Some(agent) = self.agent_of_mut(who) {
+            let mut heard = Vec::new();
+            let told = agent.children_told.get_or_insert_with(|| children.iter().filter(|c| c.state != "running").map(|c| (c.id.clone(), c.state.clone())).collect());
+            for child in &children {
+                if told.get(&child.id) == Some(&child.state) {
+                    continue;
+                }
+                let before = told.insert(child.id.clone(), child.state.clone());
+                let event = match child.state.as_str() {
+                    "idle" => "SubagentStop",
+                    "running" | "requires_action" => "SubagentStart",
+                    // Its agent's process ended under it: over, if it was seen at work.
+                    _ if before.as_deref() == Some("running") => "SubagentStop",
+                    _ => continue,
+                };
+                let sub = ideae_core::status::Sub {
+                    child: Some(child.id.clone()),
+                    kind: Some(child.title.clone().unwrap_or_else(|| "subagent".into())),
+                    about: child.about.clone().or_else(|| child.title.clone()),
+                    transcript: Some(child.transcript.clone()).filter(|t| !t.is_empty()),
+                    parent: child.parent.clone(),
+                    ..Default::default()
+                };
+                heard.push(crate::agent::HookEvent { task: root.clone(), agent: who.tag(), event: event.into(), sub, ..Default::default() });
+            }
+            for event in heard {
+                cx.emit(TaskEvent::Heard(event));
+            }
+        }
+        let thread = &chat.read(cx).thread;
         let session = thread.session.clone();
         let (event, kind, message) = match &thread.status {
             Status::Starting => return,
@@ -1413,7 +1450,7 @@ impl TaskView {
             said: said.filter(|_| event == "Stop" || event == "Notification"),
             replayed: None,
             session,
-            guessed: false,
+            guessed: false, sub: Default::default(),
             worktree: None,
             call: None,
             plan: None,
@@ -1719,7 +1756,7 @@ mod cut_tests {
             said: said.map(str::to_string),
             replayed: None,
             session: None,
-            guessed: false,
+            guessed: false, sub: Default::default(),
             worktree: None,
             call: None,
             plan: None,

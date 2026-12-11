@@ -302,6 +302,8 @@ pub struct Settings {
     /// The worktrees agents make for themselves are listed, folded under
     /// the task they came from.
     pub show_side_worktrees: bool,
+    /// The subagents of an agent listed open under its row, not folded into one.
+    pub subagents_open: bool,
     /// How much room a row of the sidebar takes: "compact" (one line a
     /// task), "default", "comfortable" (a title on two lines).
     pub sidebar_density: String,
@@ -477,6 +479,7 @@ impl Default for Settings {
             fetch_minutes: 5,
             preview_tabs: true,
             show_side_worktrees: true,
+            subagents_open: false,
             sidebar_density: "default".into(),
             sidebar_groups: None,
             style: String::new(),
@@ -1217,6 +1220,10 @@ pub struct TabSession {
     /// What is folded in a file.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub folds: Vec<SavedFold>,
+    /// A subagent's tab: what its files told of it (`line`: the number of
+    /// the question whose agent started it, 0 the task's own).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub child: Option<ideae_core::children::Child>,
 }
 
 /// A fold by its first line, and that line's words: the file may have

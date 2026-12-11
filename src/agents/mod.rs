@@ -44,6 +44,10 @@ pub enum Kind {
     Generic,
 }
 
+/// The version of Claude Code's ACP adapter the app runs, and its command.
+const CLAUDE_ACP_VERSION: &str = "0.117.0";
+const CLAUDE_ACP: &str = "npx -y @agentclientprotocol/claude-agent-acp@0.117.0 --hide-claude-auth";
+
 impl Kind {
     pub const ALL: [Kind; 7] = [Kind::Claude, Kind::Codex, Kind::OpenCode, Kind::Kimi, Kind::Antigravity, Kind::Glm, Kind::Generic];
 
@@ -100,15 +104,23 @@ impl Kind {
     /// party may not offer that login; it runs on an API key.
     pub fn acp_command(self) -> &'static str {
         match self {
-            Kind::Claude => "npx -y @agentclientprotocol/claude-agent-acp@0.108.0 --hide-claude-auth",
+            Kind::Claude => CLAUDE_ACP,
             // Claude Code's adapter, as Z.ai's endpoint speaks Anthropic's API.
-            Kind::Glm => "npx -y @agentclientprotocol/claude-agent-acp@0.108.0 --hide-claude-auth",
+            Kind::Glm => CLAUDE_ACP,
             Kind::Codex => "npx -y @agentclientprotocol/codex-acp",
             Kind::OpenCode => "opencode acp",
             Kind::Kimi => "kimi acp",
             Kind::Antigravity => "agy acp",
             Kind::Generic => "",
         }
+    }
+
+    /// A chat profile's command as it starts now: one made when an older
+    /// version of Claude Code's adapter was the app's (it is kept in the
+    /// profile) runs today's, which tells subagents apart.
+    pub fn acp_command_now(self, command: &str) -> String {
+        let old = ["0.108.0"].iter().any(|v| command.trim() == CLAUDE_ACP.replace(CLAUDE_ACP_VERSION, v));
+        if old && matches!(self, Kind::Claude | Kind::Glm) { CLAUDE_ACP.to_string() } else { command.to_string() }
     }
 
     pub fn program(self) -> &'static str {
@@ -915,6 +927,17 @@ mod tests {
 
     fn profile(id: &str, kind: Kind, command: &str) -> Profile {
         Profile { id: id.into(), name: id.into(), kind, command: command.into(), env: BTreeMap::new(), ..Default::default() }
+    }
+
+    /// A chat profile made with an older adapter of the app's runs today's; one the user wrote stays.
+    #[test]
+    fn an_older_adapter_of_the_app_s_runs_today_s() {
+        let old = "npx -y @agentclientprotocol/claude-agent-acp@0.108.0 --hide-claude-auth";
+        assert_eq!(Kind::Claude.acp_command_now(old), CLAUDE_ACP);
+        assert_eq!(Kind::Glm.acp_command_now(old), CLAUDE_ACP);
+        let own = "npx -y @agentclientprotocol/claude-agent-acp@0.108.0";
+        assert_eq!(Kind::Claude.acp_command_now(own), own);
+        assert_eq!(Kind::OpenCode.acp_command_now("opencode acp"), "opencode acp");
     }
 
     #[test]

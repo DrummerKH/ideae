@@ -8,6 +8,7 @@ pub mod acp;
 pub mod awake;
 pub mod battery;
 pub mod build;
+pub mod children;
 pub mod cut;
 #[cfg(unix)]
 pub mod daemon;

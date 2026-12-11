@@ -3987,7 +3987,7 @@ pub fn branch_rows_of(root: &Path, detail: bool) -> Vec<BranchRow> {
                 ahead: ahead.get(full).copied(),
                 changed: Vec::new(),
                 agent: from.is_some(),
-                about: held.as_deref().zip(from).and_then(|(path, from)| crate::workspace::side::about(path, from.as_deref().or(paths.first().map(PathBuf::as_path))?)),
+                about: held.as_deref().zip(from).and_then(|(path, from)| crate::workspace::side::subagent(path, from.as_deref().or(paths.first().map(PathBuf::as_path))?)?.about),
                 held,
                 when: parts.next()?.to_string(),
                 subject: parts.next().unwrap_or_default().to_string(),
@@ -5060,7 +5060,7 @@ pub fn remove_task_worktree(repo: &Path, path: &Path, branch: &str, unlock: bool
     // A remote task's on its host; under its name of before too.
     let (files, threads) = crate::acp::journal_files(path);
     for file in files {
-        let _ = crate::hostfs::remove(&file);
+        let _ = crate::hostfs::remove_all(&file);
     }
     // Its chat's checkpoints: refs of the repository, not of the worktree.
     for thread in threads {

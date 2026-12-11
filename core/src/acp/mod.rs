@@ -12,6 +12,11 @@ pub mod wire;
 /// A conversation kept under a name of before (`old`) goes on under its
 /// name now (`new`): its journal, its log and its checkpoints, once, before
 /// its host reads it. Nothing when it has one under its name now.
+/// Where a thread's subagents' sessions are written, beside its journal.
+pub fn children_dir(journal: &std::path::Path) -> std::path::PathBuf {
+    journal.with_extension("children")
+}
+
 pub fn carry_journal(old: &std::path::Path, new: &std::path::Path, repo: &std::path::Path) {
     if old == new || new.exists() || !old.is_file() {
         return;
@@ -25,6 +30,7 @@ pub fn carry_journal(old: &std::path::Path, new: &std::path::Path, repo: &std::p
     let (old_log, new_log) = (host::log_path(old), host::log_path(new));
     let _ = std::fs::rename(old_log.with_extension("log.old"), new_log.with_extension("log.old"));
     let _ = std::fs::rename(old_log, new_log);
+    let _ = std::fs::rename(children_dir(old), children_dir(new));
     checkpoint::rename_thread(repo, &checkpoint::thread_name(Some(old)), &checkpoint::thread_name(Some(new)));
 }
 

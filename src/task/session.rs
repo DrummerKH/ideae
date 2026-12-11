@@ -61,6 +61,15 @@ impl TaskView {
                     }
                     // Asked for once: the restart opens without it.
                     TabKind::Diff(_) | TabKind::ServerLog(_) | TabKind::Resources(_) | TabKind::Insights(_) => s.kind = "diff".into(),
+                    TabKind::Child(view) => {
+                        let row = &view.read(cx).row;
+                        s.kind = "child".into();
+                        s.line = match row.who {
+                            Who::Question(n) => n,
+                            Who::Main => 0,
+                        };
+                        s.child = Some(row.child.clone());
+                    }
                     TabKind::Browser(view) => {
                         // A tab of the user's browser: opened again in the browser of the project's space then.
                         s.kind = if view.read(cx).is_user() { "user-browser" } else { "browser" }.into();
@@ -157,6 +166,13 @@ impl TaskView {
                 "service" => {
                     if let Some(name) = &saved.path {
                         self.service_tab(name, window, cx);
+                    }
+                }
+                // As its files tell now; its task tells more once it reads them.
+                "child" => {
+                    if let Some(child) = saved.child.clone() {
+                        let who = if saved.line > 0 { Who::Question(saved.line) } else { Who::Main };
+                        self.open_child(crate::workspace::children::ChildRow::of_files(who, child), window, cx);
                     }
                 }
                 "changes" => self.tabs.push(TabItem::new("Changes", TabKind::Changes)),

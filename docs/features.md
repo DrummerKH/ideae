@@ -489,6 +489,32 @@ agent asks are its to read: they are not unread for you, their row says
 whose, and only one that asks you something notifies. The ids are kept in
 the state (the latest hundred).
 
+## Subagents
+
+The subagents an agent starts for parts of its work (Claude Code's `Agent`
+tool, Codex's spawned threads, OpenCode's `task` sessions, a chat agent's
+child sessions) are rows under their agent's, a subagent's own under it: their
+kind, what they were asked, what they do now. Several fold into one line
+("3 subagents · 2 at work"), opened with a click; "Subagents unfolded" in the
+sidebar's ⋯ menu lists them open at first. One that ends shows ✓ until your
+next prompt, then goes; one its agent stopped goes at once. A subagent in a
+worktree of its own stays as that worktree's row under the task until the
+worktree is merged or removed.
+
+A click opens its tab: its transcript as a chat that cannot be written to,
+read as it grows; its model, how long it ran, what it cost, and the files its
+edits changed, each a link (a command it ran may have changed others). The
+tab comes back after a restart. Its worktree's row opens with that tab, not
+an agent of its own. The transcripts stay where the agent wrote them; a
+remote task's are read through its host, only what each grew by. A chat
+agent's go into an archive with its conversation and come back with it.
+
+A turn that ends with subagents still at work in the background (Claude
+Code's) is not over: the agent's row says it waits for them, and the turn
+ends with the agent's last words when they are done. Their plans are not the
+task's (see Plans and their steps): Claude Code's subagent calling ideae's
+update_plan is told so.
+
 ## Variants
 
 A hard task can be started as up to four variants: the same prompt to as
