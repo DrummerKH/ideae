@@ -79,10 +79,11 @@ pub fn is_test_path(path: &str) -> bool {
 }
 
 /// A JVM source set named as tests are (Gradle, Android): `androidTest`,
-/// `integrationTest`, `unitTests`.
+/// `integrationTest`, `unitTests`. Named in camelCase, from a lowercase
+/// letter: a folder in PascalCase (`SpeedTest`, `AbTest`) is a feature's.
 fn test_source_set(dir: &str) -> bool {
     let stem = dir.strip_suffix("Tests").or_else(|| dir.strip_suffix("Test"));
-    stem.and_then(|s| s.chars().next_back()).is_some_and(|c| c.is_lowercase())
+    dir.chars().next().is_some_and(|c| c.is_lowercase()) && stem.and_then(|s| s.chars().next_back()).is_some_and(|c| c.is_lowercase())
 }
 
 #[cfg(test)]
@@ -131,6 +132,8 @@ mod tests {
             "docs/specs/design.md",
             "src/main/kotlin/Latest.kt",
             "src/Contest/a.kt",
+            "src/Domain/SpeedTest/Service.php",
+            "src/Feature/AbTests/Variant.cs",
         ] {
             assert!(!is_test_path(path), "{path}");
         }
