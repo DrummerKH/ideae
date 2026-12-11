@@ -264,7 +264,12 @@ impl Workspace {
     fn ask_now(&mut self, pi: usize, path: &Path, prompt: String, profile: String, given: Given, quiet: bool, reserved: Option<u32>, window: &mut Window, cx: &mut Context<Self>) -> Option<u32> {
         let project_agent = self.projects[pi].values().agent.clone();
         let (agents, default) = crate::agents::profiles_for(path);
-        let Some(profile) = crate::agents::resolve(&agents, &[&profile], Some(&project_agent), &default).cloned() else {
+        // The window's own agent (`--agent`), as its tasks have it, where none is chosen.
+        let own = match &self.agent_override {
+            Some(Some(command)) if profile.is_empty() => Some(crate::agents::Profile { id: String::new(), ..crate::agents::Profile::from_command(command) }),
+            _ => None,
+        };
+        let Some(profile) = own.or_else(|| crate::agents::resolve(&agents, &[&profile], Some(&project_agent), &default).cloned()) else {
             window.push_notification(Notification::warning("No agent to ask: add one in Settings → Agents."), cx);
             return None;
         };
