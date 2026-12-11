@@ -83,6 +83,71 @@ impl TaskView {
         self.sync_commits(cx);
     }
 
+    /// What a review's branch got since it was read to: the commit marked and
+    /// the one its diff is from (None: never marked), and the diff when it is
+    /// another one.
+    pub(super) fn apply_since(&mut self, marked: Option<(String, String)>, parsed: Option<ParsedPatch>, cx: &mut Context<Self>) {
+        let (read_to, from) = marked.unzip();
+        self.since_from = from;
+        if self.read_to != read_to {
+            self.read_to = read_to;
+            if self.read_to.is_none() {
+                self.since_diff.clear();
+                (self.since_lines, self.since_hunks, self.since_keys) = Default::default();
+            }
+        }
+        if let Some(parsed) = parsed.filter(|_| self.read_to.is_some()) {
+            self.since_diff = parsed.files;
+            self.since_lines = Rc::new(parsed.first_lines);
+            self.since_hunks = Rc::new(parsed.hunks);
+            self.since_keys = Rc::new(parsed.hashes.into_iter().map(|(path, hash)| (path, hash | 1)).collect());
+        }
+        let keys = self.since_keys.clone();
+        self.since_viewed.retain(|path, _| keys.contains_key(path));
+        self.show_review_marks(cx);
+        // Asked for by Review again, now that what came since is read.
+        if self.read_to.is_some() && std::mem::take(&mut self.turn_to_since) {
+            self.turn_changes_to(DiffScope::Since, cx);
+        }
+        self.refresh_scope(DiffScope::Since, cx);
+    }
+
+    /// Changes as the task is a review or not: Mark reviewed offered, and
+    /// Since review where it was marked; out of a scope that is not there.
+    fn show_review_marks(&mut self, cx: &mut Context<Self>) {
+        let (review_task, read_to) = (self.review, self.read_to.as_ref().filter(|_| self.review).map(|mark| mark.chars().take(10).collect::<String>()));
+        let differs = {
+            let c = self.changes.read(cx);
+            c.review_task != review_task || c.read_to != read_to
+        };
+        if differs {
+            self.changes.update(cx, |c, cx| {
+                c.review_task = review_task;
+                c.read_to = read_to;
+                cx.notify();
+            });
+        }
+        if self.changes.read(cx).read_to.is_none() && self.changes.read(cx).scope == DiffScope::Since {
+            let back = if self.changes.read(cx).base.is_some() { DiffScope::Branch } else { DiffScope::Uncommitted };
+            self.turn_changes_to(back, cx);
+        }
+    }
+
+    /// Marked a review by hand, or not one any more: Changes offers Mark
+    /// reviewed, and what came since is read at the next refresh; unmarked,
+    /// neither is shown (the mark stays, for a task marked again).
+    pub(crate) fn set_as_review(&mut self, review: bool, cx: &mut Context<Self>) {
+        self.review = review;
+        if review {
+            self.since_asked = true;
+            let _ = self.refresh_tx.try_send(());
+        } else {
+            self.turn_to_since = false;
+        }
+        self.show_review_marks(cx);
+        cx.notify();
+    }
+
     /// A file of Changes with all of itself around its changes, for the
     /// lines its patch did not have: read off the UI thread, put in place of
     /// the one shown (its key kept), then the lines asked for opened. Not when
@@ -97,14 +162,15 @@ impl TaskView {
         if let Some(old) = shown.original_path().filter(|old| **old != path) {
             paths.insert(0, old.to_string());
         }
-        let (root, wanted, asked_commit) = (self.root.clone(), path.clone(), commit.clone());
+        let (root, since_from, wanted, asked_commit) = (self.root.clone(), self.since_from.clone(), path.clone(), commit.clone());
         cx.spawn_in(window, async move |this, cx| {
             let whole = cx
                 .background_spawn(async move {
                     let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
                     let whole = match scope {
-                        DiffScope::Uncommitted => git::whole_file_patch(&root, "HEAD", &paths)?,
-                        DiffScope::Branch => git::whole_file_patch(&root, &git::fork_of(&root, base.as_deref()?)?, &paths)?,
+                        DiffScope::Uncommitted => git::whole_file_patch(&root, &["HEAD"], &paths)?,
+                        DiffScope::Branch => git::whole_file_patch(&root, &[git::fork_of(&root, base.as_deref()?)?.as_str()], &paths)?,
+                        DiffScope::Since => git::whole_file_patch(&root, &[since_from.as_deref()?, "HEAD"], &paths)?,
                         DiffScope::Commit => git::whole_commit_file_patch(&root, commit.as_deref()?, &paths)?,
                         // A step's newer side is a tree of then, not the worktree.
                         DiffScope::Step => return None,
@@ -151,6 +217,7 @@ impl TaskView {
             DiffScope::Branch => (&self.branch_diff, &self.branch_lines, &self.branch_hunks, &self.branch_keys),
             DiffScope::Step => (&self.step_shown.files, &self.step_shown.lines, &self.step_shown.hunks, &self.step_shown.keys),
             DiffScope::Commit => (&self.commit_shown.files, &self.commit_shown.lines, &self.commit_shown.hunks, &self.commit_shown.keys),
+            DiffScope::Since => (&self.since_diff, &self.since_lines, &self.since_hunks, &self.since_keys),
         };
         Scoped { files: files.clone(), lines: lines.clone(), hunks: hunks.clone(), keys: keys.clone() }
     }
@@ -176,7 +243,7 @@ impl TaskView {
             self.diff_stale = true;
             self.show_diff_if_seen(cx);
         }
-        let counts = (self.uncommitted_diff.len(), self.branch_diff.len());
+        let counts = (self.uncommitted_diff.len(), self.branch_diff.len(), self.since_diff.len());
         self.changes.update(cx, |c, cx| {
             if c.counts != counts {
                 c.counts = counts;
@@ -202,7 +269,9 @@ impl TaskView {
             *items = order.into_iter().filter_map(|ix| taken.get_mut(ix)?.take()).collect();
             true
         }
-        let diffs = ordered(&mut self.uncommitted_diff, flat, |file| file.path().to_string()) | ordered(&mut self.branch_diff, flat, |file| file.path().to_string());
+        let diffs = ordered(&mut self.uncommitted_diff, flat, |file| file.path().to_string())
+            | ordered(&mut self.branch_diff, flat, |file| file.path().to_string())
+            | ordered(&mut self.since_diff, flat, |file| file.path().to_string());
         // The panel's own list is of the same files, and is in the same order.
         let list = ordered(&mut self.files, flat, |file| file.path.to_string());
         if list {
@@ -286,7 +355,7 @@ impl TaskView {
 
     /// Puts the selected scope's files into the Changes diff.
     pub(super) fn show_scope(&mut self, cx: &mut Context<Self>) {
-        let counts = (self.uncommitted_diff.len(), self.branch_diff.len());
+        let counts = (self.uncommitted_diff.len(), self.branch_diff.len(), self.since_diff.len());
         let Scoped { files, lines, hunks, keys } = self.scope_data(self.changes.read(cx).scope);
         let diff = self.changes.read(cx).diff.clone();
         // The same diff a moment later: it stays where it is read.

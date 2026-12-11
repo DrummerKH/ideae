@@ -25,7 +25,10 @@ colleague's work: the requests open now (GitHub's pull requests, GitLab's
 merge requests), those asking your review first and yours last, then the
 branches of origin no request is of, narrowed as you type. The task is on
 its branch, following origin's (a request's head is fetched, a fork's too),
-named after it and marked a review in the list; a branch gone from origin
+named after it (a request by its title alone) and marked a review in the
+list; it first opens with Changes on its branch,
+a tab behind its agent's (Settings → Tasks puts it in the column beside, for
+a wide window); a branch gone from origin
 since it was listed makes none. Its prompt is shown to change before it
 goes: the review asked, the ticket its branch or title names (one a tracker
 set up owns), "Do not push.", and how to review: the whole diff and what it
@@ -45,9 +48,23 @@ new commits brought in (after a force-push, the branch moved onto them, the
 old ones not brought back) and a review of what they change (`git diff
 old..new`) put in the agent's input, to send as it is or edit, with the
 agent's findings still in Changes: it says whether the new commits deal
-with them and reports only what is new. Its request
-merged or closed offers to archive it; archived and restored, it is a review
-still.
+with them and reports only what is new. Changes in a
+review has **Mark reviewed**: read to here. Then **Since review (N)** shows
+what the branch got after that commit and nothing of before, nor what it
+took in since from its base, merged in or rebased onto (with git 2.38 or
+later; an older git shows that as the branch's, and so does Since review once
+the base took in the branch's own work after the mark). Another branch merged
+in is the branch's, as its request shows it, and so is how a merge's conflict
+was resolved. Its files are read as HEAD has them, nothing in it reverted or
+staged; Viewed and the review keys as in the other diffs. Review again fetches
+the base too, marks the review where the branch was when nothing was marked,
+and turns Changes to what came. The mark is a ref of the repository
+(`refs/ideae/checkpoints/reviewed-<branch>/mark`): it outlives a restart,
+keeps the commit read to after a force-push dropped it from the branch, and
+goes with the task. Its request merged or closed
+offers to archive it; archived and restored, it is a review still, unmarked. A task's
+menu (and the Task menu, the palette) has **Mark as Review** for a colleague's
+branch made a task of otherwise, and **Unmark as Review** to take the mark off.
 
 The agent puts the findings that hold on their lines with ideae's
 `report_findings`: review comments in Changes (marked the agent's, with how

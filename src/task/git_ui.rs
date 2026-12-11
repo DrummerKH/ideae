@@ -537,6 +537,7 @@ impl TaskView {
             DiffScope::Branch => self.branch_keys.get(path).copied(),
             DiffScope::Step => self.step_shown.keys.get(path).copied(),
             DiffScope::Commit => self.commit_shown.keys.get(path).copied(),
+            DiffScope::Since => self.since_keys.get(path).copied(),
         }
     }
 
@@ -546,6 +547,7 @@ impl TaskView {
             DiffScope::Branch => &self.branch_viewed,
             DiffScope::Step => &self.step_shown.viewed,
             DiffScope::Commit => &self.commit_shown.viewed,
+            DiffScope::Since => &self.since_viewed,
         }
     }
 
@@ -555,6 +557,7 @@ impl TaskView {
             DiffScope::Branch => &mut self.branch_viewed,
             DiffScope::Step => &mut self.step_shown.viewed,
             DiffScope::Commit => &mut self.commit_shown.viewed,
+            DiffScope::Since => &mut self.since_viewed,
         }
     }
 
@@ -1111,15 +1114,24 @@ impl TaskView {
         self.busy = Some("Review again");
         self.action = None;
         cx.notify();
-        let root = self.root.clone();
+        let (root, base) = (self.root.clone(), self.branch_info.base.clone());
         cx.spawn_in(window, async move |this, cx| {
             let brought = cx
-                .background_spawn(crate::procs::on_thread(move || git::follow_upstream(&root)))
+                .background_spawn(crate::procs::on_thread(move || {
+                    let (old, new) = git::follow_upstream(&root)?;
+                    // Its base as origin has it now: what the branch took in from it is not what came since.
+                    if let Some(base) = base.filter(|_| old != new) {
+                        let _ = git::fetch_named_base(&root, &base);
+                    }
+                    // Never marked read: read to where it was, so Since review shows what came.
+                    let has_mark = old != new && git::mark_reviewed(&root, &old, true).is_ok();
+                    Ok::<_, String>((old, new, has_mark))
+                }))
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.busy = None;
                 match brought {
-                    Ok((old, new)) if old != new => {
+                    Ok((old, new, has_mark)) if old != new => {
                         this.action = Some((true, format!("Review again: {old}..{new}")));
                         let mut told = format!("The branch has new commits since the last review ({old}..{new}): review what they change, `git diff {old}..{new}`, as before: each finding tried before you keep it, those that hold put on their lines with report_findings. Do not push.");
                         // Your findings not yet posted or dropped: whether the new commits deal with them, not found again.
@@ -1139,10 +1151,33 @@ impl TaskView {
                             ));
                         }
                         this.queue_prompt(told, false, window, cx);
+                        // Yours to read too: Changes turns to what came since, once it is read.
+                        this.since_asked = true;
+                        this.turn_to_since = has_mark;
                     }
                     Ok(_) => this.action = Some((true, "Review again: nothing new".into())),
                     Err(e) => this.action = Some((false, format!("Review again: {e}"))),
                 }
+                let _ = this.refresh_tx.try_send(());
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The review read to HEAD: Since review shows what comes after it.
+    pub(super) fn mark_reviewed(&mut self, cx: &mut Context<Self>) {
+        let root = self.root.clone();
+        // The commit the diffs on screen were read at: one an agent made since is not read yet.
+        let at = Some(self.branch_info.last_hash.clone()).filter(|hash| !hash.is_empty()).unwrap_or_else(|| "HEAD".into());
+        cx.spawn(async move |this, cx| {
+            let marked = cx.background_spawn(crate::procs::on_thread(move || git::mark_reviewed(&root, &at, false))).await;
+            let _ = this.update(cx, |this, cx| {
+                this.action = Some(match marked {
+                    Ok(()) => (true, "Marked reviewed: Since review shows what comes after this".into()),
+                    Err(e) => (false, format!("Mark reviewed: {e}")),
+                });
+                this.since_asked = true;
                 let _ = this.refresh_tx.try_send(());
                 cx.notify();
             });

@@ -767,9 +767,8 @@ fn menus(shown: Shown) -> Vec<Menu> {
     // Under a dialog only Edit's, the window's and the app's own but Quit do something.
     let free = !dialog;
     let open = free && in_hand.is_some_and(|t| t.open);
-    let starred = in_hand.is_some_and(|t| t.starred);
     let when = |on: bool, item: MenuItem| if on && free { item } else { off(item) };
-    let task = |what: TaskCommand| when(in_hand.is_some_and(|t| t.allows(what)), act(what.name(starred), OnTask(what)));
+    let task = |what: TaskCommand| when(in_hand.is_some_and(|t| t.allows(what)), act(what.name(in_hand.is_some_and(|t| t.on(what))), OnTask(what)));
     let project_item = |what: ProjectCommand| when(project, act(what.name(), OnProject(what)));
     let variants = |what: GroupCommand, on: bool| when(group && on, act(what.name(), OnGroup(what)));
     let git = |what: GitCommand| when(open && in_hand.is_some_and(|t| t.git(what)), act(git_name(what), Git(what)));
@@ -943,6 +942,7 @@ fn menus(shown: Shown) -> Vec<Menu> {
             task(TaskCommand::StopServices),
             sep(),
             task(TaskCommand::Star),
+            task(TaskCommand::Review),
             task(TaskCommand::Rename),
             sep(),
             MenuItem::submenu(Menu::new("Variants").items([
@@ -1044,7 +1044,7 @@ mod tests {
     /// Every item has an action, and no menu says the same thing twice.
     #[test]
     fn the_menus_are_made() {
-        let menus = super::menus(Shown { projects: true, project: true, task: Some(InHand { main: false, remote: false, side: false, chat: false, ready: true, grouped: true, starred: false, open: true, agent: true, agent_ended: true, closable: true, file: true, back: true, forward: true, reopen: true, servers: false, services: true, services_running: true, services_waiting: true, git: [true; 9], front: Some(FrontTab::Agent), panels: [false; 8] }), spaces: vec![("w".into(), "Work".into())], ..Default::default() });
+        let menus = super::menus(Shown { projects: true, project: true, task: Some(InHand { main: false, remote: false, side: false, chat: false, ready: true, grouped: true, starred: false, review: false, open: true, agent: true, agent_ended: true, closable: true, file: true, back: true, forward: true, reopen: true, servers: false, services: true, services_running: true, services_waiting: true, git: [true; 9], front: Some(FrontTab::Agent), panels: [false; 8] }), spaces: vec![("w".into(), "Work".into())], ..Default::default() });
         let titles: Vec<_> = menus.iter().map(|m| m.name.as_ref()).collect();
         // Linux and Windows have no menu named after the app: its items are in File and Help.
         assert_eq!(titles[usize::from(cfg!(target_os = "macos"))..], ["File", "Edit", "View", "Navigate", "Task", "Git", "Window", "Help"]);
@@ -1092,7 +1092,7 @@ mod tests {
         assert!(!live(&none, "Task", "Rename Task…") && !live(&none, "Git", "Commit…") && !live(&none, "Task", "Star Task"));
         assert!(!live(&none, "File", "Archive Merged Tasks…") && !live(&none, "File", "New Task…") && !live(&none, "View", "Agent Tab"));
 
-        let task = InHand { main: false, remote: false, side: false, chat: false, ready: true, grouped: false, starred: true, open: true, agent: true, agent_ended: false, closable: true, file: false, back: false, forward: false, reopen: false, servers: false, services: true, services_running: false, services_waiting: true, git: [true; 9], front: Some(FrontTab::Agent), panels: [false; 8] };
+        let task = InHand { main: false, remote: false, side: false, chat: false, ready: true, grouped: false, starred: true, review: false, open: true, agent: true, agent_ended: false, closable: true, file: false, back: false, forward: false, reopen: false, servers: false, services: true, services_running: false, services_waiting: true, git: [true; 9], front: Some(FrontTab::Agent), panels: [false; 8] };
         let one = super::menus(Shown { task: Some(task), projects: true, project: true, ..Default::default() });
         assert!(live(&one, "File", "New Task…") && live(&one, "View", "Agent Tab") && live(&one, "Task", "Unstar Task") && live(&one, "Task", "Archive Task") && live(&one, "Git", "Pull"));
         assert!(!live(&one, "Task", "Stop All in Run Panel"));
@@ -1186,7 +1186,7 @@ mod bar {
     }
 
     fn task() -> InHand {
-        InHand { main: true, remote: false, side: false, chat: false, ready: true, grouped: false, starred: false, open: true, agent: true, agent_ended: false, closable: true, file: false, back: false, forward: false, reopen: false, servers: false, services: false, services_running: false, services_waiting: false, git: [true; 9], front: None, panels: [false; 8] }
+        InHand { main: true, remote: false, side: false, chat: false, ready: true, grouped: false, starred: false, review: false, open: true, agent: true, agent_ended: false, closable: true, file: false, back: false, forward: false, reopen: false, servers: false, services: false, services_running: false, services_waiting: false, git: [true; 9], front: None, panels: [false; 8] }
     }
 
     fn click_label(window: &mut Window, label: &str, cx: &mut gpui_kit::App) {

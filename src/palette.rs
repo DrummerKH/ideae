@@ -296,10 +296,9 @@ impl Workspace {
             use crate::task::GitCommand as G;
             // On the variants' screen the card in hand, which the command acts on.
             let hand = self.in_hand(cx);
-            let starred = hand.is_some_and(|t| t.starred);
             let task = |what: T| {
                 let this = this.clone();
-                Entry::new(crate::commands::sentence(what.name(starred)), move |window, cx| {
+                Entry::new(crate::commands::sentence(what.name(hand.is_some_and(|t| t.on(what)))), move |window, cx| {
                     let _ = this.update(cx, |w, cx| w.task_command(what, window, cx));
                 })
                 .detail(what.hint())
@@ -312,7 +311,7 @@ impl Workspace {
                 .detail(crate::commands::git_hint(what))
             };
             use T::*;
-            of_task.extend([NewTerminal, NewBrowserTab, NewUserBrowserTab, ForgetUserBrowser, RestartAgent, CompareThisFile, ServerLog, RestartServer, Star, CopyTitle, CopyBranchName, Rename, AnotherVariant, KeepVariant, StartServices, StopServices, Pause, Archive, Defer, RemoveSide].into_iter().filter(|what| hand.is_some_and(|t| t.allows(*what))).map(task));
+            of_task.extend([NewTerminal, NewBrowserTab, NewUserBrowserTab, ForgetUserBrowser, RestartAgent, CompareThisFile, ServerLog, RestartServer, Star, Review, CopyTitle, CopyBranchName, Rename, AnotherVariant, KeepVariant, StartServices, StopServices, Pause, Archive, Defer, RemoveSide].into_iter().filter(|what| hand.is_some_and(|t| t.allows(*what))).map(task));
             of_git = G::ALL.into_iter().filter(|what| hand.is_some_and(|t| t.git(*what))).map(git).collect();
         }
         // The ticket of the task in view: opened, its link and key copied.

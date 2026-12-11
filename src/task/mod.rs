@@ -614,6 +614,8 @@ pub struct TaskView {
     viewed: BTreeMap<String, u64>,
     /// The same of the branch's diff, its hashes those of `branch_keys`.
     branch_viewed: BTreeMap<String, u64>,
+    /// The same of the diff since the review, for as long as the window is open.
+    since_viewed: BTreeMap<String, u64>,
     /// The bookmarks of files not open, by their path in the worktree.
     bookmarks: BTreeMap<String, Vec<u32>>,
     /// Tabs shown in the sidebar under the task (kept.rs), which of their files are gone, and one to show once the tabs of before are open.
@@ -696,6 +698,20 @@ pub struct TaskView {
     /// Parsed diffs of both scopes; the Changes tab shows one of them.
     uncommitted_diff: Vec<DiffFile>,
     branch_diff: Vec<DiffFile>,
+    /// What came since the review was read to (`git::since_review`): the
+    /// commit marked, the commit its diff is from (the mark with what the
+    /// branch took in from its base since), and the diff with its lines, keys
+    /// and single changes.
+    read_to: Option<String>,
+    since_from: Option<String>,
+    since_diff: Vec<DiffFile>,
+    since_lines: Rc<HashMap<String, u32>>,
+    since_keys: Rc<HashMap<String, u64>>,
+    since_hunks: Rc<Vec<git::Hunk>>,
+    /// Read again at the next refresh, whatever else changed: marked anew.
+    since_asked: bool,
+    /// Review again's: Changes turns to Since review once that is read.
+    turn_to_since: bool,
     /// The first changed line of each file, per scope, for "open".
     uncommitted_lines: Rc<HashMap<String, u32>>,
     branch_lines: Rc<HashMap<String, u32>>,
@@ -1011,20 +1027,36 @@ impl TaskView {
         let poll_hint = base_hint.clone();
         let poll = cx.spawn_in(window, async move |this, cx| {
             // The patches shown, by hash: only a new one is parsed.
-            let mut seen = (text_hash(""), text_hash(""));
+            let mut seen = (text_hash(""), text_hash(""), text_hash(""));
             let mut known = git::Known::default();
+            // The commit and the diff's options Since review was read at: it changes with them alone.
+            let mut since_at = String::new();
             loop {
                 let root = poll_root.clone();
                 let picked = poll_base.lock().unwrap().clone();
                 known.base_hint = poll_hint.lock().unwrap().clone();
                 let Ok((open, open_known)) = this.update(cx, |this, cx| this.open_files_known(cx)) else { break };
                 let Ok(light) = this.read_with(cx, |this, _| !this.visible) else { break };
+                // A review's diff since it was read to, in view: when HEAD, its base or the mark moved.
+                let Ok((review, asked)) = this.update(cx, |this, _| (this.review && !light, this.review && !light && std::mem::take(&mut this.since_asked))) else { break };
+                let was_at = since_at.clone();
                 // A remote project's main thread: when its team's file there was last changed.
                 let Ok(team_file) = this.read_with(cx, |this, _| (this.main_thread && crate::hosts::is_remote(&this.root)).then(|| this.root.join(crate::services::FILE))) else { break };
                 let watching = poll_watching.clone();
-                let (read, patch, branch, shared, staged, on_disk, now_seen, now_known, team_stamp) = cx
+                let (read, patch, branch, shared, staged, since, on_disk, now_seen, now_known, team_stamp) = cx
                     .background_spawn(async move {
                         let mut read = git::refresh(&root, picked, light, &mut known);
+                        let base_at = review.then(|| read.info.base.as_deref().and_then(|base| git::commit_of(&root, base))).flatten().unwrap_or_default();
+                        let at = format!("{} {} {base_at}", read.info.last_hash, git::ignore_whitespace());
+                        // Not read (git did not answer): asked again at the next refresh.
+                        let since = (review && (asked || at != was_at)).then(|| match (!read.failed).then(|| git::since_review(&root, read.info.base.as_deref()).ok()).flatten() {
+                            Some(Some(since)) => Some((at, Some((since.mark, since.from)), parse_patch(since.patch, &mut seen.2))),
+                            Some(None) => {
+                                seen.2 = text_hash("");
+                                Some((at, None, None))
+                            }
+                            None => None,
+                        });
                         // Here, not on the UI thread: a call for every directory that came or went.
                         watching.lock().unwrap().sync(std::mem::take(&mut read.watch));
                         // None of them when the patches are those of the refresh before.
@@ -1052,12 +1084,23 @@ impl TaskView {
                             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(None),
                             Err(_) => None,
                         });
-                        (read, patch, branch, shared, staged, changed_on_disk(open_known), seen, known, team_stamp)
+                        (read, patch, branch, shared, staged, since, changed_on_disk(open_known), seen, known, team_stamp)
                     })
                     .await;
                 let git::Refreshed { files, ignored, info, states, base, stashes, failed, light, made_of, .. } = read;
                 known = now_known;
                 seen = now_seen;
+                let since = match since {
+                    Some(Some((at, mark, parsed))) => {
+                        since_at = at;
+                        Some((mark, parsed))
+                    }
+                    Some(None) => {
+                        let _ = this.update(cx, |this, _| this.since_asked = true);
+                        None
+                    }
+                    None => None,
+                };
                 let applied = this.update_in(cx, |this, window, cx| {
                     // Known before and changed since: read again (the first is read with the project).
                     if team_stamp.is_some() && this.team_stamp.is_some() && this.team_stamp != team_stamp {
@@ -1111,6 +1154,9 @@ impl TaskView {
                         });
                     }
                     this.apply_branch_patch(base, branch, shared, cx);
+                    if let Some((mark, parsed)) = since {
+                        this.apply_since(mark, parsed, cx);
+                    }
                     this.apply_files(files, cx);
                     if let Some(ignored) = ignored {
                         this.apply_ignored(ignored, cx);
@@ -1178,6 +1224,7 @@ impl TaskView {
             commit_key: None,
             viewed: BTreeMap::new(),
             branch_viewed: BTreeMap::new(),
+            since_viewed: BTreeMap::new(),
             bookmarks: BTreeMap::new(),
             kept: Vec::new(),
             results_since: ideae_core::cut::now(),
@@ -1216,6 +1263,14 @@ impl TaskView {
             files: Vec::new(),
             uncommitted_diff: Vec::new(),
             branch_diff: Vec::new(),
+            read_to: None,
+            since_from: None,
+            since_diff: Vec::new(),
+            since_lines: Rc::default(),
+            since_keys: Rc::default(),
+            since_hunks: Rc::default(),
+            since_asked: true,
+            turn_to_since: false,
             uncommitted_lines: Rc::default(),
             branch_lines: Rc::default(),
             uncommitted_keys: Rc::default(),
@@ -4624,6 +4679,153 @@ mod review_push_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A review marked read: what the branch gets after is Since review in
+    /// Changes, that and nothing of before.
+    #[gpui_kit::test]
+    fn what_came_since_a_review_is_shown_apart(cx: &mut TestAppContext) {
+        let _one = crate::workspace::variants::tests::ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
+        cx.executor().allow_parking();
+        let dir = std::env::temp_dir().join(format!("ideae-since-review-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sh = |script: &str| assert!(std::process::Command::new("bash").arg("-ec").arg(script).current_dir(&dir).status().unwrap().success(), "{script}");
+        sh("git init -q -b main repo; cd repo; git config user.email t@t; git config user.name t
+            echo one > f.txt; git add f.txt; git commit -qm base; echo two >> f.txt; git commit -qam theirs");
+        let repo = dir.join("repo").canonicalize().unwrap();
+        // SAFETY: set before anything of the app reads them, one window at a time.
+        unsafe {
+            std::env::set_var("IDEAE_STATE", dir.join("state.json"));
+            std::env::set_var("IDEAE_NO_DAEMON", "1");
+        }
+        let saved = State { projects: vec![ProjectState { path: repo.clone(), ..Default::default() }], ..Default::default() };
+        std::fs::write(dir.join("state.json"), serde_json::to_string(&saved).unwrap()).unwrap();
+        crate::state::set_settings(crate::state::Settings { notifications: false, pr_status: false, ..Default::default() });
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            gpui_cn::init(cx);
+            crate::theme::init(cx);
+        });
+        let (handle, workspace) = cx.update(|cx| {
+            let bounds = Bounds { origin: Point::default(), size: size(px(1300.), px(800.)) };
+            let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
+            gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(Vec::new(), Some(None), None, window, cx))).expect("a test window")
+        });
+        cx.update_window(handle.into(), |_, window, cx| workspace.update(cx, |w, cx| w.open_main(0, window, cx))).unwrap();
+        cx.run_until_parked();
+        let task: Entity<TaskView> = workspace.update(cx, |w, _| w.active_view().expect("the checkout in view"));
+        cx.update_window(handle.into(), |_, window, cx| {
+            task.update(cx, |t, cx| {
+                t.set_as_review(true, cx);
+                t.show_tab(|k| matches!(k, super::TabKind::Changes), window, cx);
+            })
+        })
+        .unwrap();
+        let wait = |cx: &mut TestAppContext, what: &str, done: &dyn Fn(&mut TestAppContext) -> bool| {
+            for _ in 0..1000 {
+                cx.run_until_parked();
+                if done(cx) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                cx.executor().advance_clock(std::time::Duration::from_millis(10));
+            }
+            panic!("waited in vain for {what}");
+        };
+        let changes = task.read_with(cx, |t, _| t.changes.clone());
+        wait(cx, "Mark reviewed offered", &|cx| changes.read_with(cx, |c, _| c.review_task));
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("scope-since").is_none(), "never marked: no Since review");
+            window.click("mark-reviewed", cx);
+        })
+        .unwrap();
+        let head = |sh_dir: &std::path::Path| String::from_utf8(std::process::Command::new("git").args(["rev-parse", "HEAD"]).current_dir(sh_dir).output().unwrap().stdout).unwrap().trim().to_string();
+        let read_to = head(&repo);
+        wait(cx, "marked", &|cx| task.read_with(cx, |t, _| t.read_to.as_deref() == Some(read_to.as_str())));
+        sh("cd repo; echo new > new.txt; git add new.txt; git commit -qm more");
+        task.read_with(cx, |t, _| { let _ = t.refresh_tx.try_send(()); });
+        wait(cx, "what came since", &|cx| task.read_with(cx, |t, _| t.since_diff.len() == 1));
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click("scope-since", cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        let shown: Vec<String> = changes.read_with(cx, |c, cx| c.diff.read(cx).files().iter().map(|f| f.path().to_string()).collect());
+        assert_eq!(shown, ["new.txt"], "what came since, not f.txt of before");
+        assert!(changes.read_with(cx, |c, _| c.scope == super::DiffScope::Since));
+        // No review any more: neither Mark reviewed nor Since review, Changes out of it.
+        task.update(cx, |t, cx| t.set_as_review(false, cx));
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("scope-since").is_none() && window.try_find("mark-reviewed").is_none());
+        })
+        .unwrap();
+        assert!(changes.read_with(cx, |c, _| c.scope != super::DiffScope::Since));
+        // A review again: its mark is there still.
+        task.update(cx, |t, cx| t.set_as_review(true, cx));
+        wait(cx, "Since review back", &|cx| changes.read_with(cx, |c, _| c.read_to.is_some()));
+        task.update(cx, |t, cx| t.shut_down(cx));
+        cx.update_window(handle.into(), |_, window, _| window.remove_window()).ok();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A review's first look: Changes on its branch, a tab behind the
+    /// agent's or in the column beside it, the agent in front.
+    #[gpui_kit::test]
+    fn a_review_opens_with_its_changes(cx: &mut TestAppContext) {
+        use crate::task::{TabKind, changes::DiffScope, panes::Pane};
+        use gpui_kit::{Context, Window};
+        let _one = crate::workspace::variants::tests::ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
+        cx.executor().allow_parking();
+        let dir = std::env::temp_dir().join(format!("ideae-review-look-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sh = |script: &str| assert!(std::process::Command::new("bash").arg("-ec").arg(script).current_dir(&dir).status().unwrap().success(), "{script}");
+        sh("git init -q -b main repo; cd repo; git config user.email t@t; git config user.name t; echo one > f.txt; git add f.txt; git commit -qm base");
+        let repo = dir.join("repo").canonicalize().unwrap();
+        // SAFETY: set before anything of the app reads them, one window at a time.
+        unsafe {
+            std::env::set_var("IDEAE_STATE", dir.join("state.json"));
+            std::env::set_var("IDEAE_NO_DAEMON", "1");
+        }
+        let saved = State { projects: vec![ProjectState { path: repo.clone(), ..Default::default() }], ..Default::default() };
+        std::fs::write(dir.join("state.json"), serde_json::to_string(&saved).unwrap()).unwrap();
+        crate::state::set_settings(crate::state::Settings { notifications: false, pr_status: false, ..Default::default() });
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            gpui_cn::init(cx);
+            crate::theme::init(cx);
+        });
+        let (handle, workspace) = cx.update(|cx| {
+            let bounds = Bounds { origin: Point::default(), size: size(px(1300.), px(800.)) };
+            let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
+            gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(Vec::new(), Some(None), None, window, cx))).expect("a test window")
+        });
+        cx.update_window(handle.into(), |_, window, cx| workspace.update(cx, |w, cx| w.open_main(0, window, cx))).unwrap();
+        cx.run_until_parked();
+        let task: Entity<TaskView> = workspace.update(cx, |w, _| w.active_view().expect("the checkout in view"));
+        let act = |cx: &mut TestAppContext, f: &dyn Fn(&mut TaskView, &mut Window, &mut Context<TaskView>)| {
+            cx.update_window(handle.into(), |_, window, cx| task.update(cx, |t, cx| f(t, window, cx))).unwrap();
+            cx.run_until_parked();
+        };
+        // Where Changes is, and whether the tab in front is it.
+        let look = |cx: &mut TestAppContext| {
+            task.read_with(cx, |t, cx| {
+                let changes = t.tabs.iter().find(|tab| matches!(tab.kind, TabKind::Changes)).map(|tab| tab.pane);
+                let front = t.focused_ix().is_some_and(|ix| matches!(t.tabs[ix].kind, TabKind::Changes));
+                (changes, front, t.changes.read(cx).scope == DiffScope::Branch)
+            })
+        };
+        let first = task.read_with(cx, |t, _| t.tabs[0].pane);
+        act(cx, &|t, window, cx| t.lay_out_review(false, window, cx));
+        assert_eq!(look(cx), (Some(first), false, true), "a tab behind the agent's, on the branch");
+        act(cx, &|t, window, cx| t.lay_out_review(true, window, cx));
+        assert_eq!(look(cx), (Some(Pane { right: true, below: false }), false, true), "in the column beside, the agent in front");
+        task.update(cx, |t, cx| t.shut_down(cx));
+        cx.update_window(handle.into(), |_, window, _| window.remove_window()).ok();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 /// The variable a long command is typed from.

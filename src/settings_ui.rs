@@ -634,6 +634,14 @@ fn pages(
                     |s| s.send_new_prompt,
                     |s, v| s.send_new_prompt = v,
                 ))
+                .item(switch(
+                    draft,
+                    "review_changes_beside",
+                    "Review: changes beside the agent",
+                    "A review's task opens with the branch's changes in the column beside its agent, for a wide window. When off, they open as a tab behind the agent's.",
+                    |s| s.review_changes_beside,
+                    |s, v| s.review_changes_beside = v,
+                ))
                 .item({
                     let (read, write) = (draft.clone(), draft.clone());
                     SettingItem::new(

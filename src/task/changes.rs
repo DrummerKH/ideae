@@ -13,13 +13,16 @@ pub enum DiffScope {
     Step,
     /// One commit of the branch's own, against its first parent (by_commit.rs).
     Commit,
+    /// HEAD against the commit a review was read to, with what the branch
+    /// took in from its base since (`git::since_review`): what came since.
+    Since,
 }
 
 impl DiffScope {
     /// A diff of then, not of the worktree: nothing in it is staged, reverted
-    /// or looked up on disk.
+    /// or looked up on disk. Since review's newer side is HEAD.
     pub fn of_then(self) -> bool {
-        matches!(self, DiffScope::Step | DiffScope::Commit)
+        matches!(self, DiffScope::Step | DiffScope::Commit | DiffScope::Since)
     }
 }
 
@@ -29,12 +32,16 @@ pub struct ChangesView {
     pub(super) root: PathBuf,
     pub diff: Entity<DiffState>,
     pub(super) scope: DiffScope,
-    /// File counts for both scopes, and the base branch, for the toggle.
-    pub(super) counts: (usize, usize),
+    /// File counts for the scopes, and the base branch, for the toggle.
+    pub(super) counts: (usize, usize, usize),
     pub(super) base: Option<String>,
     /// The task was out of view and counted its changes alone: the diff is
     /// of before until its refresh in view, drawn faint meanwhile.
     pub(super) outdated: bool,
+    /// The commit a review was read to, short.
+    pub(super) read_to: Option<String>,
+    /// The task is a review: Mark reviewed is offered.
+    pub(super) review_task: bool,
     /// First changed line per file in the diff shown, for "open".
     pub(super) first_lines: Rc<HashMap<String, u32>>,
     /// The single changes of the diff shown: each can be taken back or
@@ -204,9 +211,11 @@ impl ChangesView {
             root,
             diff,
             scope: DiffScope::Uncommitted,
-            counts: (0, 0),
+            counts: (0, 0, 0),
             base: None,
             outdated: false,
+            read_to: None,
+            review_task: false,
             first_lines: Rc::default(),
             selection: None,
             task,
@@ -453,6 +462,27 @@ impl ChangesView {
             .selected(self.scope == DiffScope::Commit)
             .on_click(cx.listener(|this, _, _, cx| this.set_scope(DiffScope::Commit, cx)));
         let base_pick = self.render_base_pick(cx).into_any_element();
+        // What a review's branch got since it was read to.
+        let since = self.read_to.clone().map(|read_to| {
+            Button::new("scope-since")
+                .small()
+                .ghost()
+                .label(format!("Since review ({})", self.counts.2))
+                .tooltip(format!("What the branch got since the review was read to {read_to}, not what it took in from its base"))
+                .selected(self.scope == DiffScope::Since)
+                .on_click(cx.listener(|this, _, _, cx| this.set_scope(DiffScope::Since, cx)))
+        });
+        let mark_reviewed = self.review_task.then(|| {
+            let task = self.task.clone();
+            Button::new("mark-reviewed")
+                .small()
+                .ghost()
+                .label("Mark reviewed")
+                .tooltip("Read to here: Since review shows what comes after this commit")
+                .on_click(move |_, _, cx| {
+                    let _ = task.update(cx, |t, cx| t.mark_reviewed(cx));
+                })
+        });
         // Both named, the one in use lit: one word alone read as a label, not as a switch.
         let modes = [("mode-split", "Split", DiffMode::Split, "Old and new side by side"), ("mode-unified", "Unified", DiffMode::Unified, "Old and new one under the other")].map(|(id, label, to, tip)| {
             Button::new(id).small().ghost().label(label).tooltip(tip).selected(mode == to).on_click(cx.listener(move |this, _, _, cx| {
@@ -537,7 +567,8 @@ impl ChangesView {
                 .px(px(8.))
                 .py(px(2.))
                 .child(files_button("changes-files"))
-                .child(group().child(uncommitted).child(h_flex().child(branch).child(base_pick)).child(by_commit).child(by_step))
+                .child(group().child(uncommitted).child(h_flex().child(branch).child(base_pick)).children(since).child(by_commit).child(by_step))
+                .children(mark_reviewed)
                 .child(group().children(modes))
                 .child(group().child(whitespace_button("changes-whitespace")))
                 // The commands at the end, as far right as the line goes; on a line of their own when it is narrow.
@@ -557,7 +588,8 @@ impl ChangesView {
             .border_b_1()
             .border_color(cx.theme().border)
             .child(files_button("changes-files"))
-            .child(group().child(uncommitted).child(branch).child(base_pick).child(by_commit).child(by_step))
+            .child(group().child(uncommitted).child(branch).child(base_pick).children(since).child(by_commit).child(by_step))
+            .children(mark_reviewed)
             .child(group().children(modes))
             .child(whitespace_button("changes-whitespace"))
             .child(h_flex().ml_auto().gap_1().items_center().children(folds).child(all_viewed).child(hint).children(threads).children(self.render_post_review(request_open)).children(open_at))
@@ -925,6 +957,8 @@ impl ChangesView {
         let commit = (scope == DiffScope::Commit).then_some(self.commit);
         cx.defer(move |cx| {
             let _ = task.update(cx, |task, cx| {
+                // Chosen here: Review again's turn to Since review, not read yet, does not override it.
+                task.turn_to_since = false;
                 task.folded_viewed.clear();
                 task.fold_viewed(&diff, cx);
                 // Its diff read when it is first asked for.
@@ -1214,6 +1248,7 @@ impl Render for ChangesView {
                             DiffScope::Branch => "The branch changes nothing",
                             DiffScope::Step => "No step chosen, or it changed nothing",
                             DiffScope::Commit => "No commit chosen, or it changed nothing",
+                            DiffScope::Since => "Nothing new since the review was read to",
                         })
                 } else {
                     let notes = Rc::new(self.review.clone());

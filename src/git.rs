@@ -327,25 +327,31 @@ fn diff_args() -> Vec<&'static str> {
     args
 }
 
-/// One file's patch with all of the file around its changes, for the diff of
-/// the worktree against `rev`: the lines a diff folds are there to open.
-/// `paths`: a renamed file's both.
+/// One file's patch with all of the file around its changes, for the diff
+/// of `revs` (one: against the worktree; two: between them): the lines a
+/// diff folds are there to open. `paths`: a renamed file's both.
 /// Too large when one side is larger than `WHOLE_FILE_BYTES`; a new file git does not know yet, all of it as added.
-pub fn whole_file_patch(root: &Path, rev: &str, paths: &[&str]) -> Option<Whole> {
+pub fn whole_file_patch(root: &Path, revs: &[&str], paths: &[&str]) -> Option<Whole> {
     let (before, now) = (*paths.first()?, *paths.last()?);
-    let here = crate::hostfs::stat(&root.join(now)).map_or(0, |stat| stat.len);
-    let there = git(root, &["cat-file", "-s", &format!("{rev}:{before}")]).and_then(|size| size.trim().parse::<u64>().ok());
+    let (from, to) = (*revs.first()?, revs.get(1).copied());
+    let size = |rev: &str, path: &str| git(root, &["cat-file", "-s", &format!("{rev}:{path}")]).and_then(|size| size.trim().parse::<u64>().ok());
+    let here = match to {
+        Some(to) => size(to, now).unwrap_or(0),
+        None => crate::hostfs::stat(&root.join(now)).map_or(0, |stat| stat.len),
+    };
+    let there = size(from, before);
     if here.max(there.unwrap_or(0)) > WHOLE_FILE_BYTES {
         return Some(Whole::TooLarge(here.max(there.unwrap_or(0))));
     }
-    // Not at `rev`: perhaps not known to git at all.
-    let untracked = there.is_none() && git(root, &["--literal-pathspecs", "ls-files", "--", now])?.trim().is_empty();
+    // Not at `from`, against the worktree: perhaps not known to git at all.
+    let untracked = to.is_none() && there.is_none() && git(root, &["--literal-pathspecs", "ls-files", "--", now])?.trim().is_empty();
     if untracked {
         let mut patch = String::new();
         new_file_patch(root, now, true, &mut patch);
         return Some(Whole::Patch(patch));
     }
-    let mut args = vec!["--literal-pathspecs", "diff", rev];
+    let mut args = vec!["--literal-pathspecs", "diff"];
+    args.extend_from_slice(revs);
     args.extend(diff_args());
     // After the usual three: the last one counts.
     args.push("--unified=100000000");
@@ -2516,6 +2522,156 @@ pub fn follow_upstream(root: &Path) -> Result<(String, String), String> {
     Ok((old, short("HEAD")?))
 }
 
+/// The name a review's mark is kept under, as a chat's checkpoints are: a ref
+/// of the repository (gc keeps its commit, from any of its worktrees), gone
+/// with the task (`acp::forget_checkpoints`). The branch's name written so
+/// that no two branches share it (`a/b`, `a-b`).
+pub fn reviewed_thread(branch: &str) -> String {
+    format!("reviewed-{}", branch.replace('%', "%25").replace('/', "%2F"))
+}
+
+/// The ref of the review of the branch the worktree is on; none detached.
+fn reviewed_ref(root: &Path) -> Result<Option<String>, String> {
+    // `symbolic-ref -q` says a detached HEAD with an exit of 1 and nothing.
+    let branch = git(root, &["symbolic-ref", "--short", "-q", "HEAD"]).ok_or("git did not answer")?;
+    let branch = branch.trim();
+    Ok((!branch.is_empty()).then(|| mark_ref(branch)))
+}
+
+fn mark_ref(branch: &str) -> String {
+    format!("refs/ideae/checkpoints/{}/mark", reviewed_thread(branch))
+}
+
+/// The commit a review was read to: None where it was never marked.
+/// `git` says a ref missing with an exit of 1 and nothing.
+fn reviewed_mark(root: &Path) -> Result<Option<String>, String> {
+    let Some(name) = reviewed_ref(root)? else { return Ok(None) };
+    let mark = git(root, &["rev-parse", "-q", "--verify", &format!("{name}^{{commit}}")]).ok_or("git did not answer")?;
+    Ok(Some(mark.trim().to_string()).filter(|mark| !mark.is_empty()))
+}
+
+/// What a review's branch got since it was read to: the commit marked, what
+/// the diff is from (a commit or a tree), and the diff to HEAD. That is the
+/// mark with what the branch took in from its base since (merged in, or
+/// rebased onto) merged into it: that is not of the branch.
+#[derive(Debug, PartialEq)]
+pub struct SinceReview {
+    pub mark: String,
+    pub from: String,
+    pub patch: String,
+}
+
+/// What came since the review was read to; None where it was never marked.
+pub fn since_review(root: &Path, base: Option<&str>) -> Result<Option<SinceReview>, String> {
+    let Some(mark) = reviewed_mark(root)? else { return Ok(None) };
+    let from = with_taken_in(root, &mark, base);
+    let mut args = vec!["diff", from.as_str(), "HEAD"];
+    args.extend(diff_args());
+    let patch = without_huge_files(git(root, &args).ok_or("git did not answer")?);
+    Ok(Some(SinceReview { mark, from, patch }))
+}
+
+/// The commit `rev` names, None where there is none.
+pub fn commit_of(root: &Path, rev: &str) -> Option<String> {
+    if rev.starts_with('-') {
+        return None;
+    }
+    git(root, &["rev-parse", "--verify", "-q", &format!("{rev}^{{commit}}")]).map(|hash| hash.trim().to_string()).filter(|hash| !hash.is_empty())
+}
+
+/// The most merges since the mark looked at, the latest: a branch merged into
+/// that often is read as its line shows it.
+const MERGES_LOOKED_AT: usize = 12;
+
+/// `mark` with what the branch took in from `base` since merged into it: the
+/// commit of the base it now starts from (merged in, or rebased onto) and
+/// those of the base its own line merged since. The base's are those on its
+/// own line (first parents), not a branch it merged; and not one holding the
+/// branch's own work after the mark or HEAD itself (the request merged,
+/// fast-forwarded): then what the base got later shows as the branch's.
+/// Another branch merged in is the branch's, as its request shows it. The
+/// tree git's merge writes, on no branch (gc takes it); `mark` itself where
+/// nothing was taken in, there is no base, or git merges only in a worktree
+/// (before 2.38). A conflict stays in it as git leaves it in a file, its
+/// resolution then shown as what changed.
+fn with_taken_in(root: &Path, mark: &str, base: Option<&str>) -> String {
+    let Some(base) = base.filter(|base| !base.starts_with('-')) else { return mark.to_string() };
+    let is_ancestor = |older: &str, newer: &str| run(root, "git", &["merge-base", "--is-ancestor", older, newer]).is_ok();
+    let lines = |out: Option<String>| out.map(|out| out.lines().map(str::to_string).filter(|line| !line.is_empty()).collect::<Vec<_>>()).unwrap_or_default();
+    // The base's own line since the mark: what it got, not what it merged.
+    let of_base: std::collections::HashSet<String> = lines(git(root, &["rev-list", "--first-parent", base, &format!("^{mark}")])).into_iter().collect();
+    if of_base.is_empty() {
+        return mark.to_string();
+    }
+    let on_its_line = is_ancestor(mark, "HEAD");
+    let since = format!("{mark}..HEAD");
+    // The branch's first commit after the mark: a commit holding it holds the branch's own work.
+    let first_own = if on_its_line { lines(git(root, &["rev-list", "--first-parent", "--reverse", &since])).into_iter().next() } else { None };
+    let mut taken: Vec<String> = fork_of(root, base).into_iter().collect();
+    if on_its_line {
+        let merges = lines(git(root, &["rev-list", "--first-parent", "--merges", "--parents", &since]));
+        taken.extend(merges.iter().take(MERGES_LOOKED_AT).flat_map(|line| line.split_whitespace().skip(2).map(str::to_string)));
+    }
+    taken.retain(|commit| of_base.contains(commit) && !is_ancestor("HEAD", commit) && !first_own.as_deref().is_some_and(|own| is_ancestor(own, commit)));
+    taken.dedup();
+    // The latest of them: one holds another as the base moved on.
+    if taken.len() > 1 {
+        let mut args = vec!["merge-base", "--independent"];
+        args.extend(taken.iter().map(String::as_str));
+        let independent = lines(git(root, &args));
+        if !independent.is_empty() {
+            taken = independent;
+        }
+    }
+    let (mut from, last) = (mark.to_string(), taken.len());
+    for (n, commit) in taken.into_iter().enumerate() {
+        // Exit 1 is a conflict, its tree written all the same.
+        let Some(tree) = lines(git(root, &["merge-tree", "--write-tree", &from, &commit])).into_iter().next() else { break };
+        // A diff is from a tree as well: a commit of git's own only for a merge after it, which needs one.
+        if n + 1 == last {
+            return tree;
+        }
+        let made = ["-c", "user.name=ideae", "-c", "user.email=ideae", "commit-tree", &tree, "-p", &from, "-p", &commit, "-m", "since review"];
+        let Some(merged) = lines(git(root, &made)).into_iter().next() else { break };
+        from = merged;
+    }
+    from
+}
+
+/// A review's mark following its branch to its new name.
+pub fn rename_review_mark(root: &Path, old: &str, new: &str) {
+    let (old, new) = (mark_ref(old), mark_ref(new));
+    if old != new
+        && let Some(commit) = commit_of(root, &old)
+        && git(root, &["update-ref", &new, &commit]).is_some()
+    {
+        let _ = git(root, &["update-ref", "-d", &old]);
+    }
+}
+
+/// The base a task is compared with (`origin/main`, a request's) as origin has it now, on its host for a
+/// remote one.
+pub fn fetch_named_base(root: &Path, base: &str) -> Result<(), String> {
+    let name = base.trim().trim_start_matches("origin/");
+    if name.is_empty() || name.starts_with('-') {
+        return Ok(());
+    }
+    let refspec = format!("+refs/heads/{name}:refs/remotes/origin/{name}");
+    let args = ["fetch", "--quiet", "--no-auto-maintenance", "origin", &refspec];
+    if crate::hosts::is_remote(root) { git_status(root, &args).map(|_| ()) } else { fetch_quietly(root, &args) }
+}
+
+/// Marks the review of the worktree's branch read to `rev`; `if_none`: only
+/// where it was never marked.
+pub fn mark_reviewed(root: &Path, rev: &str, if_none: bool) -> Result<(), String> {
+    let name = reviewed_ref(root)?.ok_or("no branch to mark")?;
+    if if_none && reviewed_mark(root)?.is_some() {
+        return Ok(());
+    }
+    let commit = run(root, "git", &["rev-parse", "--verify", &format!("{rev}^{{commit}}")])?.trim().to_string();
+    run(root, "git", &["update-ref", &name, &commit]).map(|_| ())
+}
+
 pub fn fetch(root: &Path) -> Result<String, String> {
     run(root, "git", &["fetch", "--prune"]).map(|out| if out.is_empty() { "Fetched".into() } else { out })
 }
@@ -2876,10 +3032,10 @@ diff --git a/ünï code.rs b/ünï code.rs\n--- a/ünï code.rs\n+++ b/ünï cod
         // Large as it was committed, small now: the committed side's size is what is too large.
         std::fs::write(dir.join("big.json"), "]\n").unwrap();
         std::fs::write(dir.join("new.rs"), "one\ntwo\n").unwrap();
-        let Some(super::Whole::Patch(patch)) = super::whole_file_patch(&dir, "HEAD", &["a.rs"]) else { panic!("a.rs whole") };
+        let Some(super::Whole::Patch(patch)) = super::whole_file_patch(&dir, &["HEAD"], &["a.rs"]) else { panic!("a.rs whole") };
         assert!(patch.contains("\n 1\n") && patch.contains("\n 40\n") && patch.contains("+twenty"), "{patch}");
-        assert!(matches!(super::whole_file_patch(&dir, "HEAD", &["big.json"]), Some(super::Whole::TooLarge(bytes)) if bytes > super::WHOLE_FILE_BYTES));
-        let Some(super::Whole::Patch(patch)) = super::whole_file_patch(&dir, "HEAD", &["new.rs"]) else { panic!("new.rs whole") };
+        assert!(matches!(super::whole_file_patch(&dir, &["HEAD"], &["big.json"]), Some(super::Whole::TooLarge(bytes)) if bytes > super::WHOLE_FILE_BYTES));
+        let Some(super::Whole::Patch(patch)) = super::whole_file_patch(&dir, &["HEAD"], &["new.rs"]) else { panic!("new.rs whole") };
         assert!(patch.contains("+one\n+two\n"), "{patch}");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -3100,6 +3256,53 @@ mod pull_tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    /// A review read to a commit: what came since is the diff after it, the
+    /// mark the branch's, a ref of the repository, kept through a force-push
+    /// that dropped the commit and following a rename of the branch.
+    #[test]
+    fn a_review_is_read_to_its_mark() {
+        let base = setup("since-review");
+        let b = base.join("b");
+        let at = |rev: &str| super::git(&b, &["rev-parse", rev]).map(|h| h.trim().to_string());
+        let files = |patch: &str| patch.lines().filter_map(|l| l.strip_prefix("+++ b/")).map(str::to_string).collect::<Vec<_>>();
+        let since_review = |root: &Path| super::since_review(root, Some("origin/main")).map(|since| since.map(|s| (s.mark, s.patch)));
+        sh(&b, "cd ../a; git checkout -q -b DEV-5; echo one > one.txt; git add .; git commit -qm one; git push -q origin DEV-5 2>/dev/null
+            cd ../b; git fetch -q; git checkout -q --track origin/DEV-5");
+        assert_eq!(since_review(&b), Ok(None), "never marked");
+        // Review again's: where there is none, the commit the branch was on.
+        super::mark_reviewed(&b, "HEAD", true).unwrap();
+        let read_to = at("HEAD");
+        assert_eq!(since_review(&b).map(|since| since.map(|(mark, patch)| (Some(mark), patch.is_empty()))), Ok(Some((read_to.clone(), true))), "nothing new");
+        sh(&b, "cd ../a; echo two > two.txt; git add .; git commit -qm two; git push -q origin DEV-5 2>/dev/null");
+        super::follow_upstream(&b).unwrap();
+        let (_, patch) = since_review(&b).unwrap().unwrap();
+        assert_eq!(files(&patch), ["two.txt"], "what came, not the branch's first commit");
+        // Marked only where it was not: Review again leaves a mark there is.
+        super::mark_reviewed(&b, "HEAD", true).unwrap();
+        assert_eq!(since_review(&b).unwrap().map(|(mark, _)| Some(mark)), Some(read_to.clone()));
+        // The branch's: a worktree on no branch has none.
+        sh(&b, "git worktree add -q ../w HEAD 2>/dev/null");
+        assert_eq!(since_review(&base.join("w")), Ok(None), "the mark is the branch's");
+        // Of the repository, not of the worktree: a gc from another one keeps its commit.
+        assert!(super::git(&b, &["for-each-ref", "--format=%(refname)", "refs/ideae/checkpoints/reviewed-DEV-5/"]).is_some_and(|refs| refs.trim() == "refs/ideae/checkpoints/reviewed-DEV-5/mark"));
+        // Each branch a name of its own: none shared by `a/b` and `a-b`.
+        let names: std::collections::HashSet<String> = ["a/b", "a-b", "a%2Fb", "a%b"].into_iter().map(super::reviewed_thread).collect();
+        assert_eq!(names.len(), 4);
+        // Amended and force-pushed: the commit read to is kept, what changed since is told.
+        sh(&b, "cd ../a; git reset -q --hard HEAD~1; echo ONE > one.txt; git commit -q --amend -am one; git push -q -f origin DEV-5 2>/dev/null");
+        super::follow_upstream(&b).unwrap();
+        let (mark, patch) = since_review(&b).unwrap().unwrap();
+        assert_eq!((Some(mark), files(&patch)), (read_to, vec!["one.txt".to_string()]), "the old commit kept by the mark");
+        super::mark_reviewed(&b, "HEAD", false).unwrap();
+        assert!(since_review(&b).unwrap().is_some_and(|(mark, patch)| Some(mark) == at("HEAD") && patch.is_empty()), "read to here");
+        // The branch renamed, its mark with it.
+        sh(&b, "git branch -m DEV-5 DEV-5_renamed");
+        assert_eq!(since_review(&b), Ok(None), "a name of its own");
+        super::rename_review_mark(&b, "DEV-5", "DEV-5_renamed");
+        assert_eq!(since_review(&b).unwrap().map(|(mark, _)| Some(mark)), Some(at("HEAD")), "followed");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     /// A task's branch is compared with another task's first: those come
     /// before the newer branches no task is on, its own and the checkout's
     /// are not among them; a branch deleted is no commit any more.
@@ -3119,6 +3322,79 @@ mod pull_tests {
         // Typed so, an option: nothing asked of git.
         assert!(!super::is_commit(&b, "--independent") && super::fork_of(&b, "--independent").is_none() && super::fork_of(&b, "main").is_some());
         assert_eq!(super::bases(&base.join("one")).0, Vec::<String>::new());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// What the branch's own line got after the mark is since, even merged in: a co-author's commit a merge-pull
+    /// brought, and all of it once the base holds the branch (the request merged).
+    #[test]
+    fn the_branch_s_own_merged_in_is_since() {
+        let base = setup("since-own-merge");
+        let b = base.join("b");
+        let files = |patch: &str| patch.lines().filter_map(|l| l.strip_prefix("+++ b/")).map(str::to_string).collect::<Vec<_>>();
+        let since = |b: &Path| files(&super::since_review(b, Some("origin/main")).unwrap().unwrap().patch);
+        sh(&b, "git checkout -q -b DEV-7; echo mine > mine.txt; git add .; git commit -qm mine; git push -q -u origin DEV-7 2>/dev/null");
+        super::mark_reviewed(&b, "HEAD", true).unwrap();
+        sh(&b, "cd ../a; git fetch -q; git checkout -q --track origin/DEV-7; echo co > co.txt; git add .; git commit -qm co; git push -q origin DEV-7 2>/dev/null
+            cd ../b; echo local > local.txt; git add .; git commit -qm local; git pull -q --no-rebase --no-edit origin DEV-7 2>/dev/null; git push -q origin DEV-7 2>/dev/null");
+        assert_eq!(since(&b), ["co.txt", "local.txt"], "a merge-pull's: the branch's own");
+        sh(&b, "cd ../a; git checkout -q main; git pull -q origin DEV-7 2>/dev/null; git push -q origin main 2>/dev/null; cd ../b; git fetch -q");
+        assert_eq!(since(&b), ["co.txt", "local.txt"], "the base holding the branch");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Its request merged as it was read and the branch gone on, the base merged back in: what the base got since
+    /// is the base's.
+    #[test]
+    fn a_base_that_took_the_branch_at_the_mark_is_left_out() {
+        let base = setup("since-taken-back");
+        let b = base.join("b");
+        let files = |patch: &str| patch.lines().filter_map(|l| l.strip_prefix("+++ b/")).map(str::to_string).collect::<Vec<_>>();
+        sh(&b, "git checkout -q -b DEV-8; echo mine > mine.txt; git add .; git commit -qm mine; git push -q -u origin DEV-8 2>/dev/null");
+        super::mark_reviewed(&b, "HEAD", true).unwrap();
+        sh(&b, "cd ../a; git fetch -q; git merge -q --no-edit origin/DEV-8; echo later > later.txt; git add .; git commit -qm later; git push -q origin main 2>/dev/null
+            cd ../b; echo next > next.txt; git add .; git commit -qm next; git fetch -q; git merge -q --no-edit origin/main");
+        assert_eq!(files(&super::since_review(&b, Some("origin/main")).unwrap().unwrap().patch), ["next.txt"]);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// What came since a review is the branch's own: what its base brought
+    /// (merged in or rebased onto) is not; another branch merged in is, and
+    /// how a conflict of a merge was resolved.
+    #[test]
+    fn what_a_branch_took_in_is_not_what_came_since() {
+        let base = setup("since-taken-in");
+        let b = base.join("b");
+        let files = |patch: &str| patch.lines().filter_map(|l| l.strip_prefix("+++ b/")).map(str::to_string).collect::<Vec<_>>();
+        let since = |b: &Path| files(&super::since_review(b, Some("origin/main")).unwrap().unwrap().patch);
+        sh(&b, "git checkout -q -b DEV-6; echo mine > mine.txt; sed -i.bak 1s/one/ONE/ f.txt; rm f.txt.bak; git commit -qam f; git add .; git commit -qm mine");
+        super::mark_reviewed(&b, "HEAD", true).unwrap();
+        let mark = super::git(&b, &["rev-parse", "HEAD"]).unwrap().trim().to_string();
+        sh(&b, "cd ../a; echo theirs > theirs.txt; git add .; git commit -qm theirs; git push -q origin main
+            cd ../b; git fetch -q; git merge -q --no-edit origin/main; echo more >> mine.txt; git commit -qam more");
+        assert_eq!(since(&b), ["mine.txt"], "main merged in is main's");
+        // A file opened whole there is read from the same commit: main's lines are not the branch's either.
+        let from = super::since_review(&b, Some("origin/main")).unwrap().unwrap().from;
+        let whole = |from: &str| match super::whole_file_patch(&b, &[from, "HEAD"], &["theirs.txt"]) {
+            Some(super::Whole::Patch(patch)) => patch,
+            _ => panic!("theirs.txt whole"),
+        };
+        assert!(!whole(&from).contains("+theirs") && whole(&mark).contains("+theirs"));
+        assert_eq!(super::git(&b, &["cat-file", "-t", &from]).unwrap().trim(), "tree", "no commit of git's own made for it");
+        sh(&b, "git checkout -q -b other origin/main; echo other > other.txt; git add .; git commit -qm other; git checkout -q DEV-6; git merge -q --no-edit other");
+        assert_eq!(since(&b), ["mine.txt", "other.txt"], "another branch merged in is the branch's, as its request shows it");
+        assert_eq!(files(&super::since_review(&b, None).unwrap().unwrap().patch), ["mine.txt", "other.txt", "theirs.txt"], "no base: all of it after the mark");
+        sh(&b, "cd ../a; sed -i.bak 1s/one/uno/ f.txt; rm f.txt.bak; git commit -qam uno; git push -q origin main
+            cd ../b; git fetch -q; git merge -q --no-edit origin/main >/dev/null || true; printf 'ONE uno\\ntwo\\nthree\\n' > f.txt; git add f.txt; git commit -qm resolved");
+        assert_eq!(since(&b), ["f.txt", "mine.txt", "other.txt"], "a conflict's resolution is the branch's");
+        sh(&b, &format!("cd ../a; echo later > later.txt; git add .; git commit -qm later; git push -q origin main
+            cd ../b; git fetch -q; git reset -q --hard {mark}; git rebase -q origin/main 2>/dev/null || (printf 'ONE uno\\ntwo\\nthree\\n' > f.txt; git add f.txt; GIT_EDITOR=true git rebase --continue >/dev/null)
+            echo again >> mine.txt; git commit -qam again"));
+        assert!(!super::git(&b, &["log", "--format=%H"]).unwrap().contains(&mark), "rebased: the mark is not of the branch any more");
+        assert_eq!(since(&b), ["f.txt", "mine.txt"], "rebased onto main: main's files are not the branch's");
+        // Taken into main as it is (fast-forward): its own are still there, main's of then with them.
+        sh(&b, "git push -q origin HEAD:main 2>/dev/null; git fetch -q");
+        assert!(since(&b).contains(&"mine.txt".to_string()), "not nothing");
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -4790,9 +5066,10 @@ pub fn remove_task_worktree(repo: &Path, path: &Path, branch: &str, unlock: bool
     for thread in threads {
         crate::acp::forget_checkpoints(repo, &thread);
     }
-    // And its plan's steps (task/steps.rs).
+    // And its plan's steps (task/steps.rs), and how far its review was read.
     if named {
         crate::acp::forget_checkpoints(repo, &crate::task::steps::thread(branch));
+        crate::acp::forget_checkpoints(repo, &reviewed_thread(branch));
     }
     // So do its browser's logins.
     crate::browser::forget(path);

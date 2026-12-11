@@ -197,7 +197,6 @@ impl Workspace {
                 }))
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
-                let Some((pi, ti)) = this.find(&placeholder) else { return };
                 match made {
                     Ok((info, dir, branch)) => {
                         let prompt = if prompt.trim().is_empty() {
@@ -206,10 +205,10 @@ impl Workspace {
                         } else {
                             prompt
                         };
-                        let t = &mut this.projects[pi].tasks[ti];
-                        t.path = dir.clone();
+                        let Some(t) = this.move_made_task(&placeholder, &dir) else { return };
                         t.branch = branch;
-                        t.title = format!("#{number} {}", info.title);
+                        // Its number is in its link, shown under it.
+                        t.title = if info.title.trim().is_empty() { format!("#{number}") } else { info.title.trim().to_string() };
                         t.busy = None;
                         t.prompt = prompt.clone();
                         t.pr = Some(info.pr.clone());
@@ -222,6 +221,7 @@ impl Workspace {
                         }
                     }
                     Err(e) => {
+                        let Some((pi, ti)) = this.find(&placeholder) else { return };
                         this.projects[pi].tasks.remove(ti);
                         window.push_notification(Notification::error(e).title(format!("Could not open #{number}")), cx);
                     }
@@ -231,6 +231,22 @@ impl Workspace {
             });
         })
         .detach();
+    }
+
+    /// The task made at `placeholder`, moved to its worktree at `dir`. The
+    /// worktree is there before this hears so: the list's look at git may
+    /// have made a row of it meanwhile, which the task takes the place of.
+    /// Two rows of one path would be one in the store, whichever it kept,
+    /// the made one's title, review mark and prompt lost.
+    pub(super) fn move_made_task(&mut self, placeholder: &std::path::Path, dir: &std::path::Path) -> Option<&mut super::TaskEntry> {
+        self.find(placeholder)?;
+        for p in &mut self.projects {
+            p.tasks.retain(|t| t.path != dir || t.view.is_some() || t.busy.is_some());
+        }
+        let (pi, ti) = self.find(placeholder)?;
+        let t = &mut self.projects[pi].tasks[ti];
+        t.path = dir.to_path_buf();
+        Some(t)
     }
 
     /// A ticket asked for from outside the window (`ideae ticket DEV-1`,

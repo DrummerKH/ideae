@@ -232,7 +232,16 @@ impl Workspace {
                             view.update(cx, |t, cx| t.take_work(review, viewed, bookmarks, cx));
                         }
                     }
+                    let was_review = self.projects[pi].tasks[ti].review;
                     self.projects[pi].tasks[ti].take_saved(&theirs);
+                    // Marked a review there, or the mark taken off: its view's Push and Changes follow.
+                    let t = &self.projects[pi].tasks[ti];
+                    if t.review != was_review
+                        && let Some(view) = t.view.clone()
+                    {
+                        let review = t.review;
+                        view.update(cx, |v, cx| v.set_as_review(review, cx));
+                    }
                 }
                 Err(e) => eprintln!("ideae: a task changed elsewhere not taken in: {e}"),
             }

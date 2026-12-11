@@ -1588,6 +1588,8 @@ impl Workspace {
         // thread never opened is paused until then.
         let slept = session.tabs.iter().any(|tab| tab.kind == "slept-agent");
         let start = session.agent_runs() && !(main && session.tabs.is_empty());
+        // Never shown yet: a review's first look is laid out for it.
+        let first_look = review && session.tabs.is_empty();
         let view = cx.new(|cx| {
             let mut t = TaskView::new(root, branch, launch, start, socket, slot, links, window, cx);
             // Put to sleep in the last run: it resumes when the task is shown.
@@ -1614,6 +1616,10 @@ impl Workspace {
             t
         });
         cx.subscribe_in(&view, window, |this, view, event: &TaskEvent, window, cx| this.on_task_event(view, event, window, cx)).detach();
+        if first_look {
+            let beside = state::settings().review_changes_beside;
+            view.update(cx, |t, cx| t.lay_out_review(beside, window, cx));
+        }
         let entry = self.entry_mut(path)?;
         entry.view = Some(view.clone());
         // Come back while nobody looked: what a restore does on the spot.
@@ -2167,6 +2173,20 @@ impl Workspace {
     /// One of the tasks of the last run, its view still to be made.
     pub(crate) fn coming_back(&self, path: &Path) -> bool {
         self.restoring.iter().any(|p| p == path)
+    }
+
+    /// A task marked a review by hand, or not one any more: one made outside
+    /// Review… is a colleague's branch too. Push then asks first, and Review
+    /// again and Mark reviewed are offered.
+    pub fn toggle_review(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let Some(entry) = self.entry_mut(path) else { return };
+        entry.review = !entry.review;
+        let (review, view) = (entry.review, entry.view.clone());
+        if let Some(view) = view {
+            view.update(cx, |t, cx| t.set_as_review(review, cx));
+        }
+        self.save_later(cx);
+        cx.notify();
     }
 
     pub fn toggle_star(&mut self, path: &Path, cx: &mut Context<Self>) {
@@ -3112,6 +3132,7 @@ impl Workspace {
                         let side = sides.remove(&wt.path);
                         match p.tasks.iter_mut().find(|t| t.path == wt.path) {
                             Some(t) => {
+                                let was = t.branch.clone();
                                 match heads.remove(&wt.path).filter(|_| t.owns_branch()) {
                                     Some((head, grew)) => {
                                         if grew {
@@ -3123,6 +3144,11 @@ impl Workspace {
                                         t.branch = wt.branch.clone();
                                         t.head = None;
                                     }
+                                }
+                                // Renamed: how far its review was read goes with the name.
+                                if !was.is_empty() && !t.branch.is_empty() && was != t.branch {
+                                    let (path, new) = (t.path.clone(), t.branch.clone());
+                                    cx.background_spawn(async move { git::rename_review_mark(&path, &was, &new) }).detach();
                                 }
                                 if let Some(view) = t.view.clone() {
                                     let (own, off) = (t.branch.clone(), t.head.as_ref().and_then(|h| h.off(&t.branch)));
@@ -4452,6 +4478,70 @@ mod in_the_way_tests {
     use super::{TaskEntry, Workspace};
     use crate::state::{ProjectState, State};
     use gpui_kit::{AppContext as _, Bounds, Point, TestAppContext, WindowBounds, WindowOptions, px, size};
+
+    /// A request's task is made at a placeholder and moved to its worktree
+    /// once that is there; the list's look at git found the worktree
+    /// meanwhile and made a row of it. The made task takes that row's place:
+    /// one row of the path, with its title and its review mark.
+    #[gpui_kit::test]
+    fn a_request_s_task_takes_the_row_git_found_meanwhile(cx: &mut TestAppContext) {
+        let _one = super::variants::tests::ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("ideae-found-meanwhile-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let ok = std::process::Command::new("bash")
+            .arg("-ec")
+            .arg("git init -q -b main repo; cd repo; git config user.email t@t; git config user.name t; echo one > f.txt; git add f.txt; git commit -qm base")
+            .current_dir(&dir)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok);
+        let repo = dir.join("repo").canonicalize().unwrap();
+        // SAFETY: set before anything of the app reads them, one window at a time.
+        unsafe {
+            std::env::set_var("IDEAE_STATE", dir.join("state.json"));
+            std::env::set_var("IDEAE_NO_DAEMON", "1");
+        }
+        let saved = State { projects: vec![ProjectState { path: repo.clone(), ..Default::default() }], ..Default::default() };
+        std::fs::write(dir.join("state.json"), serde_json::to_string(&saved).unwrap()).unwrap();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            gpui_cn::init(cx);
+            crate::theme::init(cx);
+        });
+        let (handle, workspace) = cx.update(|cx| {
+            let bounds = Bounds { origin: Point::default(), size: size(px(1000.), px(700.)) };
+            let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
+            gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(Vec::new(), Some(None), None, window, cx))).expect("a test window")
+        });
+        cx.run_until_parked();
+        let placeholder = crate::git::task_worktree_dir(&repo, "request-7.making-1");
+        let path = crate::git::task_worktree_dir(&repo, "DEV-7");
+        workspace.update(cx, |w, _| {
+            w.projects[0].tasks.push(TaskEntry { path: placeholder.clone(), title: "#7".into(), review: true, busy: Some("fetching #7…".into()), ..Default::default() })
+        });
+        // Its worktree made, and the list's look at git before the task hears of it.
+        let made = std::process::Command::new("git").arg("-C").arg(&repo).args(["worktree", "add", "-q", "-b", "DEV-7"]).arg(&path).status().unwrap().success();
+        assert!(made);
+        cx.update_window(handle.into(), |_, window, cx| workspace.update(cx, |w, cx| w.sync_worktrees(window, cx))).unwrap();
+        cx.run_until_parked();
+        let at_path = |cx: &mut TestAppContext| workspace.update(cx, |w, _| w.projects[0].tasks.iter().filter(|t| t.path == path).map(|t| (t.title.clone(), t.review)).collect::<Vec<_>>());
+        assert_eq!(at_path(cx), [(String::new(), false)], "the row git's look made");
+        // Made: as create_request_task moves its task there.
+        workspace.update(cx, |w, _| {
+            let t = w.move_made_task(&placeholder, &path).expect("the task being made");
+            t.title = "Fix it".into();
+            t.busy = None;
+        });
+        assert_eq!(at_path(cx), [("Fix it".to_string(), true)], "one row, the made task's");
+        // The mark taken off by hand, and put back.
+        workspace.update(cx, |w, cx| w.toggle_review(&path, cx));
+        assert_eq!(at_path(cx), [("Fix it".to_string(), false)]);
+        workspace.update(cx, |w, cx| w.toggle_review(&path, cx));
+        assert_eq!(at_path(cx), [("Fix it".to_string(), true)]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// A task already on the branch a new one would make keeps its row: the
     /// new one is refused before git. One git fails takes only its own row,

@@ -157,6 +157,22 @@ impl TaskView {
         cx.notify();
     }
 
+    /// A review's first look: Changes on its branch, in the column beside
+    /// the agent's tab or a tab behind it in its pane; the agent in front.
+    pub(crate) fn lay_out_review(&mut self, beside: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.turn_changes_to(DiffScope::Branch, cx);
+        let Some(agent) = self.tabs.iter().position(|t| t.agent == Some(Who::Main)).or_else(|| self.focused_ix()) else { return };
+        let (agent, at) = (self.tabs[agent].id, self.tabs[agent].pane);
+        self.show_tab(|k| matches!(k, TabKind::Changes), window, cx);
+        let to = if beside { Pane { right: !at.right, below: false } } else { at };
+        if let Some(ix) = self.tabs.iter().position(|t| matches!(t.kind, TabKind::Changes)).filter(|&ix| self.tabs[ix].pane != to) {
+            self.move_to(ix, to, window, cx);
+        }
+        if let Some(ix) = self.ix_of(agent) {
+            self.activate(ix, window, cx);
+        }
+    }
+
     /// Where the menu of tab `ix` can move it: the other panes there are,
     /// and those its move opens: a lower pane under an upper one, the right
     /// column. Not one its own pane would close for, coming to the same.

@@ -72,19 +72,20 @@ struct Told {
     branches: Option<Vec<OriginBranch>>,
     /// origin's default branch: none to review.
     base: Option<String>,
-    /// The rows for the filter they were listed for: listed again when it
-    /// or what was told changes, not at every frame.
+    /// The rows for the filter as typed they were listed for: listed again,
+    /// a link in it read again, when it or what was told changes, not at
+    /// every frame.
     listed: Option<(String, Rc<(Vec<Pick>, usize)>)>,
 }
 
 impl Told {
-    fn rows(&mut self, filter: &str) -> Rc<(Vec<Pick>, usize)> {
+    fn rows(&mut self, typed: &str, integrations: &[Integration]) -> Rc<(Vec<Pick>, usize)> {
         match &self.listed {
-            Some((was, listed)) if was == filter => listed.clone(),
+            Some((was, listed)) if was == typed => listed.clone(),
             _ => {
                 let requests = self.requests.as_ref().and_then(|r| r.as_ref().ok()).map(Vec::as_slice).unwrap_or_default();
-                let listed = Rc::new(rows(requests, self.branches.as_deref().unwrap_or_default(), self.base.as_deref(), filter));
-                self.listed = Some((filter.to_string(), listed.clone()));
+                let listed = Rc::new(rows(requests, self.branches.as_deref().unwrap_or_default(), self.base.as_deref(), &wanted(typed, integrations)));
+                self.listed = Some((typed.to_string(), listed.clone()));
                 listed
             }
         }
@@ -93,12 +94,19 @@ impl Told {
 
 /// The rows as listed: requests asking your review, then the others, yours
 /// last; then origin's branches of no open request, but its default. Those
-/// `filter` matches (number, title, branch, author); of the branches at most
-/// `BRANCHES_SHOWN`, with how many more there are.
+/// `filter` matches (number, title, branch, author; a request's link pasted whole, a page of it too); of the
+/// branches at most `BRANCHES_SHOWN`, with how many more there are.
 pub(super) fn rows(requests: &[OpenRequest], branches: &[OriginBranch], base: Option<&str>, filter: &str) -> (Vec<Pick>, usize) {
     let filter = filter.trim().to_lowercase();
     let matches = |texts: &[&str]| filter.is_empty() || texts.iter().any(|t| t.to_lowercase().contains(&filter));
-    let mut listed: Vec<&OpenRequest> = requests.iter().filter(|r| matches(&[&format!("#{}", r.number), &r.title, &r.head, &r.author])).collect();
+    let by_link = |url: &str| {
+        let url = url.to_lowercase();
+        filter.strip_prefix(url.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '?', '#']))
+    };
+    let mut listed: Vec<&OpenRequest> = requests
+        .iter()
+        .filter(|r| if filter.starts_with("https://") || filter.starts_with("http://") { by_link(&r.url) } else { matches(&[&format!("#{}", r.number), &r.title, &r.head, &r.author]) })
+        .collect();
     listed.sort_by_key(|r| (!r.for_me, r.mine));
     let mut picks: Vec<Pick> = listed.into_iter().cloned().map(Pick::Request).collect();
     let requested: HashSet<&str> = requests.iter().filter(|r| !r.cross).map(|r| r.head.as_str()).collect();
@@ -112,6 +120,18 @@ pub(super) fn rows(requests: &[OpenRequest], branches: &[OriginBranch], base: Op
         }
     }
     (picks, more)
+}
+
+/// What the filter looks for: a link to a ticket of a tracker with keys, pasted whole, is its key, as a request's
+/// title or branch names it; the link read as the project's integrations read it (then the addresses known to
+/// all), as a new task's title is. Anything else as it is typed, a request's own link among it.
+fn wanted(filter: &str, integrations: &[Integration]) -> String {
+    let text = filter.trim();
+    let link = text.starts_with("https://") || text.starts_with("http://");
+    match link.then(|| crate::integrations::tickets::ticket_of_url(text, integrations)).flatten() {
+        Some(found) if found.ticket.kind.is_some_and(|kind| kind.keyed()) => found.ticket.key,
+        _ => text.to_string(),
+    }
 }
 
 /// Whether a prompt names what was chosen: a request by its number or
@@ -334,7 +354,7 @@ impl Workspace {
                         window.defer(cx, move |window, cx| filter.read(cx).focus_handle(cx).focus(window, cx));
                     }
                     let muted = cx.theme().muted_foreground;
-                    let listed = told.borrow_mut().rows(&filter.read(cx).value());
+                    let listed = told.borrow_mut().rows(&filter.read(cx).value(), &integrations);
                     let (picks, more) = (&listed.0, listed.1);
                     let told = told.borrow();
                     let base = told.base.clone().unwrap_or_else(|| "main".into());
@@ -476,9 +496,9 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{BRANCHES_SHOWN, Pick, review_head as review_prompt, rows};
+    use super::{BRANCHES_SHOWN, Pick, review_head as review_prompt, rows, wanted};
     use crate::git::OriginBranch;
-    use crate::integrations::OpenRequest;
+    use crate::integrations::{Integration, Kind, OpenRequest};
 
     fn request(number: u64, head: &str, for_me: bool, mine: bool) -> OpenRequest {
         OpenRequest { number, title: format!("Title {number}"), url: format!("https://github.com/o/r/pull/{number}"), head: head.into(), author: "ann".into(), for_me, mine, ..Default::default() }
@@ -501,6 +521,33 @@ mod tests {
         assert_eq!(picks, [Pick::Branch(branch("DEV-7_fix"))], "the filter, any case");
         let (picks, _) = rows(&requests, &branches, Some("main"), "#2");
         assert_eq!(picks, [Pick::Request(request(2, "b", false, false))]);
+        // A link pasted whole: a ticket's by its key, read by the project's integrations; a request's by itself.
+        let tracker = Integration {
+            id: "yt".into(),
+            kind: Kind::YouTrack,
+            name: "yt".into(),
+            base: "https://tracker.example.com/youtrack".into(),
+            keys: vec!["DEV".into()],
+            from: crate::layers::Layer::Project,
+            account: String::new(),
+            connected: false,
+            agent_read: false,
+        };
+        let ticket = " https://tracker.example.com/youtrack/issue/DEV-7?tab=comments ";
+        assert_eq!(wanted(ticket, &[tracker.clone()]), "DEV-7");
+        assert_eq!(rows(&requests, &branches, Some("main"), &wanted(ticket, &[tracker])).0, [Pick::Branch(branch("DEV-7_fix"))]);
+        assert_eq!(wanted(ticket, &[]), ticket.trim(), "a tracker not set up, at an address of its own: as typed");
+        assert_eq!(wanted("https://example.atlassian.net/browse/DEV-7", &[]), "DEV-7", "an address known to all");
+        assert_eq!(wanted("https://github.com/o/r/issues/7", &[]), "https://github.com/o/r/issues/7", "an issue has no key");
+        let link = wanted("https://github.com/o/r/pull/2", &[]);
+        assert_eq!(rows(&requests, &branches, Some("main"), &link).0, [Pick::Request(request(2, "b", false, false))]);
+        let (two, twenty_one) = (request(2, "b", false, false), request(21, "c", false, false));
+        let both = [two.clone(), twenty_one];
+        assert_eq!(rows(&both, &[], None, "https://github.com/o/r/pull/2").0, [Pick::Request(two.clone())], "not #21");
+        assert_eq!(rows(&both, &[], None, "https://github.com/o/r/pull/2/files").0, [Pick::Request(two)], "a page of it");
+        let titled = OpenRequest { title: "httpx client".into(), ..request(4, "d", false, false) };
+        assert_eq!(rows(&[titled.clone()], &[], None, "httpx").0, [Pick::Request(titled)], "a word, not a link");
+        assert_eq!(wanted("Fix the login", &[]), "Fix the login");
 
         let many: Vec<OriginBranch> = (0..BRANCHES_SHOWN + 5).map(|n| branch(&format!("b{n}"))).collect();
         let (picks, more) = rows(&[], &many, None, "");
