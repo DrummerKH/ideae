@@ -194,7 +194,7 @@ mod tests {
         proto::write_msg(&mut w, &Msg::Hello { protocol: proto::PROTOCOL, version: crate::build::id() }).unwrap();
         let spec = Spec { cwd: dir.clone(), env: Vec::new(), input: None, program: vec!["sleep".into(), "60".into()] };
         proto::write_msg(&mut w, &Msg::Open { id: "/w/a#agent".into(), spec, size: Size { cols: 80, rows: 24, cell_w: 8, cell_h: 16 } }).unwrap();
-        let hook = |event: &str| Msg::Hook(Hook { task: "/w/a".into(), event: event.into(), message: None, kind: None, file: None, said: None, session: None, worktree: None, agent: None, call: None, plan: None, at: 0 });
+        let hook = |event: &str| Msg::Hook(Hook { task: "/w/a".into(), event: event.into(), message: None, kind: None, file: None, said: None, session: None, worktree: None, agent: None, call: None, plan: None, at: 0, sub: Default::default() });
         let held = || {
             let out = String::from_utf8_lossy(&std::process::Command::new("pmset").args(["-g", "assertions"]).output().unwrap().stdout).into_owned();
             out.lines().any(|l| l.contains(&format!("pid {}(", daemon.id())) && l.contains("Agents at work in ideae"))
