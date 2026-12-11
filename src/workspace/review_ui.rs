@@ -288,11 +288,15 @@ pub(super) fn review_skills(profile: &crate::agents::Profile, repo: &std::path::
             }
             for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten().take(SKILLS_READ) {
                 let file = if commands { entry.path() } else { entry.path().join("SKILL.md") };
+                // Its head is enough (the frontmatter): a long skill is offered too, as on another machine (`head -c`).
                 if (!commands || file.extension().is_some_and(|e| e == "md"))
-                    && std::fs::metadata(&file).is_ok_and(|m| m.is_file() && m.len() <= SKILL_BYTES)
-                    && let Ok(text) = std::fs::read_to_string(&file)
+                    && std::fs::metadata(&file).is_ok_and(|m| m.is_file())
+                    && let Ok(opened) = std::fs::File::open(&file)
                 {
-                    files.push((file.to_string_lossy().into_owned(), text));
+                    let mut head = Vec::new();
+                    if std::io::Read::read_to_end(&mut std::io::Read::take(opened, SKILL_BYTES), &mut head).is_ok() {
+                        files.push((file.to_string_lossy().into_owned(), String::from_utf8_lossy(&head).into_owned()));
+                    }
                 }
             }
         }
@@ -946,16 +950,18 @@ mod tests {
         write(config.join("commands/review-api.md"), "---\ndescription: The API's checklist\n---\nCheck it.\n");
         skill(repo.join(".agents/skills/shared-review"), "name: shared-review");
         skill(config.join("skills/our-review"), "name: code-review");
+        // Longer than is read of it: its head says what it is.
+        write(config.join("skills/long-review/SKILL.md"), &format!("---\nname: long-review\n---\n{}", "Ш".repeat(40 * 1024)));
         let claude = crate::agents::Profile { kind: crate::agents::Kind::Claude, env: [("CLAUDE_CONFIG_DIR".to_string(), config.display().to_string())].into(), ..Default::default() };
         let codex = crate::agents::Profile { kind: crate::agents::Kind::Codex, ..Default::default() };
         // Yours (~/.agents) are read too for another agent: only these folders' are looked at here.
-        let ours = ["deploy", "team-review", "preview-docs", "pr-review", "nameless-review", "spaced", "empty-review", "review-api", "shared-review", "our-review"];
+        let ours = ["deploy", "team-review", "preview-docs", "pr-review", "nameless-review", "spaced", "empty-review", "review-api", "shared-review", "our-review", "long-review"];
         let found = |profile: &crate::agents::Profile, wanted: Option<&str>| {
             review_skills(profile, &repo, wanted).unwrap().into_iter().filter(|s| ours.contains(&s.name.as_str())).map(|s| (s.name, s.callable)).collect::<Vec<_>>()
         };
         assert_eq!(
             found(&claude, Some("deploy")),
-            [("deploy".to_string(), true), ("nameless-review".into(), true), ("our-review".into(), true), ("pr-review".into(), false), ("review-api".into(), true), ("spaced".into(), true), ("team-review".into(), true)]
+            [("deploy".to_string(), true), ("long-review".into(), true), ("nameless-review".into(), true), ("our-review".into(), true), ("pr-review".into(), false), ("review-api".into(), true), ("spaced".into(), true), ("team-review".into(), true)]
         );
         assert_eq!(found(&codex, None), [("shared-review".to_string(), true)], "another agent's folders");
         let read = review_skills(&claude, &repo, None).map(|found| found.into_iter().filter(|s| ours.contains(&s.name.as_str())).collect::<Vec<_>>());
