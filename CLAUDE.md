@@ -74,6 +74,7 @@ src/copying.rs     text taken out of the app: selectable text, Copy items of men
 src/menu.rs        the macOS menu bar, kept short: tasks, git and the window, not the editor's commands
 src/global_menu.rs Linux: the same menus on the session bus as GTK exports an app's (org.gtk.Menus, org.gtk.Actions), for GNOME Shell's global menu; where they are, told with each window by gpui-fast-linux (gtk_shell1 on Wayland, _GTK_* on X11)
 src/commands.rs    the commands on a task, its project, its variants, its git: names and what allows them, for the menu bar, the sidebar and the palette
+src/everywhere.rs  Search everywhere (Shift twice): classes, files, other declarations and the palette's commands in one list, each kind under its heading; Tab narrows to a kind, and to the files' text
 src/file_icons.rs  file and folder icons (assets/file-icons, JetBrains' new UI), by name
 src/state.rs       state.json; APP_ID (ideae vs ideae-dev)
 src/ui_scale.rs    the interface text (Settings, Ctrl+Alt+=/-/0, at first the system's text scale): gpui's platform wrapped, each window told it is

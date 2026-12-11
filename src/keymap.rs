@@ -3,7 +3,7 @@
 
 use gpui_kit::{Action, App, KeyBinding, NoAction};
 
-use crate::{AskQuestion, InterfaceAsSystem, InterfaceLarger, InterfaceSmaller, FindInFiles, ReplaceInFiles, GoToFile, GoToSymbol, NewTask, SwitchTheme, OpenSettings, Quit, keys, palette, task};
+use crate::{AskQuestion, InterfaceAsSystem, InterfaceLarger, InterfaceSmaller, FindInFiles, ReplaceInFiles, GoToFile, GoToSymbol, SearchEverywhere, NewTask, SwitchTheme, OpenSettings, Quit, keys, palette, task};
 
 /// Where a shortcut works.
 #[derive(Clone, Copy, PartialEq)]
@@ -58,6 +58,8 @@ pub static SHORTCUTS: &[Shortcut] = &[
     shortcut!("new_task", "New task", "ctrl-shift-t", Everywhere, NewTask),
     shortcut!("ask_question", "Ask a question", "ctrl-i", Everywhere, AskQuestion),
     shortcut!("go_to_file", "Go to file", "ctrl-shift-n", Everywhere, GoToFile),
+    // Shift tapped twice, nothing between.
+    shortcut!("search_everywhere", "Search everywhere", "shift shift", Everywhere, SearchEverywhere),
     shortcut!("interface_larger", "Interface text larger", "ctrl-alt-=", Everywhere, InterfaceLarger),
     shortcut!("interface_smaller", "Interface text smaller", "ctrl-alt--", Everywhere, InterfaceSmaller),
     shortcut!("interface_as_system", "Interface text as the system's", "ctrl-alt-0", Everywhere, InterfaceAsSystem),
@@ -205,7 +207,9 @@ impl Shortcut {
     }
 
     fn bindings(&self, keys: &str, unbind: bool, cx: &App) -> Vec<KeyBinding> {
-        if keys.is_empty() {
+        // A modifier tapped twice is no binding: gpui would hold every tap of it as input pending its second
+        // (`everywhere::Taps` watches for them instead).
+        if keys.is_empty() || crate::everywhere::tapped_modifier(keys).is_some() {
             return Vec::new();
         }
         let terminal = Some(gpui_cn::terminal::KEY_CONTEXT);

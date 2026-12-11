@@ -98,6 +98,7 @@ More in [docs/features.md](docs/features.md); notes for each system in
 | Ctrl+Shift+T | New task |
 | Ctrl+1 / 2 / 3 / \` | Agent / Changes / History / shell |
 | Ctrl+Shift+N, Ctrl+Shift+F, Ctrl+Shift+R | Go to file, find in files, replace in files |
+| Shift Shift | Search everywhere: classes, files, symbols, commands, text |
 | Ctrl+B / Ctrl+click | Go to definition; on a declaration, its usages |
 | Ctrl+Alt+B | Implementations, then usages |
 | Ctrl+I | Ask a question aside |

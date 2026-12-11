@@ -585,6 +585,14 @@ all: what is removed stays under `refs/ideae/variants` for two weeks.
   click or a drag there to go), indent guides, spaces and tabs, type hints,
   long lines wrapped (by file extension), and who changed the cursor's line
   (off, in the header, at the line's end) or every line beside its number.
+- **Search everywhere** (Shift tapped twice, nothing between, or from the
+  palette; Settings → Keys changes or clears it): one list as you type, a
+  few of each kind under its heading, classes first, then files, the other
+  declarations (the language servers', or the files' own where they find
+  none) and the commands. Tab narrows it to one kind (Shift+Tab back), and
+  to the files' text, looked through only there, each line with its file.
+  With no task in view it finds commands; for a project on another machine,
+  its files and the commands.
 - Find in files lists matches in code before those in comments and prose
   (Markdown, text), within a file and among files.
 - Replace in files (Ctrl+Shift+R) shows every match with what it becomes.

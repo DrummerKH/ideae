@@ -73,6 +73,19 @@ impl Entry {
         self.keys = keys.into();
         self
     }
+
+    pub(crate) fn label(&self) -> &str {
+        &self.label
+    }
+
+    /// What kind of command it is, and what it does.
+    pub(crate) fn about(&self) -> &str {
+        &self.detail
+    }
+
+    pub(crate) fn run(&self) -> Rc<dyn Fn(&mut Window, &mut App)> {
+        self.run.clone()
+    }
 }
 
 struct Palette {
@@ -225,6 +238,11 @@ fn open(placeholder: &str, entries: Vec<Entry>, recent: Option<(Recent, Run)>, w
     opened
 }
 
+/// A command's row, as the palette shows it.
+pub(crate) fn entry_item(entry: &Entry) -> CommandItem {
+    item(entry)
+}
+
 fn item(entry: &Entry) -> CommandItem {
     let entry = entry.clone();
     CommandItem::new().label(entry.label.clone()).child(move |_, cx| {
@@ -251,6 +269,12 @@ fn item(entry: &Entry) -> CommandItem {
 
 impl Workspace {
     pub fn command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let entries = self.palette_entries(cx);
+        open("Run a command…", entries, None, window, cx);
+    }
+
+    /// Every command the palette lists, as it lists them: Search everywhere's too.
+    pub(crate) fn palette_entries(&mut self, cx: &mut Context<Self>) -> Vec<Entry> {
         let this = cx.weak_entity();
         let with_task = |f: fn(&mut task::TaskView, &mut Window, &mut Context<task::TaskView>)| {
             let this = this.clone();
@@ -363,6 +387,9 @@ impl Workspace {
             }),
             own("Archived tasks…", "task: search, restore, delete", |w, window, cx| w.archived_dialog(None, window, cx)),
             keyed("Go to file…", "go_to_file", "go to"),
+            key(own("Search everywhere…", "go to: classes, files, symbols, actions, text", |w, window, cx| {
+                w.search_everywhere(window, cx);
+            }), "search_everywhere"),
             keyed("Go to class or symbol…", "go_to_symbol", "go to: anywhere in the project"),
             keyed("Find in files…", "find_in_files", "go to"),
             keyed("Replace in files…", "replace_in_files", "editor: across the project"),
@@ -429,7 +456,7 @@ impl Workspace {
         // With the window's own: before the app's.
         let app = entries.iter().position(|entry| entry.label.as_ref() == "Settings…").unwrap_or(entries.len());
         entries.splice(app..app, to_spaces);
-        open("Run a command…", entries, None, window, cx);
+        entries
     }
 
     /// The snippets of the task in view's project (Settings', its space's,
