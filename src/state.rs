@@ -242,6 +242,9 @@ pub struct Settings {
     /// A new task's prompt is sent once its agent is up, not left in the
     /// agent's input to finish.
     pub send_new_prompt: bool,
+    /// A review's task first opens with Changes on its branch in the
+    /// column beside its agent; off, as a tab behind the agent's (by default).
+    pub review_changes_beside: bool,
     /// The family code is drawn in: one built in, or one installed.
     pub code_font: String,
     /// Pairs such as `->` and `!=` are drawn as one sign where the font has one.
@@ -486,6 +489,7 @@ impl Default for Settings {
             theme: "Ayu".into(),
             dark_theme: String::new(),
             send_new_prompt: false,
+            review_changes_beside: false,
             code_font: crate::theme::CODE_FONT.into(),
             ligatures: true,
             interface_text: None,

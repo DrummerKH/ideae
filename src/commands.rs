@@ -18,6 +18,7 @@ pub enum TaskCommand {
     StartServices,
     StopServices,
     Star,
+    Review,
     Rename,
     CopyBranchName,
     CopyTitle,
@@ -34,7 +35,8 @@ pub enum TaskCommand {
 }
 
 impl TaskCommand {
-    pub fn name(self, starred: bool) -> &'static str {
+    /// `on`: the task is what the command toggles (starred, a review).
+    pub fn name(self, on: bool) -> &'static str {
         use TaskCommand::*;
         match self {
             RestartAgent => "Restart Agent",
@@ -44,8 +46,10 @@ impl TaskCommand {
             ForgetUserBrowser => "Forget the Logins of Your Own Browser",
             StartServices => "Start All in Run Panel",
             StopServices => "Stop All in Run Panel",
-            Star if starred => "Unstar Task",
+            Star if on => "Unstar Task",
             Star => "Star Task",
+            Review if on => "Unmark as Review",
+            Review => "Mark as Review",
             Rename => "Rename Task…",
             CopyBranchName => "Copy Branch Name",
             CopyTitle => "Copy Title",
@@ -74,6 +78,7 @@ impl TaskCommand {
             RemoveSide => "task: a worktree the agent made for itself",
             ServerLog => "task: what the file's server printed; another of the task's servers chosen in the tab",
             RestartServer => "task: the file's server, for every task of the project it serves",
+            Review => "task: a colleague's branch, whose Push asks first",
             _ => "task",
         }
     }
@@ -177,6 +182,8 @@ pub struct InHand {
     pub(crate) ready: bool,
     pub(crate) grouped: bool,
     pub(crate) starred: bool,
+    /// Marked a review: a colleague's branch.
+    pub(crate) review: bool,
     pub(crate) open: bool,
     /// Started with an agent: its tab is there.
     pub(crate) agent: bool,
@@ -212,6 +219,7 @@ impl InHand {
             ready: t.busy.is_none(),
             grouped: !t.group.is_empty(),
             starred: t.starred,
+            review: t.review,
             open: t.view.is_some(),
             agent: false,
             agent_ended: false,
@@ -254,6 +262,15 @@ impl InHand {
         }
     }
 
+    /// Whether the task is what `what` toggles: starred, a review.
+    pub fn on(&self, what: TaskCommand) -> bool {
+        match what {
+            TaskCommand::Star => self.starred,
+            TaskCommand::Review => self.review,
+            _ => false,
+        }
+    }
+
     /// The main thread is not archived, a task at work gets no
     /// variant and is not archived, a paused one has no agent.
     pub fn allows(&self, what: TaskCommand) -> bool {
@@ -264,7 +281,7 @@ impl InHand {
         match what {
             Star | CopyBranchName | CopyTitle | ForgetUserBrowser => true,
             Rename => true,
-            Archive | Defer | AnotherVariant => !self.main && !self.side && self.ready,
+            Archive | Defer | AnotherVariant | Review => !self.main && !self.side && self.ready,
             RemoveSide => self.side && self.ready,
             KeepVariant => !self.main && !self.side && self.ready && self.grouped,
             RestartAgent => self.open && self.agent_ended,
@@ -344,6 +361,7 @@ impl Workspace {
             ServerLog => in_view(|t, window, cx| t.show_server_log(None, window, cx), window, cx),
             RestartServer => in_view(|t, _, cx| t.restart_language_server(None, cx), window, cx),
             Star => self.toggle_star(&path, cx),
+            Review => self.toggle_review(&path, cx),
             CopyTitle => {
                 if let Some((pi, ti)) = self.find(&path) {
                     cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(self.task_title(pi, ti, cx)));

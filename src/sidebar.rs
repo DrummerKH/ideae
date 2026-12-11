@@ -1922,7 +1922,7 @@ impl Workspace {
         let can_continue = several && t.side.is_none() && ready;
         let hand = crate::commands::InHand { chat: self.projects[pi].chats, ..crate::commands::InHand::basic(t) };
         let can = move |what| hand.allows(what);
-        let named = move |what: T| crate::commands::sentence(what.name(starred));
+        let named = move |what: T| crate::commands::sentence(what.name(hand.on(what)));
         use crate::commands::TaskCommand as T;
         let menu_path = path.clone();
         let branch = t.branch.clone();
@@ -1957,6 +1957,13 @@ impl Workspace {
             .item(PopupMenuItem::new(named(T::Star)).icon(menu_icon(if starred { "star-off" } else { "star" })).on_click(move |_, _, cx| {
                 let _ = a.update(cx, |w, cx| w.toggle_star(&pa, cx));
             }))
+            // A colleague's branch made a task of outside Review…, or a review no more.
+            .when(can(T::Review), |m| {
+                let (w, p) = (this.clone(), menu_path.clone());
+                m.item(PopupMenuItem::new(named(T::Review)).icon(menu_icon("eye")).on_click(move |_, _, cx| {
+                    let _ = w.update(cx, |w, cx| w.toggle_review(&p, cx));
+                }))
+            })
             .item(crate::copying::item(named(T::CopyTitle), task_title.clone()).icon(menu_icon("copy")))
             .when(can(T::CopyBranchName), |m| {
                 m.item(PopupMenuItem::new(named(T::CopyBranchName)).on_click(move |_, _, cx| {
