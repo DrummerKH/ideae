@@ -653,6 +653,15 @@ fn pages(
                         .own(draft, "worktrees_dir"),
                     )
                     .description(about_layered(layers, "worktrees_dir", "Empty: beside each repository, in <repository>.worktrees, where the tools of the folders above it still apply. A folder (~/worktrees): one of each project's name in it, as for a repository in a synced folder. New tasks only; a space or a project can name its own."))
+                })
+                .item({
+                    let (read, write) = (draft.clone(), draft.clone());
+                    SettingItem::new(
+                        "How to review",
+                        SettingField::input(move |_| read.borrow().review_method.clone().into(), move |value: SharedString, _| write.borrow_mut().review_method = value.trim().to_string())
+                            .own(draft, "review_method"),
+                    )
+                    .description(about_layered(layers, "review", "What Review… has the agent do after what it reviews: empty, ideae's method; the team's method in words; or, at its start, skill:<name> and what to tell it, a skill of the agent's that reviews (skill:code-review), called in ideae's place where the agent has it. A space, the team's .ideae.toml or a project can say its own."))
                 }),
         ).group(
             SettingGroup::new().title("Questions aside")

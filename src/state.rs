@@ -146,6 +146,11 @@ pub struct Settings {
     /// Global's layer of `links_open_in`: system, tab; empty for the default.
     #[serde(default)]
     pub links_open_in: String,
+    /// Global's layer of `review`: how Review… has the agent review, a
+    /// method in words or a skill of the agent's (`skill:<name>`); empty
+    /// for ideae's.
+    #[serde(default)]
+    pub review_method: String,
     /// Sites a task's links always open in the system's browser, whatever
     /// `links_open_in` says: ones the user's own browser cannot sign in to.
     #[serde(default)]
@@ -444,6 +449,7 @@ impl Default for Settings {
             pr_closes: String::new(),
             stand_hosts: String::new(),
             links_open_in: String::new(),
+            review_method: String::new(),
             system_hosts: Vec::new(),
             agents: vec![crate::agents::Profile::claude_code()],
             default_agent: crate::agents::DEFAULT_ID.into(),

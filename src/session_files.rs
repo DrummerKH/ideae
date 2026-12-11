@@ -278,7 +278,7 @@ pub fn skills(w: &Wanted) -> Vec<Skill> {
 
 /// A SKILL.md's frontmatter: its `key: value` lines, a value folded over
 /// the indented lines under it (`>`, `|`) taken as one.
-fn frontmatter(text: &str) -> BTreeMap<String, String> {
+pub(crate) fn frontmatter(text: &str) -> BTreeMap<String, String> {
     let mut found = BTreeMap::new();
     let Some(rest) = text.strip_prefix("---") else { return found };
     let Some((head, _)) = rest.split_once("\n---") else { return found };

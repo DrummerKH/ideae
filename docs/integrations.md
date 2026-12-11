@@ -32,6 +32,7 @@ were by default then are taken for ones nobody chose.
 | Ticket in a pull request (fixes, refs, none) | ✓ | ✓ | ✓ | ✓ |
 | Links open in (a tab of your own browser, the system's browser) | ✓ | ✓ | | ✓ |
 | Stand hosts (`*.app.test`: a new task's browser signs in there) | ✓ | ✓ | | ✓ |
+| How to review (a method in words, or `skill:<name>`) | ✓ | ✓ | ✓ | ✓ |
 | Integrations (a list, by id) | ✓ | ✓ | ✓ | ✓ |
 
 Whose agent runs, where worktrees go, whether another machine's agents
