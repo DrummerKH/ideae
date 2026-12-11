@@ -72,6 +72,7 @@ src/task/          one task, a module: what is private to it is seen by all of i
   reviewer.rs      a reviewer of its own at each step, turn's end or push: what it is told, its verdict and findings, rounds back to the agent, what it cost
   insights.rs      the project's Insights tab: what agents lost, cards (problem and cost, cause, the fix as applied, evidence folded), charts
   outline.rs       a file's structure: a query per language (`queries/outline/`, each with its case in `cases.txt`), regions, a `.sql` file's statements
+src/test_files.rs  which files are tests': built-in rules (folders, names by language) and a project's globs (layers' `tests`)
 src/copying.rs     text taken out of the app: selectable text, Copy items of menus, an error shown whole
 src/menu.rs        the macOS menu bar, kept short: tasks, git and the window, not the editor's commands
 src/global_menu.rs Linux: the same menus on the session bus as GTK exports an app's (org.gtk.Menus, org.gtk.Actions), for GNOME Shell's global menu; where they are, told with each window by gpui-fast-linux (gtk_shell1 on Wayland, _GTK_* on X11)

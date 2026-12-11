@@ -546,12 +546,23 @@ all: what is removed stays under `refs/ideae/variants` for two weeks.
 
 - Tree-sitter highlighting; go to definition, usages and implementations
   (with a language server, else a search-based fallback). A missing server
-  can be installed from the editor header. A list of places shows each
-  one's code colored as the editor colors it, the name looked up lit where
-  it stands as a word. Places in tests (a folder of tests, a file named as
-  tests are: `*Test.php`, `*_test.go`, `*.spec.ts`, `test_*.py`,
-  `.feature`…) are under the code's, on green; each heading says how many,
-  and **Tests** under the list leaves them out, remembered.
+  can be installed from the editor header. A list of places colors each
+  one's line by tree-sitter, the line on its own: without the language
+  server's semantic colors and without the lines around it (a line from
+  inside a multi-line comment or string may be colored as code). The name
+  looked up is lit where the language server says each reference is (a PHP
+  `$total` with its `$`), or where the search matched without one. Places
+  in tests are a section of their own after each section's
+  (`Usages in tests (4)`), and **Tests** under the list leaves them out,
+  remembered.
+- A test file is told by its path: a folder of tests (`tests`, `__tests__`,
+  `testdata`, `e2e`, `cypress`; `spec` and `specs` for Ruby and JS/TS
+  files only, as elsewhere they often hold an API's specification), a JVM
+  source set named as tests (`androidTest`, `integrationTest`,
+  `testFixtures`), or a name as tests have it (`*Test.php`, `*_test.go`,
+  `*.spec.ts`, `test_*.py`, `.feature`…). A project adds its own globs from
+  its root: Settings → Git → Test files, a space's or a project's page, or
+  the team's `.ideae.toml` (`[project] tests = ["qa/**", "**/*.t"]`).
 - Language servers: gopls (Go), rust-analyzer, typescript-language-server
   (TypeScript, JavaScript), intelephense or phpactor (PHP), kotlin-lsp, basedpyright
   (Python), clangd (C, C++), jdtls (Java), csharp-ls (C#), LuaLS, zls (Zig),
@@ -629,8 +640,8 @@ all: what is removed stays under `refs/ideae/variants` for two weeks.
   With no task in view it finds commands; for a project on another machine,
   its files and the commands.
 - Find in files lists matches in code before those in comments and prose
-  (Markdown, text), within a file and among files; the tests' after all the
-  rest, on green (a test told by its path, as in the places of a name).
+  (Markdown, text), within a file and among files; the matches in tests
+  after all the rest, under their own title.
 - Replace in files (Ctrl+Shift+R) shows every match with what it becomes.
 - Autosave when you leave a file.
 - Markdown (with Mermaid diagrams), SVG, Mermaid files and CSV/TSV (a
@@ -839,9 +850,11 @@ itself closes when the next one starts.
   `Class > method()`; a file larger than 1 MB on either side is not opened
   whole, which is said; the file read has its header at the top, and the file
   list beside the diff follows it. Tint of changed lines sets how strongly
-  they are colored. In the list of files (beside the diff and in the Git
-  panel) the tests' come after the rest: in a tree, in each folder after its
-  other folders and files; a test file's header is on green in every diff.
+  they are colored. A test file has a flask beside its name in the list of
+  files (beside the diff and in the Git panel) and in its header in every
+  diff. Tests apart, in the Changes panel's ⋯, puts the tests' files after
+  all the rest under a heading of their own, as a tree or a list, and the
+  diff in that order.
 - Viewed folds a file and goes on to the next one not viewed; Branch keeps
   its own marks, and Mark all viewed marks every file at once. ▾ beside
   Branch is typed into, other tasks' branches first; the branch picked is
