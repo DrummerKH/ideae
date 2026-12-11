@@ -464,8 +464,8 @@ impl TaskView {
         let tab = &self.tabs[ix];
         match (&tab.kind, tab.agent) {
             (TabKind::Changes, _) => {
-                let request_open = self.request_open();
-                Some(self.changes.update(cx, |changes, cx| changes.render_head(request_open, cx)))
+                let of_task = self.changes_told();
+                Some(self.changes.update(cx, |changes, cx| changes.render_head(of_task, cx)))
             }
             (TabKind::File(file), _) => Some(file.update(cx, |file, cx| file.render_header(true, cx))),
             (TabKind::Binary(binary), _) => {
