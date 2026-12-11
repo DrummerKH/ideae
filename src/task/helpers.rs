@@ -863,7 +863,7 @@ mod places_tests {
         // `        return $total + self::ID + $ID;`: $total at 15, ID at 30.
         assert_eq!(lit(texts.hit(&root, &at(6, 15, 21)).unwrap()), ["$total"]);
         let constant = texts.hit(&root, &at(6, 30, 32)).unwrap();
-        assert_eq!((constant.path.as_str(), constant.text.as_str()), ("src/Cart.php", "return $total + self::ID + $ID;"));
+        assert_eq!((constant.path.replace('\\', "/"), constant.text.as_str()), ("src/Cart.php".to_string(), "return $total + self::ID + $ID;"));
         assert_eq!(lit(constant), ["ID"], "not $ID");
         // A place that goes on to the next line is lit to its line's end.
         assert_eq!(lit(texts.hit(&root, &lsp_types::Location { range: lsp_types::Range { start: Position::new(4, 13), end: Position::new(5, 1) }, ..at(0, 0, 0) }).unwrap()), ["f($total)"]);
