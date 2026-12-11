@@ -203,9 +203,10 @@ impl TaskView {
 
     /// A diff in a tab of its own; one of the same name gives it its place.
     pub(super) fn show_diff_tab(&mut self, label: String, source: DiffSource, window: &mut Window, cx: &mut Context<Self>) {
+        let root = self.root.clone();
         cx.spawn_in(window, async move |this, cx| {
             let read = source.clone();
-            let (what, files) = cx.background_spawn(async move { read_source(&read) }).await;
+            let (what, files) = cx.background_spawn(async move { read_source(&read, &root) }).await;
             let _ = this.update_in(cx, |task, window, cx| task.place_diff_tab(label, what, files, source, window, cx));
         })
         .detach();

@@ -191,6 +191,7 @@ impl Workspace {
             "pr_title" => v.pr_title.clone(),
             "closes" => v.closes.clone(),
             "stand_hosts" => text(&v.stand_hosts),
+            "tests" => if v.tests.is_empty() { "none of its own".to_string() } else { v.tests.join(", ") },
             "review" => match v.review.trim() {
                 "" => "ideae's".to_string(),
                 method => super::review_ui::named_skill(method).map_or_else(|| "a method in words".to_string(), |(name, _)| format!("the skill {name}")),

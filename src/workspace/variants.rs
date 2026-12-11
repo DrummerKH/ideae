@@ -1538,7 +1538,7 @@ impl Workspace {
                     files.extend(changed(&theirs, &their_base));
                     let files: Vec<String> = files.into_iter().collect();
                     let patch = git::between(&ours, &theirs, &files);
-                    DiffFile::parse(&patch).map(task::with_languages).map_err(|error| error.to_string())
+                    DiffFile::parse(&patch).map(|files| task::with_languages(files, &ours)).map_err(|error| error.to_string())
                 })
                 .await;
             let _ = cx.update(|window, cx| match found {

@@ -41,6 +41,7 @@ impl TaskView {
                 status: f.status(),
                 additions: f.additions(),
                 deletions: f.deletions(),
+                test: f.is_test(),
             })
             .collect();
         // A file that is no longer changed is no longer viewed either.
@@ -257,11 +258,11 @@ impl TaskView {
     pub(super) fn reorder_diffs(&mut self, cx: &mut Context<Self>) {
         // The diffs kept in tabs of their own, and the commit shown in History.
         self.reorder_kept_diffs(cx);
-        let flat = crate::state::with_settings(|s| s.changes_flat);
+        let shown = crate::state::with_settings(|s| (s.changes_flat, s.changes_tests_apart));
         // Each in the order shown, and whether it was not: in order already, nothing is laid out again.
-        fn ordered<T>(items: &mut Vec<T>, flat: bool, path: impl Fn(&T) -> String) -> bool {
-            let paths: Vec<String> = items.iter().map(path).collect();
-            let order = shown_order(&paths, flat);
+        fn ordered<T>(items: &mut Vec<T>, (flat, apart): (bool, bool), path: impl Fn(&T) -> (&str, bool)) -> bool {
+            let paths: Vec<(&str, bool)> = items.iter().map(path).collect();
+            let order = shown_order(&paths, flat, apart);
             if order.iter().copied().eq(0..paths.len()) {
                 return false;
             }
@@ -269,11 +270,11 @@ impl TaskView {
             *items = order.into_iter().filter_map(|ix| taken.get_mut(ix)?.take()).collect();
             true
         }
-        let diffs = ordered(&mut self.uncommitted_diff, flat, |file| file.path().to_string())
-            | ordered(&mut self.branch_diff, flat, |file| file.path().to_string())
-            | ordered(&mut self.since_diff, flat, |file| file.path().to_string());
+        let diffs = ordered(&mut self.uncommitted_diff, shown, |file| (file.path().as_ref(), file.is_test()))
+            | ordered(&mut self.branch_diff, shown, |file| (file.path().as_ref(), file.is_test()))
+            | ordered(&mut self.since_diff, shown, |file| (file.path().as_ref(), file.is_test()));
         // The panel's own list is of the same files, and is in the same order.
-        let list = ordered(&mut self.files, flat, |file| file.path.to_string());
+        let list = ordered(&mut self.files, shown, |file| (file.path.as_ref(), file.test));
         if list {
             self.side_selected = 0;
         }

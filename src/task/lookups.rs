@@ -150,7 +150,9 @@ impl TaskView {
             let places = cx
                 .background_spawn(crate::procs::on_thread(move || {
                     let files = files.read().unwrap().clone();
-                    find_places(&root, &files, &query, &buffer, client.as_deref())
+                    let mut places = find_places(&root, &files, &query, &buffer, client.as_deref());
+                    places.split_tests(&crate::test_files::of_root(&root));
+                    places
                 }))
                 .await;
             let _ = this.update_in(cx, |this, window, cx| this.present_places(&word, implementations, places, window, cx));
@@ -160,7 +162,7 @@ impl TaskView {
 
     pub(super) fn present_places(&mut self, word: &str, implementations: bool, places: Places, window: &mut Window, cx: &mut Context<Self>) {
         let what = if implementations { "Implementations and usages" } else { "Usages" };
-        let mut all = places.implementations.iter().chain(&places.usages);
+        let mut all = places.implementations.iter().chain(&places.usages).chain(&places.implementations_in_tests).chain(&places.usages_in_tests);
         match (all.next(), all.next()) {
             (None, _) => {
                 let message = format!("{what} of {word}: none found");
@@ -172,12 +174,16 @@ impl TaskView {
             }
             _ => {
                 let by_search = |found: bool| if found { " · text search" } else { "" };
+                let (implementations, usages) = (by_search(places.implementations_by_search), by_search(places.usages_by_search));
+                // Each section's places in tests after it, under a heading of their own.
                 let sections = vec![
-                    (format!("Implementations{}", by_search(places.implementations_by_search)), places.implementations),
-                    (format!("Usages{}", by_search(places.usages_by_search)), places.usages),
+                    crate::finder::Section::code(format!("Implementations{implementations}"), places.implementations),
+                    crate::finder::Section::tests(format!("Implementations in tests{implementations}"), places.implementations_in_tests),
+                    crate::finder::Section::code(format!("Usages{usages}"), places.usages),
+                    crate::finder::Section::tests(format!("Usages in tests{usages}"), places.usages_in_tests),
                 ];
                 let title = format!("{what} of {word}…");
-                crate::finder::Finder::open_places(self.root.clone(), title, sections, true, cx.weak_entity(), window, cx);
+                crate::finder::Finder::open_places(self.root.clone(), title, sections, cx.weak_entity(), window, cx);
             }
         }
     }

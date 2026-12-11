@@ -407,6 +407,8 @@ pub struct DiffFile {
     /// ideae patch: all of the file around its changes
     /// (`DiffState::replace_file`): no line of it is left to ask for.
     whole: bool,
+    /// ideae patch: a test's file, as the application tells it.
+    test: bool,
 }
 
 impl DiffFile {
@@ -478,6 +480,7 @@ impl DiffFile {
             }),
             language: None,
             whole: false,
+            test: false,
         }
     }
 
@@ -486,6 +489,15 @@ impl DiffFile {
     pub fn with_language(mut self, language: impl Into<SharedString>) -> Self {
         self.language = Some(language.into());
         self
+    }
+    /// ideae patch: marks it a test's file (or not), as the application tells.
+    pub fn with_test(mut self, test: bool) -> Self {
+        self.test = test;
+        self
+    }
+    /// ideae patch: whether the application told it a test's file.
+    pub fn is_test(&self) -> bool {
+        self.test
     }
     /// The syntax language: the override, or the one detected from the path.
     pub fn language(&self) -> SharedString {

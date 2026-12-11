@@ -291,6 +291,9 @@ layered! {
     review_to_agent: u32 = 0,
         "Findings back to the agent", "How many rounds in a row a reviewer's findings go to the task's agent by themselves, to fix; 0: only by a click (Keep, then Send to agent).",
         [Space, Project];
+    tests: Vec<String> = Vec::new(),
+        "Test files", "Files that are tests' besides those ideae tells by itself (a folder of tests, a name as tests have it in its language): globs from the project's root, comma-parted (qa/**, **/*.t). Their places are listed apart, their files marked in Changes.",
+        [Global, Space, Team, Project];
     closes: String = "refs".to_string(),
         "Ticket in a pull request", "What a request's description says of its tickets: fixes (the tracker may close them when it is merged), refs, or none. Asked each time; this is the first choice.",
         [Global, Space, Team, Project];
@@ -307,6 +310,8 @@ pub struct Resolved {
     pub prompts: Vec<(Snippet, Layer)>,
     /// Entries left out, and why: shown, never a reason to stop.
     pub errors: Vec<String>,
+    /// Which files are tests', by `values.tests` and the built-in rules.
+    pub tests: std::sync::Arc<crate::test_files::TestFiles>,
 }
 
 /// The layers of a project, the least specific first; a project in no
@@ -328,6 +333,7 @@ pub fn resolve(global: &Overrides, space: Option<&Overrides>, team: Option<&Over
         }
     }
     resolved.integrations.retain(|(entry, _)| !entry.disabled);
+    resolved.tests = std::sync::Arc::new(crate::test_files::TestFiles::new(&resolved.values.tests));
     resolved
 }
 
@@ -368,6 +374,7 @@ pub fn global_layer(settings: &crate::state::Settings) -> Overrides {
         stand_hosts: Some(settings.stand_hosts.clone()).filter(|t| !t.trim().is_empty()),
         links_open_in: Some(settings.links_open_in.clone()).filter(|t| !t.trim().is_empty()),
         review: Some(settings.review_method.clone()).filter(|t| !t.trim().is_empty()),
+        tests: Some(settings.test_files.clone()).filter(|t| !t.is_empty()),
         ..Default::default()
     }
 }
@@ -404,6 +411,9 @@ pub fn into_global(overrides: &Overrides, settings: &mut crate::state::Settings)
     }
     if let Some(t) = &overrides.review {
         settings.review_method = t.clone();
+    }
+    if let Some(t) = &overrides.tests {
+        settings.test_files = t.clone();
     }
     for entry in &overrides.integrations {
         match settings.integrations.iter_mut().find(|e| e.id == entry.id) {
@@ -641,6 +651,20 @@ mod tests {
         // In no space: Global and its own alone.
         let alone = resolve(&global, None, None, &project);
         assert_eq!((alone.values.agent.as_str(), alone.from.agent), ("claude", Layer::Global));
+    }
+
+    /// A team's own rules of what a test is, from its .ideae.toml, go to every place that asks; a project's own
+    /// take their place.
+    #[test]
+    fn a_team_names_its_tests() {
+        let team = team_layer("[project]\ntests = [\"qa/**\", \"**/*.t\"]\n").unwrap();
+        let resolved = resolve(&Overrides::default(), None, Some(&team), &Overrides::default());
+        assert_eq!((resolved.values.tests.len(), resolved.from.tests), (2, Layer::Team));
+        assert!(resolved.tests.is_test("qa/smoke.sh") && resolved.tests.is_test("lib/a.t") && resolved.tests.is_test("tests/a.rs"));
+        assert!(!resolved.tests.is_test("src/a.rs"));
+        let own = Overrides { tests: Some(vec!["integration/**".into()]), ..Default::default() };
+        let resolved = resolve(&Overrides::default(), None, Some(&team), &own);
+        assert!(resolved.tests.is_test("integration/a.go") && !resolved.tests.is_test("qa/smoke.sh"));
     }
 
     #[test]

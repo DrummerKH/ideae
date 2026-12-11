@@ -82,6 +82,8 @@ enum CommandRow {
     /// Holds the index into [`CommandState::matched`].
     Item(usize),
     Separator,
+    /// ideae patch: a title over groups (`CommandEntry::Title`).
+    Title(SharedString),
 }
 
 #[derive(Clone, PartialEq)]
@@ -352,7 +354,7 @@ impl CommandState {
         match self.model.entries.get(matched.entry_ix)? {
             CommandEntry::Item(item) => Some(item),
             CommandEntry::Group(group) => group.items.get(matched.item_ix),
-            CommandEntry::Separator => None,
+            CommandEntry::Separator | CommandEntry::Title(_) => None,
         }
     }
 
@@ -374,10 +376,16 @@ impl CommandState {
         // A separator is only drawn once something follows it, which drops the
         // leading, trailing and doubled separators a filtered list leaves behind.
         let mut pending_separator = false;
+        // ideae patch: a title waits, as a separator does, for an item to follow it.
+        let mut pending_title: Option<SharedString> = None;
 
         for (entry_ix, entry) in self.model.entries.iter().enumerate() {
             match entry {
                 CommandEntry::Separator => pending_separator = !rows.is_empty(),
+                CommandEntry::Title(title) => {
+                    pending_separator = !rows.is_empty();
+                    pending_title = Some(title.clone());
+                }
                 CommandEntry::Item(item) => {
                     let item_ix = ungrouped_item_ix;
                     ungrouped_item_ix += 1;
@@ -388,6 +396,9 @@ impl CommandState {
                     if pending_separator {
                         rows.push(CommandRow::Separator);
                         pending_separator = false;
+                    }
+                    if let Some(title) = pending_title.take() {
+                        rows.push(CommandRow::Title(title));
                     }
 
                     let index_path = IndexPath::new(item_ix).section(0);
@@ -418,6 +429,9 @@ impl CommandState {
                     if pending_separator {
                         rows.push(CommandRow::Separator);
                         pending_separator = false;
+                    }
+                    if let Some(title) = pending_title.take() {
+                        rows.push(CommandRow::Title(title));
                     }
 
                     if let Some(heading) = group.heading() {
@@ -716,7 +730,7 @@ impl CommandState {
             .map(|(row_ix, row)| {
                 let row = match row {
                     CommandRow::Separator => return size(px(0.), px(SEPARATOR_ROW_HEIGHT)),
-                    CommandRow::Heading(_) => self.render_row(row_ix, window, cx),
+                    CommandRow::Heading(_) | CommandRow::Title(_) => self.render_row(row_ix, window, cx),
                     CommandRow::Item(matched_ix) => {
                         let binding = self.item_binding(*matched_ix, window, cx);
                         bindings[*matched_ix] = binding.as_ref().map(|kbd| kbd.keystroke().clone());
@@ -816,6 +830,12 @@ impl CommandState {
             Some(CommandRow::Heading(heading)) => {
                 self.heading_row(heading.clone(), cx).into_any_element()
             }
+            // ideae patch: a title reads over the headings under it.
+            Some(CommandRow::Title(title)) => self
+                .heading_row(title.clone(), cx)
+                .font_semibold()
+                .text_color(cx.theme().foreground)
+                .into_any_element(),
             Some(CommandRow::Item(matched_ix)) => self.render_item(*matched_ix, window, cx),
         }
     }
@@ -1541,6 +1561,7 @@ mod tests {
                 CommandEntry::Item(item) => command.item(item),
                 CommandEntry::Group(group) => command.group(group),
                 CommandEntry::Separator => command.separator(),
+                CommandEntry::Title(title) => command.title(title),
             })
     }
 

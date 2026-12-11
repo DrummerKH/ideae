@@ -124,7 +124,7 @@ impl TaskView {
             let (parsed, body) = cx
                 .background_spawn(async move {
                     let body: Vec<SharedString> = git::commit_body(&root, &to).lines().map(|l| SharedString::from(l.to_string())).collect();
-                    (parse_patch(git::commit_patch(&root, &to), &mut 0), body)
+                    (parse_patch(git::commit_patch(&root, &to), &mut 0, &root), body)
                 })
                 .await;
             let _ = this.update(cx, |t, cx| {

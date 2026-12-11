@@ -751,7 +751,9 @@ impl DiffState {
         if self.keys.get(ix) != Some(&key) {
             return false;
         }
-        self.files[ix] = file.into_whole();
+        // ideae patch: the application's mark of the file stays with it.
+        let test = self.files[ix].is_test();
+        self.files[ix] = file.into_whole().with_test(test);
         self.presentations[ix] = None;
         // A round of colours of its own: the one that coloured the files
         // before is done, and would not come back to this one.

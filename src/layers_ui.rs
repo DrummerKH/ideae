@@ -349,8 +349,14 @@ fn text_of(o: &Overrides, id: &str) -> Option<String> {
         "base" => o.base.clone(),
         "stand_hosts" => o.stand_hosts.clone(),
         "review" => o.review.clone(),
+        "tests" => o.tests.as_ref().map(|globs| globs.join(", ")),
         _ => None,
     }
+}
+
+/// Globs as one line of text says them: comma- or space-parted.
+pub fn globs_of(text: &str) -> Vec<String> {
+    text.split([',', ' ', '\n']).map(str::trim).filter(|g| !g.is_empty()).map(str::to_string).collect()
 }
 
 fn put_text(o: &mut Overrides, id: &str, value: Option<String>) {
@@ -362,6 +368,7 @@ fn put_text(o: &mut Overrides, id: &str, value: Option<String>) {
         "base" => o.base = value,
         "stand_hosts" => o.stand_hosts = value,
         "review" => o.review = value,
+        "tests" => o.tests = value.map(|text| globs_of(&text)).filter(|globs| !globs.is_empty()),
         _ => {}
     }
 }

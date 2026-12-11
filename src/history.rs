@@ -405,7 +405,7 @@ impl HistoryView {
                     async move {
                         let patch = git::commit_patch(&root, &hash);
                         let body: Vec<SharedString> = git::commit_body(&root, &hash).lines().map(|l| SharedString::from(l.to_string())).collect();
-                        (crate::task::with_languages(DiffFile::parse(&patch).unwrap_or_default()), (git::first_changed_lines(&patch), body))
+                        (crate::task::with_languages(DiffFile::parse(&patch).unwrap_or_default(), &root), (git::first_changed_lines(&patch), body))
                     }
                 })
                 .await;

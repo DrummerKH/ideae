@@ -764,6 +764,15 @@ fn pages(
         ),
         SettingPage::new("Git").default_open(true).group(
             SettingGroup::new().title("Diffs")
+                .item({
+                    let (read, write) = (draft.clone(), draft.clone());
+                    SettingItem::new(
+                        "Test files",
+                        SettingField::input(move |_| read.borrow().test_files.join(", ").into(), move |value: SharedString, _| write.borrow_mut().test_files = crate::layers_ui::globs_of(&value))
+                            .own(draft, "test_files"),
+                    )
+                    .description(about_layered(layers, "tests", "Files that are tests' besides those told by themselves (a folder of tests, a name as tests have it in its language): globs from a project's root, comma-parted (qa/**, **/*.t). Their places are listed apart, their files marked in Changes. A space, the team's .ideae.toml (`[project] tests = [\"qa/**\"]`) or a project can name its own, in place of these."))
+                })
                 .item(switch(
                     draft,
                     "diff_unified",

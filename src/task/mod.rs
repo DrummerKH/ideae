@@ -500,6 +500,8 @@ struct ChangedFile {
     status: DiffFileStatus,
     additions: usize,
     deletions: usize,
+    /// A test's, by the project's rules: marked in the list, apart with Tests apart.
+    test: bool,
 }
 
 pub enum TaskEvent {
@@ -1062,7 +1064,7 @@ impl TaskView {
                         let at = format!("{} {} {base_at}", read.info.last_hash, git::ignore_whitespace());
                         // Not read (git did not answer): asked again at the next refresh.
                         let since = (review && (asked || at != was_at)).then(|| match (!read.failed).then(|| git::since_review(&root, read.info.base.as_deref()).ok()).flatten() {
-                            Some(Some(since)) => Some((at, Some((since.mark, since.from)), parse_patch(since.patch, &mut seen.2))),
+                            Some(Some(since)) => Some((at, Some((since.mark, since.from)), parse_patch(since.patch, &mut seen.2, &root))),
                             Some(None) => {
                                 seen.2 = text_hash("");
                                 Some((at, None, None))
@@ -1077,13 +1079,13 @@ impl TaskView {
                                 // Nothing committed on the branch yet: one patch, parsed
                                 // once and kept once (`shared`).
                                 let same = branch == working;
-                                let patch = parse_patch(working, &mut seen.0);
+                                let patch = parse_patch(working, &mut seen.0, &root);
                                 let (branch, shared) = match &patch {
                                     Some(_) if same => {
                                         seen.1 = seen.0;
                                         (None, true)
                                     }
-                                    _ => (parse_patch(branch, &mut seen.1), false),
+                                    _ => (parse_patch(branch, &mut seen.1, &root), false),
                                 };
                                 let staged: HashSet<u64> = git::hunks(&staged).iter().map(|hunk| changes::staged_key(&hunk.path, &hunk.changes)).collect();
                                 (patch, branch, shared, Some(staged))
@@ -3163,13 +3165,13 @@ mod disk_tests {
     fn a_patch_is_parsed_once() {
         let patch = "diff --git a/a.txt b/a.txt\nindex 5626abf..f719efd 100644\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1,2 @@\n one\n+two\n";
         let mut seen = text_hash("");
-        assert!(parse_patch(String::new(), &mut seen).is_none(), "nothing changed, as at the start");
-        let parsed = parse_patch(patch.into(), &mut seen).unwrap();
+        assert!(parse_patch(String::new(), &mut seen, std::path::Path::new("")).is_none(), "nothing changed, as at the start");
+        let parsed = parse_patch(patch.into(), &mut seen, std::path::Path::new("")).unwrap();
         assert_eq!(parsed.files.len(), 1);
         assert_eq!(parsed.first_lines.get("a.txt"), Some(&1));
         assert!(parsed.hashes.contains_key("a.txt"));
-        assert!(parse_patch(patch.into(), &mut seen).is_none(), "the same again");
-        assert!(parse_patch(String::new(), &mut seen).is_some_and(|p| p.files.is_empty()), "committed: no changes left");
+        assert!(parse_patch(patch.into(), &mut seen, std::path::Path::new("")).is_none(), "the same again");
+        assert!(parse_patch(String::new(), &mut seen, std::path::Path::new("")).is_some_and(|p| p.files.is_empty()), "committed: no changes left");
     }
 }
 

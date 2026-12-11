@@ -22,6 +22,8 @@ impl GitCommand {
 /// that only those in view are laid out.
 pub(super) enum ChangeRow {
     Head { staged: bool, title: String },
+    /// With Tests apart, the heading of a section's tests' files.
+    Tests(usize),
     Nothing,
     Dir { path: String, label: String, depth: usize, in_staged: bool, folded: bool },
     File { ix: usize, depth: usize, in_staged: bool },
@@ -265,6 +267,7 @@ impl TaskView {
                     let row = match &rows[at] {
                         ChangeRow::Head { staged: true, title } => section("unstage-all", title.clone(), "Unstage all", false, cx).into_any_element(),
                         ChangeRow::Head { staged: false, title } => section("stage-all", title.clone(), "Stage all", true, cx).into_any_element(),
+                        ChangeRow::Tests(count) => tests_heading(*count, cx.theme().muted_foreground).px_3().pb_1().into_any_element(),
                         ChangeRow::Nothing => div().px_3().text_sm().text_color(cx.theme().muted_foreground).child("No uncommitted changes").into_any_element(),
                         ChangeRow::StashHead => div().px_3().text_xs().text_color(cx.theme().muted_foreground).child(format!("STASHES ({})", this.stashes.len())).into_any_element(),
                         ChangeRow::File { ix, depth, in_staged } if *ix < this.files.len() => this.render_change_row(*ix, *depth, *in_staged, cx),
@@ -409,12 +412,13 @@ impl TaskView {
     /// The files of a section as rows of a folder tree, what is under a folded folder left out.
     fn change_tree_rows(&self, rows: &mut Vec<ChangeRow>, files: &[usize], in_staged: bool) {
         let section = if in_staged { "staged" } else { "changes" };
-        let paths: Vec<(usize, &str)> = files.iter().map(|&ix| (ix, self.files[ix].path.as_ref())).collect();
+        let paths: Vec<Shown> = files.iter().map(|&ix| (ix, self.files[ix].path.as_ref(), self.files[ix].test)).collect();
         let mut hidden_under: Option<String> = None;
         for node in changes_shown(&paths) {
             let path = match &node {
                 ChangeNode::Dir { path, .. } => path.as_str(),
                 ChangeNode::File { ix, .. } => self.files[*ix].path.as_ref(),
+                ChangeNode::Tests { .. } => "",
             };
             if let Some(prefix) = &hidden_under {
                 if path.starts_with(prefix.as_str()) {
@@ -424,6 +428,7 @@ impl TaskView {
             }
             match node {
                 ChangeNode::File { ix, depth } => rows.push(ChangeRow::File { ix, depth, in_staged }),
+                ChangeNode::Tests { count } => rows.push(ChangeRow::Tests(count)),
                 ChangeNode::Dir { path, label, depth } => {
                     let folded = self.folded_changes.contains(&format!("{section}:{path}"));
                     if folded {
@@ -674,6 +679,7 @@ impl TaskView {
                     .min_w_0()
                     .gap_1p5()
                     .child(div().min_w_0().flex_shrink_0().max_w_full().truncate().when(viewed, |d| d.text_color(cx.theme().muted_foreground)).child(marked_label(name.into(), Some(mark), viewed, cx)))
+                    .when(file.test, |row| row.child(test_mark(cx.theme().muted_foreground)))
                     // As a list, a file has its folder after its name: there is no tree to tell it.
                     .when_some(folder_shown(&file.path), |row, folder| row.child(div().flex_1().min_w_0().truncate().text_xs().text_color(cx.theme().muted_foreground).child(folder))),
             )

@@ -25,6 +25,7 @@ grep-matcher = "0.1.9"
 grep-regex = "0.1.14"
 grep-searcher = "0.1.17"
 ignore = "0.4.34"
+globset = "0.4"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "ico", "gif", "webp", "bmp"] }
 resvg = { version = "0.46", default-features = false, features = ["text", "system-fonts", "raster-images"] }
 mermaid-rs-renderer = { version = "0.3.1", default-features = false }

@@ -4475,6 +4475,7 @@ dependencies = [
  "flate2",
  "futures",
  "futures-lite",
+ "globset",
  "gpui-cn",
  "gpui-fast-linux",
  "gpui-fast-macos",

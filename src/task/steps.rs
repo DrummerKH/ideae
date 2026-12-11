@@ -415,7 +415,7 @@ impl TaskView {
         let (root, to) = (self.root.clone(), step.tree.clone());
         cx.spawn(async move |this, cx| {
             let tree = to.clone();
-            let parsed = cx.background_spawn(async move { parse_patch(git::git_status(&root, &["diff", &from, &to]).unwrap_or_default(), &mut 0) }).await;
+            let parsed = cx.background_spawn(async move { parse_patch(git::git_status(&root, &["diff", &from, &to]).unwrap_or_default(), &mut 0, &root) }).await;
             let _ = this.update(cx, |t, cx| {
                 // Another step asked for meanwhile.
                 if t.changes.read(cx).step != ix {

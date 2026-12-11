@@ -110,6 +110,13 @@ impl Command {
         self
     }
 
+    /// ideae patch: a title over the groups that follow, after a divider;
+    /// drawn only when an item follows it.
+    pub fn title(mut self, title: impl Into<SharedString>) -> Self {
+        self.entries.push(CommandEntry::Title(title.into()));
+        self
+    }
+
     /// Show or hide the query field and local filtering.
     pub fn searchable(mut self, searchable: bool) -> Self {
         self.searchable = searchable;

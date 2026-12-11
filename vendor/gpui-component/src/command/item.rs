@@ -244,6 +244,9 @@ pub enum CommandEntry {
     /// A separator that ends up leading, trailing, or next to another
     /// separator once the query has filtered the list is not rendered.
     Separator,
+    /// ideae patch: a title over the groups after it, after a divider: drawn
+    /// only when an item follows it (Find in files' matches in tests).
+    Title(SharedString),
 }
 
 impl CommandEntry {
@@ -254,6 +257,7 @@ impl CommandEntry {
             (Self::Item(item), Self::Item(other)) => item.same_layout(other),
             (Self::Group(group), Self::Group(other)) => group.same_layout(other),
             (Self::Separator, Self::Separator) => true,
+            (Self::Title(title), Self::Title(other)) => title == other,
             _ => false,
         }
     }
@@ -265,6 +269,7 @@ impl Clone for CommandEntry {
             Self::Item(item) => Self::Item(item.clone()),
             Self::Group(group) => Self::Group(group.clone()),
             Self::Separator => Self::Separator,
+            Self::Title(title) => Self::Title(title.clone()),
         }
     }
 }

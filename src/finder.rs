@@ -67,12 +67,10 @@ pub struct Finder {
     outline: Arc<Vec<Hit>>,
     /// For `Places`: the headings, each with its places; `hits` holds them
     /// all and `shown` how many of each pass the query.
-    sections: Arc<Vec<(String, Vec<Hit>)>>,
-    /// For `Places`: how many of each section's are in tests; whether they
-    /// are told apart (a name's places, not bookmarks).
-    in_tests: Rc<Vec<usize>>,
-    tests_apart: bool,
+    sections: Arc<Vec<Section>>,
     shown: Rc<Vec<usize>>,
+    /// Find in files: where the matches in tests start in `hits`, and their title.
+    tests_from: Option<(usize, SharedString)>,
     root: PathBuf,
     files: Arc<Vec<String>>,
     task: WeakEntity<TaskView>,
@@ -99,6 +97,24 @@ pub struct Finder {
 }
 
 type Colored = (std::ops::Range<usize>, HighlightStyle);
+
+/// A heading of a list of places, with its places; `tests`: those of the
+/// section before it that are in tests, left out with Tests.
+pub struct Section {
+    pub heading: String,
+    pub hits: Vec<Hit>,
+    pub tests: bool,
+}
+
+impl Section {
+    pub fn code(heading: String, hits: Vec<Hit>) -> Self {
+        Self { heading, hits, tests: false }
+    }
+
+    pub fn tests(heading: String, hits: Vec<Hit>) -> Self {
+        Self { heading, hits, tests: true }
+    }
+}
 
 /// A piece of a file around a place: its lines from `first` (1-based), their
 /// colors, and which line the place is on with its matches.
@@ -140,7 +156,7 @@ impl Finder {
     /// Find in files with `query` searched for at once: the text selected
     /// where it was asked from.
     pub fn open_grep(root: PathBuf, files: Arc<Vec<String>>, query: String, task: WeakEntity<TaskView>, window: &mut Window, cx: &mut App) {
-        Self::open_inner(FinderKind::Grep, root, files, Vec::new(), Vec::new(), String::new(), None, query, false, task, window, cx)
+        Self::open_inner(FinderKind::Grep, root, files, Vec::new(), Vec::new(), String::new(), None, query, task, window, cx)
     }
 
     /// A fixed list of places to choose from (several definitions of a name).
@@ -148,21 +164,12 @@ impl Finder {
         Self::open_with(FinderKind::Outline, root, Arc::default(), hits, task, window, cx)
     }
 
-    /// Places under headings (Ctrl+Alt+B: implementations, then usages).
-    /// Sections without places are left out. `tests_apart`: those in tests
-    /// after the code's, counted, left out with Tests (a name's places, not
-    /// bookmarks).
-    pub fn open_places(
-        root: PathBuf,
-        title: String,
-        sections: Vec<(String, Vec<Hit>)>,
-        tests_apart: bool,
-        task: WeakEntity<TaskView>,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        let sections = sections.into_iter().filter(|(_, hits)| !hits.is_empty()).collect();
-        Self::open_inner(FinderKind::Places, root, Arc::default(), Vec::new(), sections, title, None, String::new(), tests_apart, task, window, cx)
+    /// Places under headings (Ctrl+Alt+B: implementations, then usages,
+    /// each followed by its places in tests). Sections without places are
+    /// left out.
+    pub fn open_places(root: PathBuf, title: String, sections: Vec<Section>, task: WeakEntity<TaskView>, window: &mut Window, cx: &mut App) {
+        let sections = sections.into_iter().filter(|s| !s.hits.is_empty()).collect();
+        Self::open_inner(FinderKind::Places, root, Arc::default(), Vec::new(), sections, title, None, String::new(), task, window, cx)
     }
 
     /// The outline of `path`, from items already extracted.
@@ -186,14 +193,14 @@ impl Finder {
 
     /// Go to a class, a function, a type anywhere in the project.
     pub fn open_symbols(root: PathBuf, symbols: SymbolSource, task: WeakEntity<TaskView>, window: &mut Window, cx: &mut App) {
-        Self::open_inner(FinderKind::Symbols, root, Arc::default(), Vec::new(), Vec::new(), String::new(), Some(symbols), String::new(), false, task, window, cx)
+        Self::open_inner(FinderKind::Symbols, root, Arc::default(), Vec::new(), Vec::new(), String::new(), Some(symbols), String::new(), task, window, cx)
     }
 
     /// One of `items` to choose, each a name with `DETAIL` and what it is;
     /// `picked` gets the `path` of the one chosen.
     pub fn open_pick(title: String, root: PathBuf, items: Vec<Hit>, picked: Picked, task: WeakEntity<TaskView>, window: &mut Window, cx: &mut App) {
         PICK.with(|pick| *pick.borrow_mut() = Some((title, picked)));
-        Self::open_inner(FinderKind::Pick, root, Arc::default(), items, Vec::new(), String::new(), None, String::new(), false, task, window, cx)
+        Self::open_inner(FinderKind::Pick, root, Arc::default(), items, Vec::new(), String::new(), None, String::new(), task, window, cx)
     }
 
     fn open_with(
@@ -205,7 +212,7 @@ impl Finder {
         window: &mut Window,
         cx: &mut App,
     ) {
-        Self::open_inner(kind, root, files, outline, Vec::new(), String::new(), None, String::new(), false, task, window, cx)
+        Self::open_inner(kind, root, files, outline, Vec::new(), String::new(), None, String::new(), task, window, cx)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -214,29 +221,16 @@ impl Finder {
         root: PathBuf,
         files: Arc<Vec<String>>,
         outline: Vec<Hit>,
-        sections: Vec<(String, Vec<Hit>)>,
+        sections: Vec<Section>,
         symbols: Option<SymbolSource>,
-        tests_apart: bool,
         task: WeakEntity<TaskView>,
     ) -> Self {
-        // Each section's code first, its tests under it.
-        let sections: Vec<(String, Vec<Hit>)> = sections
-            .into_iter()
-            .map(|(heading, mut hits)| {
-                if tests_apart {
-                    tests_last(&mut hits);
-                }
-                (heading, hits)
-            })
-            .collect();
-        let in_tests: Vec<usize> = sections.iter().map(|(_, hits)| if tests_apart { hits.iter().filter(|h| is_test_path(&h.path)).count() } else { 0 }).collect();
         Finder {
             kind,
-            tests_apart,
             outline: Arc::new(outline),
-            in_tests: Rc::new(in_tests),
             sections: Arc::new(sections),
             shown: Rc::default(),
+            tests_from: None,
             root,
             hits: Rc::new(Vec::new()),
             files,
@@ -262,11 +256,10 @@ impl Finder {
         root: PathBuf,
         files: Arc<Vec<String>>,
         outline: Vec<Hit>,
-        sections: Vec<(String, Vec<Hit>)>,
+        sections: Vec<Section>,
         title: String,
         symbols: Option<SymbolSource>,
         query: String,
-        tests_apart: bool,
         task: WeakEntity<TaskView>,
         window: &mut Window,
         cx: &mut App,
@@ -278,7 +271,7 @@ impl Finder {
                 c.select_query(window, cx);
             });
         }
-        let finder = cx.new(|_| Finder::new(kind, root, files, outline, sections, symbols, tests_apart, task));
+        let finder = cx.new(|_| Finder::new(kind, root, files, outline, sections, symbols, task));
         if kind == FinderKind::Pick {
             let picked = PICK.with(|pick| pick.borrow_mut().take());
             finder.update(cx, |f, _| f.picked = picked);
@@ -333,9 +326,15 @@ impl Finder {
                     // The list's height follows what it holds, up to this.
                     .max_h(px(420.));
                 if kind == FinderKind::Grep {
-                    // A group a file: its path once, its lines under it.
+                    // A group a file: its path once, its lines under it; the tests' files under a title.
+                    let tests_from = finder.read(cx).tests_from.clone();
                     let mut rest = &hits[..];
                     for &count in shown.iter() {
+                        if let Some((from, title)) = &tests_from
+                            && hits.len() - rest.len() == *from
+                        {
+                            palette = palette.title(title.clone());
+                        }
                         let (these, after) = rest.split_at(count.min(rest.len()));
                         rest = after;
                         let Some(first) = these.first() else { continue };
@@ -347,27 +346,23 @@ impl Finder {
                         palette = palette.group(CommandGroup::new().label(label).items(these.iter().map(|hit| item(hit, kind))));
                     }
                 } else if kind == FinderKind::Places {
-                    let (sections, colors, in_tests) = {
+                    let (sections, colors) = {
                         let f = finder.read(cx);
-                        (f.sections.clone(), f.row_colors.clone(), f.in_tests.clone())
+                        (f.sections.clone(), f.row_colors.clone())
                     };
                     let colors_of = |hit: &Hit| {
                         let key = (hit.path.as_str(), hit.line);
                         colors.binary_search_by(|((path, line), _)| (path.as_str(), *line).cmp(&key)).ok().map(|ix| colors[ix].1.clone())
                     };
                     let mut rest = &hits[..];
-                    for (((heading, all), &count), &tests) in sections.iter().zip(shown.iter()).zip(in_tests.iter()) {
+                    for (section, &count) in sections.iter().zip(shown.iter()) {
                         let (these, after) = rest.split_at(count.min(rest.len()));
                         rest = after;
                         // Every section stays, even when the query empties it:
                         // the confirmed index names the section by position.
-                        let label = match tests {
-                            0 => format!("{heading} ({})", all.len()),
-                            tests => format!("{heading} ({} · {tests} in tests)", all.len()),
-                        };
                         palette = palette.group(
                             CommandGroup::new()
-                                .label(label)
+                                .label(format!("{} ({})", section.heading, section.hits.len()))
                                 .items(these.iter().map(|hit| item_colored(hit, kind, colors_of(hit)))),
                         );
                     }
@@ -421,7 +416,7 @@ impl Finder {
                             )
                     });
                 }
-                if kind == FinderKind::Places && finder.read(cx).in_tests.iter().any(|&n| n > 0) {
+                if kind == FinderKind::Places && finder.read(cx).sections.iter().any(|s| s.tests) {
                     let toggle = finder.clone();
                     palette = palette.footer(move |_, _, cx| {
                         let toggle = toggle.clone();
@@ -437,7 +432,7 @@ impl Finder {
                                     .ghost()
                                     .label("Tests")
                                     .selected(crate::state::with_settings(|s| s.places_tests))
-                                    .tooltip("Places in tests listed too, on green")
+                                    .tooltip("Places in tests listed too, under their own headings")
                                     .on_click(move |_, _, cx| {
                                         let mut settings = crate::state::settings();
                                         settings.places_tests = !settings.places_tests;
@@ -476,15 +471,15 @@ impl Finder {
         match self.kind {
             FinderKind::Places => {
                 let needle = query.to_lowercase();
-                let tests = !self.tests_apart || crate::state::with_settings(|s| s.places_tests);
-                let matches = |h: &Hit| {
-                    (tests || !is_test_path(&h.path)) && (needle.is_empty() || h.text.to_lowercase().contains(&needle) || h.path.to_lowercase().contains(&needle))
-                };
+                let tests = crate::state::with_settings(|s| s.places_tests);
+                let matches = |h: &Hit| needle.is_empty() || h.text.to_lowercase().contains(&needle) || h.path.to_lowercase().contains(&needle);
                 let mut hits = Vec::new();
                 let mut shown = Vec::new();
-                for (_, section) in self.sections.iter() {
+                for section in self.sections.iter() {
                     let before = hits.len();
-                    hits.extend(section.iter().filter(|h| matches(h)).cloned());
+                    if tests || !section.tests {
+                        hits.extend(section.hits.iter().filter(|h| matches(h)).cloned());
+                    }
                     shown.push(hits.len() - before);
                 }
                 self.shown = Rc::new(shown);
@@ -520,6 +515,7 @@ impl Finder {
                     // The search for what was typed before must not land after this.
                     self._search = Task::ready(());
                     self.searching = false;
+                    self.tests_from = None;
                     self.set_hits(Vec::new(), cx);
                     return;
                 }
@@ -533,14 +529,18 @@ impl Finder {
                     // Dropped with this task when a newer query comes: the walk ends.
                     let stop = search::StopOnDrop::default();
                     let flag = stop.flag();
-                    let hits = cx
+                    let (hits, code) = cx
                         .background_spawn(async move {
                             let mut hits = grep(&root, &query, regex, &mask, &flag);
-                            tests_last(&mut hits);
-                            hits
+                            let code = tests_last(&mut hits, &crate::test_files::of_root(&root));
+                            (hits, code)
                         })
                         .await;
-                    let _ = this.update(cx, |f, cx| f.set_hits(hits, cx));
+                    let _ = this.update(cx, |f, cx| {
+                        let tests: usize = hits.get(code..).unwrap_or_default().iter().map(|h| h.ranges.len().max(1)).sum();
+                        f.tests_from = (tests > 0).then(|| (code, SharedString::from(format!("Matches in tests ({tests})"))));
+                        f.set_hits(hits, cx)
+                    });
                 });
             }
         }
@@ -593,7 +593,7 @@ impl Finder {
     /// The places' code colored as the editor colors it, each line on its
     /// own: off the UI thread, once.
     fn color_places(&mut self, cx: &mut Context<Self>) {
-        let rows: Vec<(String, u32, String)> = self.sections.iter().flat_map(|(_, hits)| hits).take(PLACES_COLORED).map(|h| (h.path.clone(), h.line, h.text.trim().to_string())).collect();
+        let rows: Vec<(String, u32, String)> = self.sections.iter().flat_map(|s| &s.hits).take(PLACES_COLORED).map(|h| (h.path.clone(), h.line, h.text.trim().to_string())).collect();
         let (root, theme) = (self.root.clone(), cx.theme().highlight_theme.clone());
         self._row_colors = cx.spawn(async move |this, cx| {
             let colored = cx
@@ -657,40 +657,14 @@ impl Finder {
     }
 }
 
-/// The code first, the tests under it: each file's lines stay together, in the order found.
-fn tests_last(hits: &mut [Hit]) {
-    hits.sort_by_key(|h| is_test_path(&h.path));
-}
-
-/// A test file's header, green as its places are in a list of them: told apart from the code at a glance.
-pub(crate) fn test_tint(file: &gpui_kit::component::diff::DiffFile, cx: &gpui_kit::App) -> Option<gpui_kit::Hsla> {
-    is_test_path(file.path()).then(|| cx.theme().green.opacity(TEST_TINT))
-}
-
-/// How much green a test's row or header has over its ground.
-pub(crate) const TEST_TINT: f32 = 0.08;
-
-/// Whether a file is a test's, by its path (from the project's root): in a folder of tests, or named as tests are.
-pub(crate) fn is_test_path(path: &str) -> bool {
-    const FOLDERS: [&str; 10] = ["tests", "test", "__tests__", "spec", "specs", "testdata", "e2e", "cypress", "__mocks__", "__snapshots__"];
-    // As git names it, or as a language server or the file system does on Windows.
-    let mut parts = path.split(['/', '\\']).rev();
-    let name = parts.next().unwrap_or_default();
-    if parts.any(|dir| FOLDERS.iter().any(|folder| dir.eq_ignore_ascii_case(folder))) {
-        return true;
-    }
-    let Some((stem, ext)) = name.rsplit_once('.') else { return false };
-    match ext {
-        "feature" => true,
-        "go" => stem.ends_with("_test"),
-        "rs" => stem == "tests" || stem.ends_with("_tests") || stem.ends_with("_test"),
-        "py" => stem.starts_with("test_") || stem.ends_with("_test") || stem == "tests" || stem == "conftest",
-        "rb" => stem.ends_with("_spec") || stem.ends_with("_test"),
-        "php" | "cs" | "swift" => stem.ends_with("Test") || stem.ends_with("Tests"),
-        "java" | "kt" | "scala" => stem.ends_with("Test") || stem.ends_with("Tests") || stem.ends_with("IT") || stem.ends_with("Spec"),
-        "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" => [".test", ".spec", "-spec", ".cy"].iter().any(|end| stem.ends_with(end)),
-        _ => false,
-    }
+/// The code first, the tests under it: each file's lines stay together, in
+/// the order found. How many are the code's.
+fn tests_last(hits: &mut Vec<Hit>, tests: &crate::test_files::TestFiles) -> usize {
+    let (code, in_tests): (Vec<Hit>, Vec<Hit>) = std::mem::take(hits).into_iter().partition(|h| !tests.is_test(&h.path));
+    let count = code.len();
+    *hits = code;
+    hits.extend(in_tests);
+    count
 }
 
 /// A place's second line: `Name.kt:99`, then its folder, cut first.
@@ -923,18 +897,15 @@ fn item_colored(hit: &Hit, kind: FinderKind, colors: Option<Rc<[Colored]>>) -> C
                 v_flex()
                     .min_w_0()
                     .flex_1()
-                    // A test's, on green: told from the code at a glance.
-                    .when(is_test_path(&hit.path), |row| row.bg(cx.theme().green.opacity(TEST_TINT)).rounded(px(3.)).px(px(4.)).mx(px(-4.)))
                     .child(div().min_w_0().truncate().font_family(cx.theme().mono_font_family.clone()).text_sm().child(highlighted(&hit, colors.as_deref().unwrap_or_default(), cx)))
                     .child(where_it_is(&name, &dir, hit.line, muted))
                     .into_any_element()
             }
-            // The code, and its line: the file heads the group. A test's on green, as in the places of a name.
+            // The code, and its line: the file heads the group.
             FinderKind::Grep => h_flex()
                 .gap_3()
                 .min_w_0()
                 .flex_1()
-                .when(is_test_path(&hit.path), |row| row.bg(cx.theme().green.opacity(TEST_TINT)).rounded(px(3.)).px(px(4.)).mx(px(-4.)))
                 .child(
                     div()
                         .flex_1()
@@ -1224,34 +1195,24 @@ mod tests {
         assert_eq!(order, want.map(|(p, l)| (p.to_string(), l)));
     }
 
-    /// A test's file is told by its path: a folder of tests, or a name as tests have it in its language.
-    #[test]
-    fn a_test_is_told_by_its_path() {
-        use super::is_test_path;
-        for path in ["tests/Unit/CartTest.php", "src/Cart/CartTest.php", "app/__tests__/cart.js", "spec/cart_spec.rb", "pkg/cart_test.go", "test_cart.py", "web/cart.test.tsx", "web/cart.spec.ts", "features/cart.feature", "Tests/Cart.php", "core/src/x/tests/a.rs", "src/task/unicode_tests.rs", "app/tests.py", "conftest.py", "web/app.e2e-spec.ts", "web/cart.cy.ts", "src/CartIT.java", "src\\Tests\\Cart.php"] {
-            assert!(is_test_path(path), "{path}");
-        }
-        for path in ["src/Cart.php", "src/Testing.php", "src/contest.rs", "web/cart.ts", "latest/a.py", "src/TestCase.php", "attest.go"] {
-            assert!(!is_test_path(path), "{path}");
-        }
-    }
-
     /// Find in files lists the code first and the tests under it, each file's lines together and in order.
     #[test]
     fn found_tests_come_after_the_code() {
         let hit = |path: &str, line: u32| super::Hit { path: path.into(), line, col: 0, text: String::new(), ranges: Vec::new() };
-        let mut hits = vec![hit("src/a.php", 1), hit("src/a.php", 9), hit("tests/ATest.php", 2), hit("tests/ATest.php", 4), hit("web/b.ts", 3), hit("web/b.test.ts", 1)];
-        super::tests_last(&mut hits);
+        let mut hits = vec![hit("qa/a.php", 5), hit("src/a.php", 1), hit("src/a.php", 9), hit("tests/ATest.php", 2), hit("tests/ATest.php", 4), hit("web/b.ts", 3), hit("web/b.test.ts", 1)];
+        // The project's own rules too.
+        let code = super::tests_last(&mut hits, &crate::test_files::TestFiles::new(&["qa/**".into()]));
         let order: Vec<(String, u32)> = hits.into_iter().map(|h| (h.path, h.line)).collect();
-        let want = [("src/a.php", 1), ("src/a.php", 9), ("web/b.ts", 3), ("tests/ATest.php", 2), ("tests/ATest.php", 4), ("web/b.test.ts", 1)];
+        let want = [("src/a.php", 1), ("src/a.php", 9), ("web/b.ts", 3), ("qa/a.php", 5), ("tests/ATest.php", 2), ("tests/ATest.php", 4), ("web/b.test.ts", 1)];
         assert_eq!(order, want.map(|(p, l)| (p.to_string(), l)));
+        assert_eq!(code, 3);
     }
 
-    /// The places in tests are under the code's; with Tests off, they are left out of the list, their sections still
-    /// saying how many there are. Bookmarks are not told apart.
+    /// The places in tests are a section of their own; with Tests off, they are left out of the list, the code's
+    /// sections as they were.
     #[gpui_kit::test]
     fn places_in_tests_are_left_out_when_asked(cx: &mut gpui_kit::TestAppContext) {
-        use super::{Finder, FinderKind, Hit};
+        use super::{Finder, FinderKind, Hit, Section};
         use gpui_kit::AppContext as _;
         // Settings are the app's: one test at a time changes them, and they are as they were after, failed or not.
         let _one = crate::workspace::variants::tests::ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
@@ -1267,9 +1228,9 @@ mod tests {
             crate::theme::init(cx);
         });
         let hit = |path: &str| Hit { path: path.into(), line: 1, col: 0, text: "cart()".into(), ranges: Vec::new() };
-        let sections = || vec![("Usages".to_string(), vec![hit("tests/ATest.php"), hit("src/a.php"), hit("src/b.php")])];
-        let finder = cx.new(|_| Finder::new(FinderKind::Places, std::path::PathBuf::new(), Default::default(), Vec::new(), sections(), None, true, gpui_kit::WeakEntity::new_invalid()));
-        let listed = |cx: &mut gpui_kit::TestAppContext| finder.read_with(cx, |f, _| (f.hits.iter().map(|h| h.path.clone()).collect::<Vec<_>>(), f.in_tests.to_vec()));
+        let sections = vec![Section::code("Usages".into(), vec![hit("src/a.php"), hit("src/b.php")]), Section::tests("Usages in tests".into(), vec![hit("tests/ATest.php")])];
+        let finder = cx.new(|_| Finder::new(FinderKind::Places, std::path::PathBuf::new(), Default::default(), Vec::new(), sections, None, gpui_kit::WeakEntity::new_invalid()));
+        let listed = |cx: &mut gpui_kit::TestAppContext| finder.read_with(cx, |f, _| (f.hits.iter().map(|h| h.path.clone()).collect::<Vec<_>>(), f.shown.to_vec()));
         let set = |on: bool| {
             let mut settings = crate::state::settings();
             settings.places_tests = on;
@@ -1277,13 +1238,9 @@ mod tests {
         };
         set(true);
         finder.update(cx, |f, cx| f.query("", cx));
-        assert_eq!(listed(cx), (vec!["src/a.php".to_string(), "src/b.php".into(), "tests/ATest.php".into()], vec![1]), "the tests under the code");
+        assert_eq!(listed(cx), (vec!["src/a.php".to_string(), "src/b.php".into(), "tests/ATest.php".into()], vec![2, 1]), "the tests under the code");
         set(false);
         finder.update(cx, |f, cx| f.query("", cx));
-        assert_eq!(listed(cx), (vec!["src/a.php".to_string(), "src/b.php".into()], vec![1]));
-        let bookmarks = cx.new(|_| Finder::new(FinderKind::Places, std::path::PathBuf::new(), Default::default(), Vec::new(), sections(), None, false, gpui_kit::WeakEntity::new_invalid()));
-        bookmarks.update(cx, |f, cx| f.query("", cx));
-        let all = bookmarks.read_with(cx, |f, _| (f.hits.iter().map(|h| h.path.clone()).collect::<Vec<_>>(), f.in_tests.to_vec()));
-        assert_eq!(all, (vec!["tests/ATest.php".to_string(), "src/a.php".into(), "src/b.php".into()], vec![0]), "bookmarks as they are, Tests or not");
+        assert_eq!(listed(cx), (vec!["src/a.php".to_string(), "src/b.php".into()], vec![2, 0]));
     }
 }

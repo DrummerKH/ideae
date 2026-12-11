@@ -197,8 +197,6 @@ type RangeHandler = Rc<dyn Fn(&DiffLineRange, &mut Window, &mut App)>;
 type ClickHandler = Rc<dyn Fn(&DiffLinePosition, &ClickEvent, &mut Window, &mut App)>;
 type HoverHandler = Rc<dyn Fn(Option<&DiffLinePosition>, &mut Window, &mut App)>;
 type StatusRenderer = Rc<dyn Fn(&DiffFile, &mut Window, &mut App) -> Option<SharedString>>;
-// ideae patch: a color laid over a file's header (a test file's), none for most.
-type TintRenderer = Rc<dyn Fn(&DiffFile, &App) -> Option<Hsla>>;
 type HunkRenderer = Rc<
     dyn Fn(&DiffFile, std::ops::Range<usize>, std::ops::Range<usize>, &mut Window, &mut App) -> Option<AnyElement>,
 >;
@@ -213,8 +211,6 @@ struct HeaderSlots {
     // end of a hunk's metadata row.
     status: Option<StatusRenderer>,
     hunk_suffix: Option<HunkRenderer>,
-    // ideae patch: a color over a file's header.
-    tint: Option<TintRenderer>,
 }
 
 #[derive(Default)]
@@ -432,15 +428,6 @@ impl Diff {
         E: IntoElement,
     {
         self.header.suffix = Some(file_renderer(render));
-        self
-    }
-    /// ideae patch: a color laid over a file's header (a test file's, so it is
-    /// told apart at a glance); `None` leaves it as it is.
-    pub fn render_header_tint<F>(mut self, tint: F) -> Self
-    where
-        F: Fn(&DiffFile, &App) -> Option<Hsla> + 'static,
-    {
-        self.header.tint = Some(Rc::new(tint));
         self
     }
     /// ideae patch: names how a file changed in its default header in place
@@ -1752,8 +1739,6 @@ fn render_file_header(
     };
     let state = code.state.clone();
     let name = document.path().clone();
-    // ideae patch: the color the application lays over this file's header, if any.
-    let tint = code.header.tint.as_ref().and_then(|tint| tint(document, cx));
     v_flex()
         .id("file-header")
         // ideae patch: in the list, as wide as the view, not as the widest
@@ -1775,16 +1760,11 @@ fn render_file_header(
                     true => band
                         .h(HEAD_HEIGHT)
                         .px_3()
-                        // ideae patch: its band, under the application's color where it has one.
-                        .bg({
-                            let ground = cx.theme().background.blend(cx.theme().foreground.opacity(0.06));
-                            tint.map_or(ground, |tint| ground.blend(tint))
-                        })
+                        .bg(cx.theme().background.blend(cx.theme().foreground.opacity(0.06)))
                         .rounded_t(FRAME_RADIUS)
                         .border_color(cx.theme().foreground.opacity(0.14))
                         .map(|band| if collapsed { band.rounded_b(FRAME_RADIUS) } else { band.border_b_1() }),
-                    // ideae patch: the application's color, where it has one.
-                    false => band.pl_1().pr_3().py_1().when_some(tint, |band, tint| band.bg(tint)),
+                    false => band.pl_1().pr_3().py_1(),
                 })
                 .child(
                     Button::new("collapse-file")

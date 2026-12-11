@@ -82,6 +82,7 @@ mod sidebar;
 mod sysmon;
 mod state;
 mod task;
+mod test_files;
 mod trash;
 mod theme;
 mod update;

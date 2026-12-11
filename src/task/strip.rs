@@ -52,7 +52,7 @@ impl AssetSource for Assets {
             "external-link", "rotate-ccw", "git-compare", "eye", "clock", "bot", "git-fork", "minus", "scissors", "clipboard-paste", "lightbulb", "send", "bookmark", "wand-sparkles", "database", "table", "layers", "notepad-text", "chevron-down", "chevron-right", "ellipsis", "search", "server", "check", "loader-circle", "file-x", "activity",
             "git-pull-request", "git-pull-request-draft", "git-pull-request-closed", "git-merge", "message-square", "git-branch",
             "maximize-2", "minimize-2", "panel-right-close", "panel-bottom-close", "panel-right", "chevrons-up-down", "check-check",
-            "sliders-horizontal", "list-checks",
+            "sliders-horizontal", "list-checks", "flask-conical",
         );
         Ok(Some(ours.into()))
     }
@@ -418,14 +418,14 @@ impl TaskView {
                     if id == "tree-follow" && !on {
                         this.locate_in_tree(cx);
                     }
-                    if id == "changes-tree" {
+                    if id == "changes-tree" || id == "changes-tests" {
                         this.reorder_diffs(cx);
                     }
                     cx.refresh_windows();
                 }))
                 .into_any_element()
         };
-        let settings = crate::state::with_settings(|s| (s.changes_flat, s.tree_follows, s.structure_public, s.structure_no_fields, s.structure_sorted));
+        let settings = crate::state::with_settings(|s| (s.changes_flat, s.tree_follows, s.structure_public, s.structure_no_fields, s.structure_sorted, s.changes_tests_apart));
         match pane {
             // With files in one state only, the one button for all of them is here, not on a line of its own.
             RightPane::Changes => {
@@ -440,11 +440,12 @@ impl TaskView {
                         .into_any_element()
                 };
                 let tree = kept("changes-tree", "side-icons/folder-tree.svg", "As a tree of folders, here and beside a diff", !settings.0, |s, on| s.changes_flat = !on, cx);
+                let tests = kept("changes-tests", "side-icons/flask-conical.svg", "Tests apart: the tests' files last, under a heading of their own, here and in the diff", settings.5, |s, on| s.changes_tests_apart = on, cx);
                 match (staged, unstaged) {
-                    (0, 1..) => vec![tree, all(true, cx)],
-                    (1.., 0) => vec![tree, all(false, cx)],
+                    (0, 1..) => vec![tree, tests, all(true, cx)],
+                    (1.., 0) => vec![tree, tests, all(false, cx)],
                     (0, 0) => Vec::new(),
-                    _ => vec![tree],
+                    _ => vec![tree, tests],
                 }
             }
             RightPane::Files => vec![

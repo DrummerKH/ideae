@@ -27,7 +27,7 @@ pub(super) fn text_hash(text: &str) -> u64 {
 }
 
 /// Parses `patch` unless it is the one seen last (`seen`, its hash).
-pub(super) fn parse_patch(patch: String, seen: &mut u64) -> Option<ParsedPatch> {
+pub(super) fn parse_patch(patch: String, seen: &mut u64, root: &std::path::Path) -> Option<ParsedPatch> {
     let hash = text_hash(&patch);
     if std::mem::replace(seen, hash) == hash {
         return None;
@@ -38,7 +38,7 @@ pub(super) fn parse_patch(patch: String, seen: &mut u64) -> Option<ParsedPatch> 
         hashes: file_patch_hashes(&patch),
         hunks: git::hunks(&patch),
         marked: git::conflict_marked(&patch),
-        files: with_languages(files),
+        files: with_languages(files, root),
     })
 }
 
@@ -151,8 +151,11 @@ pub const CHANGE_REMOVED_FILL: Hsla = Hsla { h: 0.0, s: 0.57, l: 0.316, a: 1. };
 pub fn marked(diff: Diff) -> Diff {
     use gpui_kit::component::diff::DiffChangeIndicator;
     let fill = crate::state::with_settings(|s| s.diff_fill);
-    // A test file's header on green, in every diff.
-    let diff = diff.change_background(fill > 0).change_tint(fill as f32 / 100.).render_header_tint(crate::finder::test_tint);
+    let diff = diff
+        .change_background(fill > 0)
+        .change_tint(fill as f32 / 100.)
+        // A test file's mark after its name, as in the list of files.
+        .render_header_title_suffix(|file, _, cx| h_flex().when(file.is_test(), |mark| mark.child(test_mark(cx.theme().muted_foreground))));
     match crate::style::look().change_bars {
         true => diff.change_indicator(DiffChangeIndicator::Bars).change_colors(CHANGE_ADDED, CHANGE_REMOVED).change_fills(CHANGE_ADDED_FILL, CHANGE_REMOVED_FILL),
         false => diff,
@@ -218,12 +221,12 @@ pub fn with_file_list(diff: &Entity<DiffState>, id: &'static str, body: impl Int
     }
     let state = diff.read(cx);
     let files = state.files();
-    let flat = crate::state::with_settings(|s| s.changes_flat);
-    let print = files.as_ptr() as usize ^ files.len() ^ (usize::from(flat) << 1);
+    let (flat, apart) = crate::state::with_settings(|s| (s.changes_flat, s.changes_tests_apart));
+    let print = files.as_ptr() as usize ^ files.len() ^ (usize::from(flat) << 1) ^ (usize::from(apart) << 2);
     let tree = FILE_TREES.with_borrow_mut(|trees| match trees.get(id) {
         Some((seen, tree)) if *seen == print => tree.clone(),
         _ => {
-            let paths: Vec<(usize, &str)> = files.iter().enumerate().map(|(ix, f)| (ix, f.path().as_ref())).collect();
+            let paths: Vec<Shown> = files.iter().enumerate().map(|(ix, f)| (ix, f.path().as_ref(), f.is_test())).collect();
             let tree = Rc::new(changes_shown(&paths));
             trees.insert(id, (print, tree.clone()));
             tree
@@ -236,6 +239,7 @@ pub fn with_file_list(diff: &Entity<DiffState>, id: &'static str, body: impl Int
                 let path = match &tree[i] {
                     ChangeNode::Dir { path, .. } => path.as_str(),
                     ChangeNode::File { ix, .. } => files.get(*ix).map_or("", |f| f.path().as_ref()),
+                    ChangeNode::Tests { .. } => "",
                 };
                 if hidden.as_deref().is_some_and(|dir| path.starts_with(dir) && path[dir.len()..].starts_with('/')) {
                     return false;
@@ -283,6 +287,7 @@ pub fn with_file_list(diff: &Entity<DiffState>, id: &'static str, body: impl Int
                 .map(|(r, node)| {
                     let row = h_flex().id(r).w_full().overflow_hidden().px_2().h(px(FILE_ROW)).gap_1().text_sm().cursor_pointer().hover(|row| row.bg(accent.opacity(0.6)));
                     match node {
+                        ChangeNode::Tests { count } => tests_heading(*count, muted).h(px(FILE_ROW)).px_2().into_any_element(),
                         ChangeNode::Dir { path, label, depth } => {
                             let folded = FOLDED.with_borrow(|f| f.contains(&(id, path.clone())));
                             let key = (id, path.clone());
@@ -309,6 +314,7 @@ pub fn with_file_list(diff: &Entity<DiffState>, id: &'static str, body: impl Int
                                 .pl(px(8. + 12. * *depth as f32 + 11.))
                                 .when(top.as_ref() == Some(&path), |row| row.bg(accent))
                                 .child(div().min_w_0().flex_shrink_0().max_w_full().truncate().child(name))
+                                .when(file.is_test(), |row| row.child(test_mark(muted)))
                                 .child(div().min_w_0().flex_1().truncate().text_xs().text_color(muted).children(folder_shown(&path)))
                                 .child(div().flex_shrink_0().text_xs().text_color(green).child(format!("+{}", file.additions())))
                                 .child(div().flex_shrink_0().text_xs().text_color(red).child(format!("−{}", file.deletions())))
@@ -407,7 +413,8 @@ impl DiffTab {
     fn reload(&mut self, cx: &mut Context<Self>) {
         let source = self.source.clone();
         self._reload = Some(cx.spawn(async move |this, cx| {
-            let (what, files) = cx.background_spawn(async move { read_source(&source) }).await;
+            let root = this.read_with(cx, |this, _| this.root.clone()).unwrap_or_default();
+            let (what, files) = cx.background_spawn(async move { read_source(&source, &root) }).await;
             let _ = this.update(cx, |this, cx| {
                 this.what = what.into();
                 this.diff.update(cx, |d, cx| d.set_files(files, cx));
@@ -417,9 +424,9 @@ impl DiffTab {
     }
 }
 
-pub fn read_source(source: &DiffSource) -> (String, Vec<DiffFile>) {
+pub fn read_source(source: &DiffSource, root: &std::path::Path) -> (String, Vec<DiffFile>) {
     let (what, patch) = source();
-    (what, DiffFile::parse(&patch).map(with_languages).unwrap_or_default())
+    (what, DiffFile::parse(&patch).map(|files| with_languages(files, root)).unwrap_or_default())
 }
 
 impl Render for DiffTab {
@@ -501,26 +508,43 @@ pub fn show_diff_dialog(title: String, files: Vec<DiffFile>, window: &mut Window
     });
 }
 
-pub fn with_languages(files: Vec<DiffFile>) -> Vec<DiffFile> {
+/// A diff's files with their languages and whether each is a test's (by
+/// the rules of the project at `root`), in the order shown.
+pub fn with_languages(files: Vec<DiffFile>, root: &std::path::Path) -> Vec<DiffFile> {
+    let tests = crate::test_files::of_root(root);
     in_shown_order(
         files
             .into_iter()
-            .map(|f| match lsp::language_for(std::path::Path::new(f.path().as_ref())) {
-                "text" => f,
-                language => f.with_language(language),
+            .map(|f| {
+                let test = tests.is_test(f.path());
+                match lsp::language_for(std::path::Path::new(f.path().as_ref())) {
+                    "text" => f,
+                    language => f.with_language(language),
+                }
+                .with_test(test)
             })
             .collect(),
     )
 }
 
+/// A test file's mark beside its name: a flask.
+pub(super) fn test_mark(color: Hsla) -> impl IntoElement {
+    svg().path("side-icons/flask-conical.svg").size(px(12.)).flex_none().text_color(color)
+}
+
+/// The heading of the tests' files in a list of changes, with Tests apart.
+pub(super) fn tests_heading(count: usize, color: Hsla) -> Div {
+    h_flex().w_full().gap_1p5().items_center().text_xs().text_color(color).child(test_mark(color)).child(format!("Tests ({count})"))
+}
+
 /// A diff's files in the order their list has them: as a tree, a folder's
-/// folders before its files; as a list, by name, then by folder; the tests'
-/// after all the rest either way.
+/// folders before its files; as a list, by name, then by folder; with Tests
+/// apart, the tests' after all the rest.
 /// Read down, the diff then goes file by file as the list beside it does.
 pub fn in_shown_order(files: Vec<DiffFile>) -> Vec<DiffFile> {
-    let flat = crate::state::with_settings(|s| s.changes_flat);
-    let paths: Vec<String> = files.iter().map(|file| file.path().to_string()).collect();
-    let order = shown_order(&paths, flat);
+    let (flat, apart) = crate::state::with_settings(|s| (s.changes_flat, s.changes_tests_apart));
+    let paths: Vec<(&str, bool)> = files.iter().map(|file| (file.path().as_ref(), file.is_test())).collect();
+    let order = shown_order(&paths, flat, apart);
     let mut files: Vec<Option<DiffFile>> = files.into_iter().map(Some).collect();
     order.into_iter().filter_map(|ix| files.get_mut(ix)?.take()).collect()
 }
@@ -529,9 +553,14 @@ pub fn in_shown_order(files: Vec<DiffFile>) -> Vec<DiffFile> {
 /// lists are shown (a tab comparing with a branch, a commit in History):
 /// its files are put in the order shown now, when they are not.
 pub fn reorder_shown(diff: &Entity<DiffState>, cx: &mut App) {
-    let paths: Vec<String> = diff.read(cx).files().iter().map(|file| file.path().to_string()).collect();
-    let order = shown_order(&paths, crate::state::with_settings(|s| s.changes_flat));
-    if order.iter().copied().eq(0..paths.len()) {
+    let (flat, apart) = crate::state::with_settings(|s| (s.changes_flat, s.changes_tests_apart));
+    let order = {
+        let files = diff.read(cx).files();
+        let paths: Vec<(&str, bool)> = files.iter().map(|file| (file.path().as_ref(), file.is_test())).collect();
+        shown_order(&paths, flat, apart)
+    };
+    let count = diff.read(cx).files().len();
+    if order.iter().copied().eq(0..count) {
         return;
     }
     diff.update(cx, |state, cx| {
@@ -541,22 +570,16 @@ pub fn reorder_shown(diff: &Entity<DiffState>, cx: &mut App) {
     });
 }
 
-/// Where each of `paths` goes: the indices in the order shown.
-pub(super) fn shown_order(paths: &[String], flat: bool) -> Vec<usize> {
-    let mut sorted: Vec<(usize, &str)> = paths.iter().enumerate().map(|(ix, path)| (ix, path.as_str())).collect();
-    sorted.sort_by(|a, b| a.1.cmp(b.1));
-    if flat {
-        // A list has the name first and its folder after it: by the name, as it is read, then by the folder;
-        // the tests' after the rest, as in the tree.
-        let name = |path: &str| path.rsplit('/').next().unwrap_or(path).to_lowercase();
-        sorted.sort_by_cached_key(|(_, path)| (crate::finder::is_test_path(path), name(path), path.to_string()));
-        return sorted.into_iter().map(|(ix, _)| ix).collect();
-    }
-    change_tree(&sorted).into_iter().filter_map(|node| match node {
-        ChangeNode::File { ix, .. } => Some(ix),
-        ChangeNode::Dir { .. } => None,
-    })
-    .collect()
+/// Where each of `paths` (each with whether it is a test's) goes: the indices in the order shown.
+pub(super) fn shown_order(paths: &[(&str, bool)], flat: bool, apart: bool) -> Vec<usize> {
+    let files: Vec<Shown> = paths.iter().enumerate().map(|(ix, &(path, test))| (ix, path, test)).collect();
+    shown_nodes(&files, flat, apart)
+        .into_iter()
+        .filter_map(|node| match node {
+            ChangeNode::File { ix, .. } => Some(ix),
+            _ => None,
+        })
+        .collect()
 }
 
 pub(crate) fn human_size(bytes: u64) -> String {
@@ -1013,6 +1036,19 @@ pub(super) struct Places {
     pub(super) usages: Vec<crate::finder::Hit>,
     pub(super) implementations_by_search: bool,
     pub(super) usages_by_search: bool,
+    /// Those of each list in tests, taken out of it ([`Places::split_tests`]).
+    pub(super) implementations_in_tests: Vec<crate::finder::Hit>,
+    pub(super) usages_in_tests: Vec<crate::finder::Hit>,
+}
+
+impl Places {
+    /// The places in tests out of each list, into a list of their own.
+    pub(super) fn split_tests(&mut self, tests: &crate::test_files::TestFiles) {
+        for (list, in_tests) in [(&mut self.implementations, &mut self.implementations_in_tests), (&mut self.usages, &mut self.usages_in_tests)] {
+            let (test, code) = std::mem::take(list).into_iter().partition(|h| tests.is_test(&h.path));
+            (*list, *in_tests) = (code, test);
+        }
+    }
 }
 
 /// Off the UI thread: the language server where it answers, text search
