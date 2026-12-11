@@ -24,6 +24,7 @@ mod deep_link;
 mod desktop;
 mod digest;
 mod edit;
+mod everywhere;
 mod file_icons;
 mod finder;
 mod git;
@@ -156,6 +157,27 @@ impl Render for Workspace {
             .relative()
             .size_full()
             .bg(cx.theme().background)
+            // What comes between two taps of Shift and is no key gpui counts: a press of the pointer, a key let go
+            // (an input method's), a turn of the wheel (below). No Search everywhere then.
+            .capture_any_mouse_down(cx.listener(|this, _: &MouseDownEvent, _, _| this.taps.borrow_mut().forget()))
+            .capture_key_up(cx.listener(|this, _: &KeyUpEvent, _, _| this.taps.borrow_mut().forget()))
+            .child({
+                // The wheel before any scrolled view takes it (they stop it going up).
+                let taps = self.taps.clone();
+                gpui_kit::canvas(
+                    |_, _, _| {},
+                    move |_, _, window, _| {
+                        let taps = taps.clone();
+                        window.on_mouse_event(move |_: &ScrollEvent, phase, _, _| {
+                            if phase == DispatchPhase::Capture {
+                                taps.borrow_mut().forget();
+                            }
+                        });
+                    },
+                )
+                .absolute()
+                .size_0()
+            })
             .child(
                 TitleBar::new()
                     // No line under it: its color sets it apart from what is below.
@@ -439,6 +461,9 @@ impl Render for Workspace {
                 }
             }))
             .on_action(cx.listener(|this, _: &GoToFile, window, cx| this.finder(finder::FinderKind::Files, window, cx)))
+            .on_action(cx.listener(|this, _: &SearchEverywhere, window, cx| {
+                this.search_everywhere(window, cx);
+            }))
             .on_action(cx.listener(|this, _: &InterfaceLarger, _, cx| this.step_interface_text(Some(1.), cx)))
             .on_action(cx.listener(|this, _: &InterfaceSmaller, _, cx| this.step_interface_text(Some(-1.), cx)))
             .on_action(cx.listener(|this, _: &InterfaceAsSystem, _, cx| this.step_interface_text(None, cx)))
@@ -465,7 +490,7 @@ impl Render for Workspace {
     }
 }
 
-actions!(ideae, [InterfaceLarger, InterfaceSmaller, InterfaceAsSystem, GoToFile, GoToSymbol, FindInFiles, ReplaceInFiles, NewTask, AskQuestion, Quit, OpenSettings, LanguageServerSettings, SwitchTheme]);
+actions!(ideae, [InterfaceLarger, InterfaceSmaller, InterfaceAsSystem, GoToFile, SearchEverywhere, GoToSymbol, FindInFiles, ReplaceInFiles, NewTask, AskQuestion, Quit, OpenSettings, LanguageServerSettings, SwitchTheme]);
 
 impl Workspace {
     pub fn new_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {

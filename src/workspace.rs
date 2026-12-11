@@ -408,6 +408,9 @@ pub struct Workspace {
     /// How the app stands with the desktop, and whether it was told once that it is not listed there.
     pub desk: crate::desktop::Standing,
     told_unlisted: bool,
+    /// Taps of a modifier, for Search everywhere's Shift twice (watched in
+    /// the window's keystrokes, not bound: see `everywhere::Taps`).
+    pub(crate) taps: Rc<std::cell::RefCell<crate::everywhere::Taps>>,
     pub sysmon: Entity<crate::sysmon::SysMon>,
     /// Filters the sidebar's tasks.
     pub search: Entity<InputState>,
@@ -720,7 +723,23 @@ impl Workspace {
         })
         .detach();
 
+        // Search everywhere's keys where they are a modifier tapped twice: seen as keystrokes, never bound.
+        let taps: Rc<std::cell::RefCell<crate::everywhere::Taps>> = Rc::default();
+        let tapped = {
+            let (taps, here) = (taps.clone(), window.window_handle().window_id());
+            cx.intercept_keystrokes(move |event, window, cx| {
+                if window.window_handle().window_id() != here {
+                    return;
+                }
+                let keys = state::with_settings(|s| s.keys.get("search_everywhere").cloned()).unwrap_or_else(|| crate::keymap::find("search_everywhere").map(|s| s.default_keys()).unwrap_or_default());
+                let Some(modifier) = crate::everywhere::tapped_modifier(&keys) else { return };
+                if taps.borrow_mut().keystroke(&event.keystroke, modifier, std::time::Instant::now()) {
+                    window.dispatch_action(Box::new(crate::SearchEverywhere), cx);
+                }
+            })
+        };
         let subscriptions = vec![
+            tapped,
             cx.observe_window_appearance(window, |this: &mut Self, window, cx| {
                 if this.appearance == Appearance::Auto {
                     theme::apply(Appearance::Auto, window, cx);
@@ -1018,6 +1037,7 @@ impl Workspace {
             told_unlisted: saved.told_unlisted,
             sidebar_scroll: ScrollHandle::new(),
             window_buttons_y: None,
+            taps,
             search: {
                 let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search tasks…"));
                 cx.subscribe(&search, |_, _, _: &InputEvent, cx| cx.notify()).detach();
@@ -2175,6 +2195,22 @@ impl Workspace {
     /// One of the tasks of the last run, its view still to be made.
     pub(crate) fn coming_back(&self, path: &Path) -> bool {
         self.restoring.iter().any(|p| p == path)
+    }
+
+    /// Classes, files, symbols, commands and text in one list (Shift
+    /// twice): the task in view's, the window's commands without one.
+    pub fn search_everywhere(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<crate::everywhere::Everywhere> {
+        let entries = self.palette_entries(cx);
+        let task = self.active_view();
+        let (root, files, symbols) = match &task {
+            Some(task) => {
+                let (root, files, symbols) = task.read(cx).search_sources();
+                (Some(root), files, symbols)
+            }
+            None => (None, Default::default(), None),
+        };
+        let task = task.map(|t| t.downgrade()).unwrap_or_else(WeakEntity::new_invalid);
+        crate::everywhere::open(root, files, symbols, entries, task, window, cx)
     }
 
     /// A task marked a review by hand, or not one any more: one made outside

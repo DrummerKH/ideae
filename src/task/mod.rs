@@ -1623,6 +1623,15 @@ impl TaskView {
         .detach();
     }
 
+    /// What Search everywhere looks through: the worktree, its files, what
+    /// its language servers (or, where they find none, its files) declare;
+    /// none of that for a task on another machine, where they are not read.
+    pub(crate) fn search_sources(&self) -> (PathBuf, Arc<Vec<String>>, Option<crate::finder::SymbolSource>) {
+        let files = self.tree_files.clone();
+        let symbols = (!crate::hosts::is_remote(&self.root)).then(|| symbol_source(self.root.clone(), self.lsp.clients(), files.clone()));
+        (self.root.clone(), files, symbols)
+    }
+
     pub fn open_finder(&mut self, kind: crate::finder::FinderKind, window: &mut Window, cx: &mut Context<Self>) {
         let files = self.tree_files.clone();
         if kind == crate::finder::FinderKind::Symbols {

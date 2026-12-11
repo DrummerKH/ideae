@@ -630,7 +630,7 @@ fn render_preview(preview: &Preview, cx: &App) -> impl IntoElement {
         }))
 }
 
-fn item(hit: &Hit, kind: FinderKind) -> CommandItem {
+pub(crate) fn item(hit: &Hit, kind: FinderKind) -> CommandItem {
     let hit = hit.clone();
     let label = match kind {
         FinderKind::Files => hit.path.clone(),
@@ -831,7 +831,7 @@ pub fn match_symbols(all: &[Hit], query: &str, limit: usize) -> Vec<Hit> {
 
 /// Subsequence match, scored so that consecutive characters, matches in the
 /// file name and short paths rank first.
-fn match_files(files: &[String], query: &str) -> Vec<Hit> {
+pub(crate) fn match_files(files: &[String], query: &str) -> Vec<Hit> {
     let query: Vec<char> = query.to_lowercase().chars().filter(|c| !c.is_whitespace()).collect();
     let mut scored: Vec<(i64, &String)> = files
         .iter()
@@ -873,7 +873,7 @@ pub(crate) fn score(path: &str, query: &[char]) -> Option<i64> {
     (qi == query.len()).then_some(score * 100 - path.len() as i64)
 }
 
-fn grep(root: &PathBuf, query: &str, regex: bool, mask: &str, stop: &std::sync::atomic::AtomicBool) -> Vec<Hit> {
+pub(crate) fn grep(root: &PathBuf, query: &str, regex: bool, mask: &str, stop: &std::sync::atomic::AtomicBool) -> Vec<Hit> {
     let matcher = if regex { search::regex(query) } else { search::literal(query) };
     let Some(matcher) = matcher else { return Vec::new() };
     let hits = search::search_in(root, &matcher, search::mask(root, mask), 20, 300, GREP_LIMIT, stop)
