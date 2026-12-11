@@ -208,9 +208,12 @@ as ideae's MCP server tells it. Git does not see that folder: a line
 worktrees, no file of the repository changed), written when the agent
 starts. `present_files` shows such files under the task in the sidebar
 (as a tab kept there, marked the agent's) and opens the first when you are
-looking at the task; what the agent wrote there in a turn without calling it
-is shown so at the turn's end, not opened (with the window closed, when
-its task opens); one elsewhere (`/tmp`) is copied into `.ideae/out/` first, a file of
+looking at the task. What the agent wrote there in a turn without calling it
+is found at the turn's end (with the window closed, when its task opens) and
+listed under one folded row of them all, "▸ 4 results" (the latest 50), not opened; × on that
+row takes them all away, the files stay. A paused task shows none of its
+kept tabs: they are back when it goes on. The approved plans ideae keeps there
+are the Plan panel's, not listed. One elsewhere (`/tmp`) is copied into `.ideae/out/` first, a file of
 the repository is shown where it is. The folder goes into the task's
 archive and comes back with a restore.
 

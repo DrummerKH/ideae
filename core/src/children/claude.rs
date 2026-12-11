@@ -25,6 +25,8 @@ pub fn list(session: &Path) -> Vec<Child> {
             let meta = std::fs::read_to_string(e.path()).ok()?;
             Some(child(&id, &meta, &e.path().with_file_name(format!("agent-{id}.jsonl"))))
         })
+        // One of no kind is Claude Code's own (a turn's summary, a suggestion): none the agent started.
+        .filter(|c| c.kind.is_some())
         .collect();
     children.sort_by(|a, b| (a.started, &a.id).cmp(&(b.started, &b.id)));
     children
@@ -189,6 +191,8 @@ mod tests {
         std::fs::write(session.join("subagents/agent-a2.meta.json"), meta).unwrap();
         std::fs::write(session.join("subagents/agent-a2.jsonl"), line(json!({"type":"user","timestamp":"2026-12-09T15:03:54.132Z","message":{"content":"go"}}))).unwrap();
         std::fs::write(session.join("subagents/agent-a1.meta.json"), r#"{"agentType":"Plan"}"#).unwrap();
+        // Claude Code's own: no kind, not listed.
+        std::fs::write(session.join("subagents/agent-a9.meta.json"), r#"{"description":"Summarize the turn"}"#).unwrap();
         let children = list(&session);
         assert_eq!(children.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["a1", "a2"], "the one with no transcript has no start: first");
         let c = &children[1];

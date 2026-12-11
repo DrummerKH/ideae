@@ -294,8 +294,10 @@ impl TaskView {
                     match place {
                         Ok((rel, copied)) => {
                             let kept = Kept { path: Some(rel.clone()), ..Default::default() };
-                            if !this.is_kept(&kept) {
-                                this.kept.push(kept.clone());
+                            match this.kept.iter_mut().find(|k| same(k, &kept)) {
+                                // Found before, shown now: a row of its own.
+                                Some(k) => k.found = false,
+                                None => this.kept.push(kept.clone()),
                             }
                             first.get_or_insert(kept);
                             told.push(match copied {
@@ -320,6 +322,26 @@ impl TaskView {
         })
         .detach();
     }
+}
+
+/// Results found, the latest this many at most: the older leave the list (their files stay).
+const FOUND_MOST: usize = 50;
+
+fn cap_found(kept: &mut Vec<Kept>) {
+    let mut over = kept.iter().filter(|k| k.found).count().saturating_sub(FOUND_MOST);
+    kept.retain(|k| {
+        let drop = over > 0 && k.found;
+        over -= usize::from(drop);
+        !drop
+    });
+}
+
+/// An approved plan's text as the app writes it (task/steps.rs): `plan-<time>.md` at the folder's top.
+fn is_plan_file(rel: &str) -> bool {
+    rel.strip_prefix(ideae_core::out::OUT)
+        .and_then(|r| r.strip_prefix("/plan-"))
+        .and_then(|r| r.strip_suffix(".md"))
+        .is_some_and(|t| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// What of `.ideae/out/` changed since `since` (seconds since the epoch):
@@ -375,13 +397,17 @@ impl TaskView {
             }
             let _ = this.update(cx, |this, cx| {
                 let mut added = false;
+                // The approved plans the app keeps there are the Plan panel's.
+                let plans: Vec<&str> = std::iter::once(this.steps.file.as_str()).chain(this.steps.past.iter().map(|p| p.file.as_str())).filter(|f| !f.is_empty()).collect();
+                let found: Vec<String> = found.into_iter().filter(|rel| !plans.contains(&rel.as_str()) && !is_plan_file(rel)).collect();
                 for rel in found {
-                    let kept = Kept { path: Some(rel), ..Default::default() };
+                    let kept = Kept { path: Some(rel), found: true, ..Default::default() };
                     if !this.is_kept(&kept) {
                         this.kept.push(kept);
                         added = true;
                     }
                 }
+                cap_found(&mut this.kept);
                 if added {
                     this.check_kept(cx);
                     cx.emit(TaskEvent::Kept);
@@ -442,6 +468,26 @@ mod tests {
         assert!(super::presented(&root, "nowhere.md").is_err());
         assert!(super::presented(&root, "docs").is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Found results are the latest few; those kept or shown stay whatever their number.
+    #[test]
+    fn found_results_are_the_latest() {
+        let file = |n: usize, found: bool| Kept { path: Some(format!(".ideae/out/{n}.png")), found, ..Default::default() };
+        let mut kept: Vec<Kept> = (0..super::FOUND_MOST + 5).map(|n| file(n, n != 2)).collect();
+        super::cap_found(&mut kept);
+        assert_eq!(kept.iter().filter(|k| k.found).count(), super::FOUND_MOST);
+        assert!(kept.contains(&file(2, false)), "one kept by hand stays");
+        assert!(!kept.contains(&file(0, true)) && kept.contains(&file(super::FOUND_MOST + 4, true)), "the oldest go");
+    }
+
+    /// The app's own approved plans are the Plan panel's: not found as results.
+    #[test]
+    fn an_approved_plan_is_no_result() {
+        assert!(super::is_plan_file(".ideae/out/plan-1765400000.md"));
+        assert!(!super::is_plan_file(".ideae/out/plan-of-the-login.md"));
+        assert!(!super::is_plan_file(".ideae/out/shots/plan-1765400000.md"));
+        assert!(!super::is_plan_file(".ideae/out/plan-.md"));
     }
 
     #[test]

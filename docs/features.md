@@ -282,7 +282,8 @@ nothing is lost. The task is paused, then one file is written for it,
 - work that exists nowhere else: commits on no remote and no other branch
   (a git bundle) and changes not committed, new files too (a binary patch);
 - the task's results, its `.ideae/out/` (up to 64 MB a file, 256 MB in all),
-  put back there by a restore.
+  put back there by a restore as old as they were, and the tabs shown under
+  the task as they were: one taken away does not come back.
 
 The task leaves the list at once; it comes back if its archive fails. The
 file is read back before anything goes; only then the worktree and the
@@ -494,9 +495,12 @@ the state (the latest hundred).
 The subagents an agent starts for parts of its work (Claude Code's `Agent`
 tool, Codex's spawned threads, OpenCode's `task` sessions, a chat agent's
 child sessions) are rows under their agent's, a subagent's own under it: their
-kind, what they were asked, what they do now. Several fold into one line
-("3 subagents · 2 at work"), opened with a click; "Subagents unfolded" in the
-sidebar's ⋯ menu lists them open at first. One that ends shows ✓ until your
+kind, what they were asked, what they do now. They fold into one line,
+however many ("▸ 3 subagents · 2 at work", and what the one at work does),
+opened and folded again with a click; "Subagents unfolded" in the sidebar's ⋯
+menu lists them open at first. Agents of Claude Code's own (of no kind, after
+a turn) are none of these: not shown. A paused task has none: they end with
+its agents. One that ends shows ✓ until your
 next prompt, then goes; one its agent stopped goes at once. A subagent in a
 worktree of its own stays as that worktree's row under the task until the
 worktree is merged or removed.

@@ -112,7 +112,7 @@ impl Render for ChildView {
             ChildState::Interrupted => ("Ended with its agent", theme.warning),
         };
         let model = self.model.clone().or_else(|| row.child.model.clone());
-        let facts: Vec<String> = [row.child.kind.clone(), model, Some(row.took()), row.cost()].into_iter().flatten().collect();
+        let facts: Vec<String> = [row.child.kind.clone().filter(|kind| *kind != row.title()), model, Some(row.took()), row.cost()].into_iter().flatten().collect();
         let files = row.files.clone();
         let root = self.root.clone();
         let task = self.task.clone();

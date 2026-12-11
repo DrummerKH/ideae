@@ -1181,6 +1181,10 @@ pub struct Kept {
     /// A page's title when it was kept: a file is named by its name.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub title: String,
+    /// Found in the results folder at a turn's end, not shown by its agent:
+    /// listed under one folded row of them all, not each on its own.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub found: bool,
 }
 
 impl Kept {

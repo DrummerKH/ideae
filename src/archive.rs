@@ -103,6 +103,9 @@ pub struct Meta {
     /// its own kept, its files as they are.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub chat: bool,
+    /// Its tabs shown in the sidebar (`TaskSession::kept`): as they were, those taken away not back.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kept: Vec<crate::state::Kept>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -1099,6 +1102,10 @@ pub fn restore(repo: &Path, archive: &Path, meta: &Meta, plan: &Plan) -> Result<
             let mut out = File::create(&target).map_err(|e| format!("{}: {e}", target.display()))?;
             std::io::copy(&mut entry, &mut out).map_err(|e| format!("{}: {e}", target.display()))?;
             out.flush().map_err(|e| e.to_string())?;
+            // As old as it was: a result of before is not taken for one its agent just made (task/kept.rs).
+            if let Ok(at) = entry.header().mtime() {
+                let _ = out.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(at));
+            }
             if name.starts_with("sessions/") {
                 restored.placed += 1;
             }
@@ -1486,6 +1493,7 @@ mod tests {
             branch: "fix".into(),
             base,
             sessions: vec![SessionMeta { profile: "claude".into(), name: "Claude Code".into(), kind: Kind::Claude, id: Some("s-1".into()), ..Default::default() }],
+            kept: vec![crate::state::Kept { path: Some(".ideae/out/report.md".into()), found: true, ..Default::default() }],
             ..Default::default()
         };
         let index_before = std::fs::read(git(&task, &["rev-parse", "--path-format=absolute", "--git-path", "index"]).unwrap().trim()).unwrap();
@@ -1518,6 +1526,7 @@ mod tests {
         gz.finish().unwrap();
         assert_eq!(entries(&old).unwrap(), entries(&dest).unwrap());
         assert_eq!(read_meta(&old).unwrap().title, "Fix login");
+        assert_eq!(read_meta(&old).unwrap().kept, [crate::state::Kept { path: Some(".ideae/out/report.md".into()), found: true, ..Default::default() }], "its tabs under it, as they were");
         assert_eq!(key_of(&old), "old-1");
         assert_eq!(list(&archives).len(), 2);
         let again = write(Job { meta: written.clone(), profiles: vec![None], dest: file_of(&archives, &repo, "old-1") }).unwrap();
@@ -1548,6 +1557,8 @@ mod tests {
         assert!(std::fs::read_to_string(crate::acp::journal_path(at)).unwrap().contains("login"), "the chat back, for the new worktree");
         assert!(ideae_core::acp::children_dir(&crate::acp::journal_path(at)).join("acp-c1.jsonl").is_file(), "its subagents' with it");
         assert_eq!(std::fs::read_to_string(at.join(".ideae/out/report.md")).unwrap(), "# found", "its results back");
+        let made = std::fs::metadata(at.join(".ideae/out/report.md")).unwrap().modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        assert_eq!(made, written.archived, "as old as the archive: not taken for a result its agent just made");
         assert!(at.join(".ideae/out/shots/a.png").is_file());
         assert!(git(at, &["status", "--porcelain"]).unwrap().lines().all(|l| !l.contains(".ideae")), "and out of git");
         let moved = config.join("projects").join(crate::agents::claude::project_dir(at));

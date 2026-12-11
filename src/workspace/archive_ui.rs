@@ -238,6 +238,7 @@ impl Workspace {
             return;
         }
         let said = t.view.as_ref().and_then(|v| v.read(cx).agent.said.as_ref().map(|s| s.whole.to_string()));
+        let kept = t.kept(cx);
         self.stop(path, window, cx);
         let Some((pi, ti)) = self.find(path) else { return };
         let repo = self.projects[pi].path.clone();
@@ -277,6 +278,7 @@ impl Workspace {
             links: t.links.clone(),
             reviewing: t.review,
             chat,
+            kept,
             ..Default::default()
         };
         // Archived again after a restore: in the place of the one it came from.
@@ -929,6 +931,9 @@ impl Workspace {
                 entry.links = m.links.clone();
                 entry.links_read = !m.links.is_empty();
                 entry.review = m.reviewing;
+                // Shown as they were; what its folder has is seen, not found again as new.
+                entry.session.kept = m.kept.clone();
+                entry.session.results_seen = state::now();
                 entry.base = restored.base.clone();
                 entry.archive = key.clone();
                 entry.archive_keep = restored.left_something();

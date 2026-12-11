@@ -331,6 +331,7 @@ pub fn run(args: &[String], log: Option<&Path>) -> Option<(String, String)> {
 /// of (`agent_id`, on its start, its stop and its tool calls), those still
 /// at work in the background when a turn ends (`background_tasks`), and
 /// whether a prompt is the harness's own (a background subagent's report).
+
 pub fn sub_of(event: &str, payload: &Value) -> crate::status::Sub {
     let text = |v: &Value| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
     let mut sub = crate::status::Sub {
@@ -388,6 +389,8 @@ fn log_hook(path: &Path, task: &str, event: &str, payload: &Value) {
         "reason": payload["reason"],
         "transcript": payload["transcript_path"],
         "cwd": payload["cwd"],
+        "agent_id": payload["agent_id"],
+        "agent_type": payload["agent_type"],
         "by": ancestors(),
     });
     if let Ok(mut log) = std::fs::OpenOptions::new().create(true).append(true).open(path) {

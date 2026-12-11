@@ -368,7 +368,8 @@ await new Promise((r) => setTimeout(r, 700));
         let stop = &events.iter().find(|(e, _)| e == "SubagentStop").unwrap().1;
         assert_eq!(stop["last_assistant_message"], "In form.ts");
         let transcript = std::path::PathBuf::from(stop["agent_transcript_path"].as_str().unwrap());
-        assert_eq!(transcript, dir.join("opencode-children/opencode-ses_child.jsonl"));
+        // As node names it: macOS's /var is /private/var.
+        assert_eq!(transcript.canonicalize().unwrap(), dir.join("opencode-children/opencode-ses_child.jsonl").canonicalize().unwrap());
         let mut reader = ideae_core::children::Reader::of(&transcript);
         let mut thread = ideae_core::acp::thread::Thread::default();
         for op in reader.read(&transcript).unwrap() {

@@ -1225,9 +1225,8 @@ impl Workspace {
             for ti in tasks {
                 rail = rail.child(self.render_rail_row(pi, ti, "project", dialed, cx));
                 rail = self.render_rail_questions(rail, pi, ti, QuestionRows::All, "project", cx);
-                let front = self.front_row(pi, ti, cx);
-                for (at, kept) in self.projects[pi].tasks[ti].kept(cx).into_iter().enumerate() {
-                    rail = rail.child(self.kept_row(pi, ti, kept, front == Some(crate::task::FrontRow::Kept(at)), true, cx));
+                for row in self.kept_rows(pi, ti, true, cx) {
+                    rail = rail.child(row);
                 }
             }
         }
@@ -2531,8 +2530,8 @@ impl Workspace {
         let cards = crate::style::look().cards;
         // Under a question's row, a step further in; one a subagent started, one more.
         let depth = |row: &crate::workspace::children::ChildRow| {
-            // Under the row of them all, when there is one, a step in.
-            let mut depth = if who == crate::task::Who::Main { 1. } else { 2. } + if rows.len() > 1 { 1. } else { 0. };
+            // Under the row of them all, a step in.
+            let mut depth = if who == crate::task::Who::Main { 2. } else { 3. };
             let mut parent = row.child.parent.clone();
             while let Some(id) = parent.take().filter(|_| depth < 5.) {
                 depth += 1.;
@@ -2541,33 +2540,50 @@ impl Workspace {
             depth
         };
         let front = self.front_row(pi, ti, cx);
-        // Two or more: one row for them all, opened to list them.
-        if rows.len() > 1 {
+        // One row for them all, however many: opened to list them, folded to keep the list short.
+        {
             let key = (t.path.clone(), who);
             let open = self.children_folds.get(&key).copied().unwrap_or_else(|| crate::state::with_settings(|s| s.subagents_open));
             let working = rows.iter().filter(|r| r.state == ChildState::Running).count();
-            let mut text = format!("{} {} subagents", if open { "▾" } else { "▸" }, rows.len());
-            if working > 0 {
-                text.push_str(&format!(" · {working} at work"));
+            let n = rows.len();
+            let mut text = format!("{n} subagent{}", if n == 1 { "" } else { "s" });
+            match working {
+                0 => {}
+                _ if n == 1 => text.push_str(" · at work"),
+                _ => text.push_str(&format!(" · {working} at work")),
             }
+            // Folded, what the one at work does, under it as a subagent's row has it.
+            let doing = match (open, rows.iter().filter(|r| r.state == ChildState::Running).collect::<Vec<_>>().as_slice()) {
+                (false, [row]) => row.doing.clone(),
+                _ => None,
+            };
             let in_hand = !open && rows.iter().any(|r| front == Some(crate::task::FrontRow::Child(crate::task::child_key(&r.child.id))));
             let base = if who == crate::task::Who::Main { 1. } else { 2. };
             list = list.child(
-                h_flex()
+                v_flex()
                     .id(SharedString::from(format!("children-{}-{who:?}", t.path.display())))
                     .test_support()
                     .when(cards, |s| s.mx(air_inset(cx)).rounded(px(AIR_RADIUS)))
                     .pl(spx(12. + 14. * base))
                     .pr_3()
                     .py_0p5()
-                    .gap_2()
                     .text_xs()
                     .cursor_pointer()
                     .when(in_hand, |s| s.bg(cx.theme().accent))
                     .hover(|s| s.bg(cx.theme().accent.opacity(0.6)))
-                    .child(div().flex_none().w(spx(10.)).text_color(if working > 0 { signals.working } else { signals.good }).child(if working > 0 { "●" } else { "✓" }))
-                    .child(kind_mark(Kind::Subagent, cx))
-                    .child(div().flex_1().min_w_0().truncate().text_color(muted).child(text))
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .min_w_0()
+                            .items_center()
+                            .child(div().flex_none().w(spx(10.)).text_color(muted).child(if open { "▾" } else { "▸" }))
+                            .child(div().flex_none().w(spx(10.)).text_color(if working > 0 { signals.working } else { signals.good }).child(if working > 0 { "●" } else { "✓" }))
+                            .child(kind_mark(Kind::Subagent, cx))
+                            .child(div().flex_1().min_w_0().truncate().text_color(muted).child(text)),
+                    )
+                    .when_some(doing.filter(|_| density() != Density::Compact), |s, doing| {
+                        s.child(div().pl(spx(54.)).h(spx(15.)).min_w_0().truncate().text_size(spx(11.)).line_height(spx(15.)).text_color(muted).child(doing))
+                    })
                     .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Subagents its agent started: a click lists or folds them. Folded or not at first: the ⋯ menu above").build(window, cx))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.children_folds.insert(key.clone(), !open);
@@ -2585,7 +2601,8 @@ impl Workspace {
                 ChildState::Interrupted => ("○", signals.idle),
             };
             let second: Vec<String> = [
-                row.child.kind.clone(),
+                // Its kind, unless it is what names the row.
+                row.child.kind.clone().filter(|kind| *kind != row.title()),
                 Some(row.took()),
                 match row.state {
                     ChildState::Running => row.doing.clone().or_else(|| row.child.background.then(|| "in the background".to_string())),
@@ -2646,16 +2663,113 @@ impl Workspace {
 
     /// A task's tabs shown under it (task/kept.rs), after its questions.
     fn render_kept(&self, mut list: Stateful<Div>, pi: usize, ti: usize, cx: &mut Context<Self>) -> Stateful<Div> {
-        let front = self.front_row(pi, ti, cx);
-        for (at, kept) in self.projects[pi].tasks[ti].kept(cx).into_iter().enumerate() {
-            list = list.child(self.kept_row(pi, ti, kept, front == Some(crate::task::FrontRow::Kept(at)), false, cx));
+        for row in self.kept_rows(pi, ti, false, cx) {
+            list = list.child(row);
         }
         list
     }
 
+    /// Its kept tabs' rows: those kept by the user or shown by its agent
+    /// each on its own, then what was found in its results folder under one
+    /// row of them all, folded at first.
+    fn kept_rows(&self, pi: usize, ti: usize, rail: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let t = &self.projects[pi].tasks[ti];
+        // A paused task is one line: its tabs come back with it.
+        if t.paused() {
+            return Vec::new();
+        }
+        let front = self.front_row(pi, ti, cx);
+        let all = t.kept(cx);
+        let in_hand = |at: usize| front == Some(crate::task::FrontRow::Kept(at));
+        let mut rows: Vec<AnyElement> = all.iter().enumerate().filter(|(_, k)| !k.found).map(|(at, k)| self.kept_row(pi, ti, k.clone(), in_hand(at), rail, false, cx)).collect();
+        let found: Vec<(usize, crate::state::Kept)> = all.into_iter().enumerate().filter(|(_, k)| k.found).collect();
+        if found.is_empty() {
+            return rows;
+        }
+        let path = t.path.clone();
+        let open = self.results_open.contains(&path);
+        let muted = cx.theme().muted_foreground;
+        let n = found.len();
+        let held = !open && found.iter().any(|(at, _)| in_hand(*at));
+        let group = SharedString::from(format!("results-group-{}", path.display()));
+        let id = SharedString::from(format!("{}results-{}", if rail { "rail-" } else { "" }, path.display()));
+        let gone: Vec<crate::state::Kept> = found.iter().map(|(_, k)| k.clone()).collect();
+        let size: Length = if rail { px(11.).into() } else { spx(12.).into() };
+        rows.push(
+            h_flex()
+                .id(id)
+                .group(group.clone())
+                .test_support()
+                .map(|row| if rail { row.w_full().pl(px(12.)).text_size(px(10.)) } else {
+                    row.pl(spx(26.)).text_xs().map(|s| match density() {
+                        Density::Compact => s,
+                        Density::Default => s.py_0p5(),
+                        Density::Comfortable => s.py_1(),
+                    })
+                })
+                .pr_1()
+                .gap_1p5()
+                .items_center()
+                .text_color(muted)
+                .cursor_pointer()
+                .when(held, |s| s.bg(cx.theme().accent).text_color(cx.theme().foreground))
+                .hover(|s| s.text_color(cx.theme().foreground))
+                .child(div().flex_none().w(size).child(if open { "▾" } else { "▸" }))
+                .child(svg().path("side-icons/folder.svg").size(size).flex_none().text_color(muted))
+                .child(div().min_w_0().truncate().child(format!("{n} result{}", if n == 1 { "" } else { "s" })))
+                .child(div().flex_1())
+                .when(!rail, |row| {
+                    let (path, gone) = (path.clone(), gone.clone());
+                    row.child(
+                        div().opacity(0.).group_hover(group, |s| s.opacity(1.)).child(
+                            Button::new(SharedString::from(format!("results-remove-{}", path.display())))
+                                .xsmall()
+                                .ghost()
+                                .child(svg().path("side-icons/x.svg").size(spx(12.)).text_color(muted))
+                                .tooltip("Remove them all from the sidebar (the files stay)")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    for kept in &gone {
+                                        this.unkeep(&path, kept, cx);
+                                    }
+                                })),
+                        ),
+                    )
+                })
+                .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new(format!("What its agent wrote in {}/ and did not show you itself: a click lists or folds them", ideae_core::out::OUT)).build(window, cx))
+                .on_click(cx.listener({
+                    let path = path.clone();
+                    move |this, _, _, cx| {
+                        if !this.results_open.remove(&path) {
+                            this.results_open.insert(path.clone());
+                        }
+                        cx.notify();
+                    }
+                }))
+                .context_menu({
+                    let this = cx.weak_entity();
+                    move |menu, _, _| {
+                        let (this, path, gone) = (this.clone(), path.clone(), gone.clone());
+                        menu.item(PopupMenuItem::new("Remove all from sidebar").icon(menu_icon("x")).on_click(move |_, _, cx| {
+                            let _ = this.update(cx, |w, cx| {
+                                for kept in &gone {
+                                    w.unkeep(&path, kept, cx);
+                                }
+                            });
+                        }))
+                    }
+                })
+                .into_any_element(),
+        );
+        if open {
+            rows.extend(found.into_iter().map(|(at, k)| self.kept_row(pi, ti, k, in_hand(at), rail, true, cx)));
+        }
+        rows
+    }
+
     /// A kept tab's row, in the list or the rail: its icon, its name and how
     /// its last run went; a click shows it, its × or menu removes it.
-    fn kept_row(&self, pi: usize, ti: usize, kept: crate::state::Kept, in_hand: bool, rail: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn kept_row(&self, pi: usize, ti: usize, kept: crate::state::Kept, in_hand: bool, rail: bool, inner: bool, cx: &mut Context<Self>) -> AnyElement {
         use crate::task::KeptState;
         let t = &self.projects[pi].tasks[ti];
         let theme = cx.theme();
@@ -2693,8 +2807,8 @@ impl Workspace {
             .id(id)
             .group(group.clone())
             .test_support()
-            .map(|row| if rail { row.w_full().pl(px(12.)).text_size(px(10.)) } else {
-                row.pl(spx(26.)).text_xs().map(|s| match density() {
+            .map(|row| if rail { row.w_full().pl(px(if inner { 24. } else { 12. })).text_size(px(10.)) } else {
+                row.pl(spx(if inner { 40. } else { 26. })).text_xs().map(|s| match density() {
                     Density::Compact => s,
                     Density::Default => s.py_0p5(),
                     Density::Comfortable => s.py_1(),
@@ -2709,7 +2823,7 @@ impl Workspace {
             .hover(|s| s.text_color(cx.theme().foreground))
             .child(div().flex_none().size(size).flex().items_center().justify_center().child(icon))
             .child(div().min_w_0().truncate().when(gone, |n| n.line_through()).child(name))
-            .when(made && !rail, |row| row.child(div().flex_none().text_size(spx(10.)).opacity(0.7).child("agent")))
+            .when(made && !rail && !inner, |row| row.child(div().flex_none().text_size(spx(10.)).opacity(0.7).child("agent")))
             .children(mark.map(|(icon, color, _)| svg().path(SharedString::from(format!("side-icons/{icon}.svg"))).size(size).flex_none().text_color(color)))
             .child(div().flex_1())
             .when(!rail, |row| {
