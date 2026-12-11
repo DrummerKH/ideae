@@ -561,6 +561,12 @@ pub trait Adapter: Sync {
         false
     }
 
+    /// Its plan is read from its transcript (`usage`), not told by a hook:
+    /// read often while it works, so a step done is taken when it is done.
+    fn plan_in_transcript(&self) -> bool {
+        false
+    }
+
     /// The file a session is kept in: given its id, or the latest in `root`.
     fn transcript(&self, _profile: &Profile, _root: &Path, _session: Option<&str>) -> Option<PathBuf> {
         None

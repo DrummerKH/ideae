@@ -40,7 +40,8 @@ pub fn activity(payload: &Value) -> Option<String> {
         "Glob" => format!("Finding {}", short(input["pattern"].as_str()?, 120)),
         "WebFetch" | "WebSearch" => "Browsing the web".into(),
         "Task" | "Agent" => format!("Delegating: {}", short(input["description"].as_str().unwrap_or("a subtask"), 120)),
-        "TodoWrite" => "Planning".into(),
+        "TodoWrite" | "todowrite" => "Planning".into(),
+        "mcp__ideae__update_plan" => "Planning".into(),
         other if other.starts_with("mcp__") => format!("Using {}", other.trim_start_matches("mcp__").replace("__", " ")),
         other => format!("Using {other}"),
     })
@@ -153,6 +154,29 @@ fn call_print(payload: &Value) -> Option<String> {
 }
 
 /// Whether a tool call waits for the user to answer.
+/// The plan a report gives, as JSON `[[text, status], …]`: a todo list as
+/// its agent writes it (a tool call's, or `Plan`, which OpenCode's plugin
+/// tells and which sets no status), or the steps of a plan put up for
+/// approval once it is approved (a rejected one never ran). Not a
+/// subagent's (`agent_id`): its list is its own part, not the task's plan.
+pub fn plan_of(event: &str, payload: &Value) -> Option<String> {
+    if payload.get("agent_id").and_then(Value::as_str).is_some_and(|id| !id.is_empty()) {
+        return None;
+    }
+    let input = &payload["tool_input"];
+    match (event, payload["tool_name"].as_str()?) {
+        ("PreToolUse" | "Plan", "TodoWrite" | "todowrite") => serde_json::to_string(&crate::plan::of_value(input)?).ok(),
+        // Its input is empty by then: the plan is in what it gave back (Claude Code 2.1.345). Its text
+        // goes along, to be kept whole.
+        ("PostToolUse", "ExitPlanMode") => {
+            let text = payload["tool_response"]["plan"].as_str().or(input["plan"].as_str())?;
+            let steps = crate::plan::of_markdown(text)?;
+            Some(json!({ "steps": steps, "text": crate::said::cap(text, crate::plan::TEXT_KEPT) }).to_string())
+        }
+        _ => None,
+    }
+}
+
 pub fn asks_user(payload: &Value) -> bool {
     payload["tool_name"].as_str().is_some_and(|tool| ASKING_TOOLS.split('|').any(|t| t == tool))
 }
@@ -234,8 +258,6 @@ pub fn run(args: &[String], log: Option<&Path>) -> Option<(String, String)> {
     };
     let said = match event {
         "Stop" => crate::said::last_words(&payload),
-        // The plan it keeps, as it writes it (task/steps.rs reads it).
-        "PreToolUse" if payload["tool_name"].as_str() == Some("TodoWrite") => Some(crate::said::cap(&payload["tool_input"].to_string(), 20_000)),
         "PreToolUse" => crate::said::asks(&payload),
         // A resumed conversation: what the process before had under way.
         "SessionStart" => cut_off,
@@ -257,6 +279,7 @@ pub fn run(args: &[String], log: Option<&Path>) -> Option<(String, String)> {
         "session": payload["session_id"].as_str(),
         "worktree": if event == "PreToolUse" { worktree_added(&payload) } else { None },
         "call": if event == "PreToolUse" && !asks_user { call_print(&payload) } else { None },
+        "plan": plan_of(event, &payload),
     });
     #[cfg(unix)]
     if Path::new(&socket).file_name().is_some_and(|name| name.to_string_lossy().starts_with("daemon")) {
@@ -270,6 +293,7 @@ pub fn run(args: &[String], log: Option<&Path>) -> Option<(String, String)> {
             session: line["session"].as_str().map(str::to_string),
             worktree: line["worktree"].as_str().map(str::to_string),
             call: line["call"].as_str().map(str::to_string),
+            plan: line["plan"].as_str().map(str::to_string),
             agent,
             at: 0,
         });

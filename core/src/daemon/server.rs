@@ -493,7 +493,10 @@ fn serve(shared: Shared, stream: UnixStream) {
                     notify(&hook);
                 }
                 s.broadcast(&proto::encode_msg(&Msg::Hook(hook.clone())));
-                s.hooks.insert(hook.key(), hook);
+                // A report of no status (a plan) is not where the agent is: a window that comes later hears the one before.
+                if event_of(&hook).status().is_some() {
+                    s.hooks.insert(hook.key(), hook);
+                }
             }
             Frame::Msg(_) => {}
         }
@@ -1242,6 +1245,7 @@ mod tests {
             said: Some("x".into()),
             agent: None,
             call: None,
+            plan: None,
             at: 0,
         };
         let (stop, tool) = (hook("Stop", None, None), hook("PreToolUse", None, Some("Running ls")));

@@ -1034,9 +1034,24 @@ pub struct Steps {
     pub head: String,
     /// The steps done, in their order, each with the worktree then.
     pub done: Vec<StepDone>,
+    /// What the plan is kept with (task/steps.rs `PlanFrom`): another list
+    /// of its agent's beside it is not followed.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub source: String,
+    /// The plan as it was approved, whole, in the worktree (`.ideae/out/…`).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub file: String,
+    /// The plans before this one, the latest last: their steps done still
+    /// read By step.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub past: Vec<PastPlan>,
     /// The commit a reviewer last read before a push.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub reviewed: String,
+    /// What each source last told (a hash of its plan): a transcript read
+    /// again (Codex's) brings its last plan again, which is no news.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub heard: std::collections::BTreeMap<String, u64>,
 }
 
 impl Steps {
@@ -1057,6 +1072,18 @@ pub struct StepDone {
     pub mixed: bool,
 }
 
+/// A plan another one followed, as it ended.
+#[derive(Serialize, Deserialize, Default, Clone, PartialEq, Debug)]
+#[serde(default)]
+pub struct PastPlan {
+    pub plan: Vec<(String, String)>,
+    pub base: String,
+    pub done: Vec<StepDone>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub file: String,
+    /// When another took its place, Unix seconds.
+    pub ended: u64,
+}
 
 /// A task's reviews: how many ran, what each reviewer used, what they said.
 #[derive(Serialize, Deserialize, Default, Clone, PartialEq, Debug)]

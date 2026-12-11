@@ -258,7 +258,7 @@ impl ChangesView {
         let Some(task) = self.task.upgrade() else { return };
         let (mut at, n) = match self.scope {
             DiffScope::Commit => (self.commit, task.read(cx).branch_commits.list.len()),
-            DiffScope::Step => (self.step, task.read(cx).steps.done.len()),
+            DiffScope::Step => (self.step, task.read(cx).shown_steps().1.len()),
             _ => return,
         };
         // As the heads show it: a plan that has fewer steps now, at its last.

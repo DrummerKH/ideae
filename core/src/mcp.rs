@@ -255,6 +255,16 @@ fn tools() -> Value {
             }, "required": ["findings"] }
         },
         {
+            "name": "update_plan",
+            "description": "Keeps the plan of this task's work where the user follows it: ideae's Plan panel and the task's row. Give the whole list each time, every step with its status: one in_progress as you start it, completed as soon as it is done, not later in a batch. Each step marked completed has the worktree kept as it is then, so the user reads and reviews the work step by step and can commit it a step a commit. A plan you put up for approval is shown already: keep its steps' words, and they go on. For your own work in this task, not a subagent's part.",
+            "inputSchema": { "type": "object", "properties": {
+                "plan": { "type": "array", "items": { "type": "object", "properties": {
+                    "step": { "type": "string", "description": "What the step does, in a short line." },
+                    "status": { "type": "string", "enum": ["pending", "in_progress", "completed"] }
+                }, "required": ["step", "status"] } }
+            }, "required": ["plan"] }
+        },
+        {
             "name": "run_check",
             "description": "Runs the project's check (its tests or build, as set up in ideae for this project) in this task's worktree, as ideae does after a turn, and gives its result and the end of its output. Can take minutes.",
             "inputSchema": { "type": "object", "properties": {} }
@@ -262,8 +272,9 @@ fn tools() -> Value {
     ])
 }
 
-/// The tools an agent is shown: those of starting agents only when allowed.
-fn listed(crew: bool, ticket: bool) -> Value {
+/// The tools an agent is shown: those of starting agents only when allowed;
+/// a plan's only to the task's own agent (`own`), not a question's.
+fn listed(crew: bool, ticket: bool, own: bool) -> Value {
     let all = tools();
     Value::Array(
         all.as_array()
@@ -271,6 +282,7 @@ fn listed(crew: bool, ticket: bool) -> Value {
             .flatten()
             .filter(|t| crew || !t["name"].as_str().is_some_and(|n| CREW_TOOLS.contains(&n)))
             .filter(|t| ticket || t["name"].as_str() != Some("ticket"))
+            .filter(|t| own || t["name"].as_str() != Some("update_plan"))
             .cloned()
             .collect(),
     )
@@ -289,6 +301,9 @@ pub struct Who {
 
 const INSTRUCTIONS: &str = "ideae is the IDE this task runs in. Its tools tell what the user sees of this task (open files and selection, the language servers' problems, the project's check) and ask its language servers: where a name is declared, where it is used, what it is, which names the project declares. Where the user allows it, it can also ask another agent of this project a question (ask_agent), propose a task of its own to the user (start_task), and wait for what they say (wait_for). The task is this git worktree and its branch: work and commit here, not in the repository's main checkout; once its work is merged, keep the worktree on the task's branch (reset or rebase it onto the base) rather than detaching it or putting it on another branch. Renaming the task's branch (git branch -m) to the project's naming rules is fine: ideae follows it. Files you make for the user rather than for the code (reports, mockups, screenshots, tables) go in .ideae/out/ of the worktree, which git does not see and the task keeps; show the finished ones with present_files.";
 
+/// Told the task's own agent alone: a question's keeps no plan.
+const KEEP_A_PLAN: &str = " For work of more than a couple of steps, keep its plan with update_plan as you go, unless you keep it with a plan tool of your own: the user follows it in ideae, and each step done is kept for review.";
+
 /// The reply to one JSON-RPC message of an agent, `ask` taking a tool's
 /// call to the window; none to a notification.
 pub fn reply(msg: &Value, who: &Who, ask: &dyn Fn(Request) -> Answer) -> Option<Value> {
@@ -299,10 +314,10 @@ pub fn reply(msg: &Value, who: &Who, ask: &dyn Fn(Request) -> Answer) -> Option<
             "protocolVersion": msg.pointer("/params/protocolVersion").cloned().unwrap_or(json!("2025-06-18")),
             "capabilities": { "tools": {} },
             "serverInfo": { "name": "ideae", "version": env!("CARGO_PKG_VERSION") },
-            "instructions": INSTRUCTIONS,
+            "instructions": if who.agent.is_none() { format!("{INSTRUCTIONS}{KEEP_A_PLAN}") } else { INSTRUCTIONS.to_string() },
         })),
         "ping" => Ok(json!({})),
-        "tools/list" => Ok(json!({ "tools": listed(who.crew, who.ticket) })),
+        "tools/list" => Ok(json!({ "tools": listed(who.crew, who.ticket, who.agent.is_none()) })),
         "tools/call" => {
             let tool = msg.pointer("/params/name").and_then(Value::as_str).unwrap_or_default().to_string();
             let args = msg.pointer("/params/arguments").cloned().unwrap_or(Value::Null);
@@ -347,14 +362,19 @@ mod tests {
 
     #[test]
     fn agents_start_agents_only_when_allowed() {
-        let names = |crew| listed(crew, false).as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        let names = |crew| listed(crew, false, true).as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
         assert!(names(false).iter().all(|n| !CREW_TOOLS.contains(&n.as_str())) && names(false).contains(&"run_check".to_string()));
         assert!(CREW_TOOLS.iter().all(|t| names(true).iter().any(|n| n == t)));
+        assert!(names(false).contains(&"update_plan".to_string()), "a plan is kept by the task's own agent");
+        assert!(!listed(true, true, false).as_array().unwrap().iter().any(|t| t["name"] == "update_plan"), "not a question's");
+        let init = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize" });
+        let told = |agent: Option<&str>| reply(&init, &Who { agent: agent.map(str::to_string), ..Who::default() }, &|_| Answer::ok("")).unwrap()["result"]["instructions"].as_str().unwrap().to_string();
+        assert!(told(None).contains("update_plan") && !told(Some("q-1")).contains("update_plan"));
     }
 
     #[test]
     fn tickets_are_read_by_an_agent_only_when_allowed() {
-        let has = |ticket| listed(false, ticket).as_array().unwrap().iter().any(|t| t["name"] == "ticket");
+        let has = |ticket| listed(false, ticket, true).as_array().unwrap().iter().any(|t| t["name"] == "ticket");
         assert!(!has(false) && has(true));
     }
 }

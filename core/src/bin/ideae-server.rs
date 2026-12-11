@@ -15,6 +15,11 @@ fn main() {
         #[cfg(unix)]
         ["--acp-host"] => ideae_core::acp::host::run_process(),
         ["--mcp"] => ideae_core::mcp::run_server(),
+        // A task's worktree here as a git tree, for its window elsewhere (its plan's steps).
+        ["--checkpoint", thread] => match std::env::current_dir().ok().and_then(|dir| ideae_core::acp::checkpoint::take(&dir, thread)) {
+            Some(tree) => println!("{tree}"),
+            None => std::process::exit(1),
+        },
         ["--hook", ..] => {
             let _ = ideae_core::hook::run(&args[1..].iter().map(|a| a.to_string()).collect::<Vec<_>>(), None);
         }

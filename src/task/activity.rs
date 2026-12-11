@@ -103,6 +103,7 @@ impl TaskView {
             guessed: true,
             worktree: None,
             call: None,
+            plan: None,
         }));
     }
 }

@@ -657,6 +657,7 @@ impl Workspace {
                 guessed: false,
                 worktree: h.worktree,
                 call: h.call,
+                plan: h.plan,
             };
             match crate::daemon::client::connect(move |h| {
                 let _ = live.send_blocking(to_event(h, false));
@@ -974,6 +975,8 @@ impl Workspace {
                     }
                     if n % often == 4 {
                         this.refresh_usage(window, cx);
+                    } else {
+                        this.follow_working_plans(window, cx);
                     }
                     if n % 5 == 2 {
                         this.fetch_bases(cx);
@@ -3277,11 +3280,18 @@ impl Workspace {
         {
             self.projects[pi].made_by_agents.insert(made, event.task.clone());
         }
-        // Its plan, as it writes it: each step done has the worktree taken (task/steps.rs).
-        if let (true, None, Some(plan)) = (event.event == "PreToolUse" && event.tool() == Some("TodoWrite"), event.replayed, event.said.as_deref().and_then(crate::task::steps::plan_of))
+        // Its plan, as it writes it: each step done has the worktree taken (task/steps.rs). The task's own
+        // agent's alone: a question's list is its own errand.
+        if let (None, None, Some((plan, text))) = (&event.agent, event.replayed, event.plan.as_deref().and_then(ideae_core::plan::of_report).filter(|(p, _)| !p.is_empty()))
             && let Some(view) = self.entry_mut(&event.task).and_then(|e| e.view.clone())
         {
-            view.update(cx, |t, cx| t.plan_changed(plan, cx));
+            let from = if event.event == "PostToolUse" { crate::task::steps::PlanFrom::Approved } else { crate::task::steps::PlanFrom::Kept("todo") };
+            view.update(cx, |t, cx| {
+                t.plan_changed(plan, from, cx);
+                if let Some(text) = text.filter(|_| from == crate::task::steps::PlanFrom::Approved) {
+                    t.keep_approved_plan(text, cx);
+                }
+            });
         }
         // What you sent: said again across the project's tasks, offered to keep.
         if let (true, None, Some(prompt)) = (event.event == "UserPromptSubmit", event.replayed, event.said.as_deref()) {
@@ -3471,6 +3481,32 @@ impl Workspace {
     /// What the agents of the tasks that run have used: each transcript
     /// read again only when it was written to, off the UI thread.
     pub fn refresh_usage(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.refresh_usage_of(None, window, cx);
+    }
+
+    /// Every few seconds: the transcripts of agents at work whose plan is
+    /// read from there (Codex's), so a step done is taken soon after it is.
+    fn follow_working_plans(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let working: std::collections::HashSet<PathBuf> = self
+            .projects
+            .iter()
+            .flat_map(|p| &p.tasks)
+            .filter(|t| {
+                t.view.as_ref().is_some_and(|v| {
+                    let v = v.read(cx);
+                    v.agent.status == agent::AgentStatus::Working && v.agent.launch.as_ref().is_some_and(|l| l.profile.adapter().plan_in_transcript())
+                })
+            })
+            .map(|t| t.path.clone())
+            .collect();
+        if !working.is_empty() {
+            self.refresh_usage_of(Some(working), window, cx);
+        }
+    }
+
+    /// What the agents' transcripts say they used (and Codex's plan): of
+    /// all open tasks, or of `only` those.
+    fn refresh_usage_of(&mut self, only: Option<std::collections::HashSet<PathBuf>>, window: &mut Window, cx: &mut Context<Self>) {
         if std::mem::replace(&mut self.reading_usage, true) {
             return;
         }
@@ -3480,6 +3516,7 @@ impl Workspace {
             .iter()
             .flat_map(|p| &p.tasks)
             .filter(|t| !crate::hosts::is_remote(&t.path))
+            .filter(|t| only.as_ref().is_none_or(|only| only.contains(&t.path)))
             .filter_map(|t| {
                 // A day gone by since an answer it counts: read again, as if written to; a paused task's too, else
                 // only those open.
@@ -3500,7 +3537,7 @@ impl Workspace {
             .projects
             .iter()
             .flat_map(|p| &p.tasks)
-            .filter(|t| t.view.is_some())
+            .filter(|t| t.view.is_some() && only.is_none())
             .flat_map(|t| t.questions.iter().filter(|q| q.closed == 0).map(move |q| (t, q)))
             .filter_map(|(t, q)| {
                 let profile = crate::agents::profile_of(&t.path, &q.profile)?;
@@ -3598,7 +3635,7 @@ impl Workspace {
                             }
                             // An agent whose plan comes in its transcript (Codex's): its steps followed.
                             if let Some(plan) = usage.plan.clone() {
-                                t.plan_changed(plan, cx);
+                                t.plan_changed(plan, crate::task::steps::PlanFrom::Kept("codex"), cx);
                             }
                         });
                     }
@@ -4730,7 +4767,7 @@ mod ticket_tests {
         };
         let turn = |cx: &mut gpui_kit::TestAppContext, task: &std::path::Path| {
             for (event, said) in [("UserPromptSubmit", None), ("Stop", Some("The issue asks to fix the login form."))] {
-                let hook = HookEvent { task: task.to_path_buf(), agent: None, event: event.into(), message: None, kind: None, file: None, said: said.map(str::to_string), replayed: None, session: None, guessed: false, worktree: None, call: None };
+                let hook = HookEvent { task: task.to_path_buf(), agent: None, event: event.into(), message: None, kind: None, file: None, said: said.map(str::to_string), replayed: None, session: None, guessed: false, worktree: None, call: None, plan: None };
                 step(cx, &mut |w, window, cx| w.on_hook(hook.clone(), window, cx));
             }
         };

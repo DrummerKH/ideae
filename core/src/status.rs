@@ -25,7 +25,7 @@ impl AgentStatus {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct HookEvent {
     /// The task's worktree root.
     pub task: PathBuf,
@@ -53,6 +53,9 @@ pub struct HookEvent {
     /// Of a tool call: the tool's name, a colon, and a print of the call with
     /// its input, the same for the same call made again.
     pub call: Option<String>,
+    /// Of a tool call that gives a plan: its steps as JSON `[[text, status], …]`
+    /// (ideae_core::plan).
+    pub plan: Option<String>,
 }
 
 impl HookEvent {

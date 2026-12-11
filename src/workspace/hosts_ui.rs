@@ -826,6 +826,25 @@ exec cat >> '{pwds}.told'
         assert_eq!(worktree.parent(), Some(repo.with_file_name("repo.worktrees").as_path()));
         let branch = String::from_utf8(std::process::Command::new("git").args(["branch", "--show-current"]).current_dir(&worktree).output().unwrap().stdout).unwrap();
         let task = crate::hosts::join(host, &worktree);
+        // Its agent's plan followed there: each step done kept as a tree in its repository there, for By step.
+        let view = workspace.update(cx, |w, _| w.entry_mut(&task).and_then(|e| e.view.clone())).expect("the task open");
+        let plan = |a: &str, b: &str| vec![("Add g".to_string(), a.to_string()), ("Then more".to_string(), b.to_string())];
+        view.update(cx, |t, cx| t.plan_changed(plan("in_progress", "pending"), crate::task::steps::PlanFrom::Kept("todo"), cx));
+        until(cx, "the plan's start taken there", &|cx| view.read_with(cx, |t, _| !t.steps.base.is_empty()));
+        std::fs::write(worktree.join("g.txt"), "g\n").unwrap();
+        view.update(cx, |t, cx| t.plan_changed(plan("completed", "in_progress"), crate::task::steps::PlanFrom::Kept("todo"), cx));
+        until(cx, "a step kept there", &|cx| view.read_with(cx, |t, _| t.steps.done.len() == 1));
+        let (base, step) = view.read_with(cx, |t, _| (t.steps.base.clone(), t.steps.done[0].tree.clone()));
+        let diff = std::process::Command::new("git").args(["diff", "--name-only", &base, &step]).current_dir(&worktree).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&diff.stdout), "g.txt\n");
+        // Its reviewer, asked for that step from the Plan panel, is an agent there, in its worktree, told the step.
+        let ran = lines().len();
+        let read = crate::task::reviewer::Read::Steps { from: base, to: step, texts: vec!["Add g".into()], first: 0 };
+        view.update(cx, |t, cx| t.ask_review(read, true, cx));
+        until(cx, "the step's reviewer ran there", &|_| lines().len() > ran);
+        assert_eq!(lines().last().map(String::as_str), Some(worktree.to_str().unwrap()), "in the task's worktree there");
+        until(cx, "the reviewer was told the step", &|_| std::fs::read_to_string(dir.join("pwds.told")).is_ok_and(|t| t.contains("ONE completed plan step") && t.contains("\"Add g\"")));
+        std::fs::remove_file(worktree.join("g.txt")).unwrap();
         // Its work is that machine's: in its store there, keyed as it is there; state.json here has its tabs alone.
         let in_store = |cx: &mut TestAppContext| {
             workspace.update(cx, |w, cx| w.save(cx));
@@ -1052,7 +1071,7 @@ exec cat >> '{pwds}.told'
         for variant in variants(cx) {
             assert!(crate::hosts::is_remote(&variant) && crate::hosts::there(&variant).is_dir(), "{} there", variant.display());
         }
-        until(cx, "their agents ran there", &|_| lines().len() == 4);
+        until(cx, "their agents ran there", &|_| lines().iter().filter(|l| l.contains("try-both")).count() == 2);
 
         // A worktree made there by hand is a task here.
         let by_hand = repo.with_file_name("repo.worktrees").join("by-hand");

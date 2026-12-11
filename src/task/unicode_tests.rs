@@ -308,3 +308,16 @@ fn a_skill_named_in_how_to_review() {
     assert_eq!(named_skill("Skıll:x"), None, "not the word");
     assert_eq!(named_skill("ski🎉"), None);
 }
+
+#[test]
+fn a_plan_s_steps_of_any_text() {
+    for end in places(TEXT) {
+        let head = &TEXT[..end];
+        let numbered = format!("1. {head}\n2. {head}\n## 1. {head}\n## 2. {head}\n");
+        if let Some(plan) = ideae_core::plan::of_markdown(&numbered) {
+            assert!(plan.iter().all(|(step, _)| step.chars().count() <= 200));
+        }
+        let todos = serde_json::json!({ "todos": [{ "content": head.repeat(4), "status": head }] });
+        let _ = ideae_core::plan::of_value(&todos);
+    }
+}

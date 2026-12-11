@@ -1699,6 +1699,9 @@ impl Workspace {
             if view.auto_marks(cx).iter().any(|(mark, _)| *mark == "✓ check") {
                 figures.push(("✓".into(), Some(crate::theme::signals(cx).good)));
             }
+            if let Some((done, all)) = view.plan_progress() {
+                figures.push((format!("{done}/{all}"), None));
+            }
             let (changes, unpushed, services) = (view.change_count(), view.unpushed(), view.running_services(cx).len());
             if changes > 0 {
                 figures.push((format!("±{changes}"), None));
@@ -2964,6 +2967,10 @@ impl Workspace {
         // Its worktree not on its branch: detached, on another, mid-rebase.
         if let Some(off) = t.head.as_ref().and_then(|h| h.off(&t.branch)) {
             fixed.push(off);
+        }
+        // How far its agent's plan is.
+        if let Some((done, all)) = t.view.as_ref().and_then(|v| v.read(cx).plan_progress()).filter(|_| !compact) {
+            fixed.push(format!("{done}/{all} steps"));
         }
         if let Some(info) = self.variant_info.get(&path).filter(|i| listed && i.files > 0) {
             details.push(format!("+{} −{}", info.additions, info.deletions));

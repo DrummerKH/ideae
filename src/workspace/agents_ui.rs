@@ -379,7 +379,7 @@ mod tests {
 
         // Claude Code says it runs another session (a /clear): a restart resumes that one.
         step(cx, &mut |w, window, cx| {
-            let event = HookEvent { task: a.clone(), agent: None, event: "SessionStart".into(), message: None, kind: None, file: None, said: None, replayed: None, session: Some("after-clear".into()), guessed: false, worktree: None, call: None };
+            let event = HookEvent { task: a.clone(), agent: None, event: "SessionStart".into(), message: None, kind: None, file: None, said: None, replayed: None, session: Some("after-clear".into()), guessed: false, worktree: None, call: None, plan: None };
             w.on_hook(event, window, cx);
         });
         workspace.update(cx, |w, cx| {
@@ -394,7 +394,7 @@ mod tests {
         // and coming into view it resumes the same session.
         let view_a = workspace.update(cx, |w, _| w.projects[0].work()[0].view.clone().unwrap());
         let hear = |cx: &mut gpui_kit::TestAppContext, event: &str, call: Option<&str>| {
-            let event = HookEvent { task: a.clone(), agent: None, event: event.into(), message: None, kind: None, file: None, said: None, replayed: None, session: None, guessed: false, worktree: None, call: call.map(str::to_string) };
+            let event = HookEvent { task: a.clone(), agent: None, event: event.into(), message: None, kind: None, file: None, said: None, replayed: None, session: None, guessed: false, worktree: None, call: call.map(str::to_string), plan: None };
             step(cx, &mut |w, window, cx| w.on_hook(event.clone(), window, cx));
         };
         let asleep = |cx: &mut gpui_kit::TestAppContext, view: &gpui_kit::Entity<crate::task::TaskView>| view.read_with(cx, |t, _| t.agent_slept() && t.agent_tabs().contains(&(crate::task::Who::Main, true)));

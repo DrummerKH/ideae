@@ -462,7 +462,13 @@ impl ChangesView {
             .label(if steps == 0 { "By step".to_string() } else { format!("By step ({steps})") })
             .tooltip("The diff of each step its agent marked done in its plan, one after another")
             .selected(self.scope == DiffScope::Step)
-            .on_click(cx.listener(|this, _, _, cx| this.set_scope(DiffScope::Step, cx)));
+            .on_click(cx.listener(|this, _, _, cx| {
+                let task = this.task.clone();
+                this.set_scope(DiffScope::Step, cx);
+                cx.defer(move |cx| {
+                    let _ = task.update(cx, |t, cx| t.steps_of_now(cx));
+                });
+            }));
         let by_commit = Button::new("scope-commit")
             .small()
             .ghost()

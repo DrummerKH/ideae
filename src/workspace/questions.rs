@@ -1035,7 +1035,7 @@ mod tests {
 
         // Its reports are its own: the main thread's agent is not touched.
         let path = repo.clone();
-        let hook = |event: &str, agent: Option<&str>| HookEvent { task: path.clone(), agent: agent.map(str::to_string), event: event.into(), message: None, kind: None, file: None, said: None, replayed: None, session: None, guessed: false, worktree: None, call: None };
+        let hook = |event: &str, agent: Option<&str>| HookEvent { task: path.clone(), agent: agent.map(str::to_string), event: event.into(), message: None, kind: None, file: None, said: None, replayed: None, session: None, guessed: false, worktree: None, call: None, plan: None };
         step(cx, &mut |w, window, cx| w.on_hook(hook("UserPromptSubmit", Some("q-1")), window, cx));
         workspace.update(cx, |w, cx| {
             let v = main_entry(w).view.as_ref().unwrap().read(cx);

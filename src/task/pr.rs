@@ -672,7 +672,7 @@ impl TaskView {
 
     /// What Changes' toolbar shows of the task.
     pub(super) fn changes_told(&self) -> super::changes::OfTask {
-        super::changes::OfTask { request_open: self.request_open(), steps: self.steps.done.len(), commits: self.branch_commits.list.len() }
+        super::changes::OfTask { request_open: self.request_open(), steps: self.shown_steps().1.len(), commits: self.branch_commits.list.len() }
     }
 
     /// Review…'s end: the comments in Changes (yours and the agent's

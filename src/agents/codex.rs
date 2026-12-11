@@ -94,6 +94,10 @@ impl Adapter for Codex {
         true
     }
 
+    fn plan_in_transcript(&self) -> bool {
+        true
+    }
+
     fn transcript(&self, profile: &Profile, _root: &Path, session: Option<&str>) -> Option<PathBuf> {
         let id = session?;
         let sessions = home(profile)?.join("sessions");
@@ -431,6 +435,7 @@ mod tests {
 
     #[test]
     fn a_plan_is_read_from_its_rollout() {
+        assert!(Codex.plan_in_transcript(), "read often while it works");
         let text = concat!(
             r#"{"timestamp":"2026-11-17T10:00:00.000Z","type":"response_item","payload":{"type":"function_call","name":"update_plan","arguments":"{\"explanation\":\"x\",\"plan\":[{\"step\":\"Read the schema\",\"status\":\"completed\"},{\"step\":\"Add the migration\",\"status\":\"in_progress\"}]}","call_id":"c1"}}"#,
             "\n",

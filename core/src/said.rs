@@ -157,7 +157,7 @@ pub fn plain(markdown: &str) -> String {
 
 /// A line without its marks: `code`, **bold**, *italic*, ~~struck~~,
 /// [links](url) and images by their text.
-fn inline(line: &str) -> String {
+pub fn inline(line: &str) -> String {
     let mut out = String::with_capacity(line.len());
     let chars: Vec<char> = line.chars().collect();
     let mut i = 0;

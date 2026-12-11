@@ -2,7 +2,10 @@
 //! packages/), not tried live:
 //! - Plugins see the server's events (opencode/src/plugin/index.ts):
 //!   `session.status` busy/idle, `permission.asked`, `question.asked`, each
-//!   with `properties.sessionID`. A plugin of the app's is added for the
+//!   with `properties.sessionID`; `todo.updated` (session/todo.ts) its whole
+//!   todo list (`todos`: content, status, priority) as it changes, a
+//!   subagent's under its own session, which `session.created` gave with
+//!   `info.parentID`. A plugin of the app's is added for the
 //!   session with `OPENCODE_CONFIG_CONTENT='{"plugin":["file://…"]}'`, which
 //!   merges with the user's config (config/config.ts); their files stay as
 //!   they are. A profile that sets that variable itself keeps it, and then
@@ -37,11 +40,19 @@ function tell(event, payload) {{
     child.stdin.end(JSON.stringify(payload));
   }} catch {{}}
 }}
+// Sessions a session of this one started (its subagents): their lists are not the task's plan.
+const children = new Set();
 export const IdeaePlugin = async () => ({{
   event: async ({{ event }}) => {{
     const p = (event && event.properties) || {{}};
     const session_id = p.sessionID;
     switch (event && event.type) {{
+      case "session.created":
+        if (p.info && p.info.parentID) children.add(p.info.id);
+        break;
+      case "todo.updated":
+        if (Array.isArray(p.todos) && !children.has(session_id)) tell("Plan", {{ session_id, tool_name: "todowrite", tool_input: {{ todos: p.todos }} }});
+        break;
       case "session.status":
         if (p.status && p.status.type === "busy") tell("UserPromptSubmit", {{ session_id }});
         else if (p.status && p.status.type === "idle") tell("Stop", {{ session_id }});
@@ -177,7 +188,7 @@ mod tests {
         }
         let source = plugin_source(Path::new("/opt/ide \"ae\""));
         assert!(source.contains(r#"const exe = "/opt/ide \"ae\"";"#), "{source}");
-        assert!(source.contains("\"session.status\""));
+        assert!(source.contains("\"session.status\"") && source.contains("\"todo.updated\""));
     }
 
     #[test]

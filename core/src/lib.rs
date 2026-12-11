@@ -16,6 +16,7 @@ pub mod hook;
 pub mod mcp;
 pub mod out;
 pub mod paths;
+pub mod plan;
 pub mod procs;
 pub mod said;
 pub mod sessions;

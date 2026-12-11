@@ -716,13 +716,32 @@ requests to start from. While presenting, a request as it went is not shown.
 
 ## Plans and their steps
 
-An agent that keeps a plan (Claude Code's todo list, Codex's update_plan read
-from its rollout, a chat agent's plan) shows it over its tab: "Plan 3/7" and
-the step in hand, all of it in the tooltip, and whole in the side's **Plan**
-panel (Alt+8): each step with its status, the steps done, the reviews. Each
-time it marks a step done, the worktree is taken as a git tree (untracked
-files too, ignored ones not), kept by a ref of its own; nothing goes into the
-branch. Changes has **By step** beside Uncommitted and Branch: the diff of a
+An agent that keeps a plan shows it over its tab: "Plan 3/7" and the step in
+hand, all of it in the tooltip, and whole in the side's **Plan** panel
+(Alt+8); its row in the sidebar says "3/7 steps". The plan is taken from
+whatever its agent keeps it with: ideae's own `update_plan` tool, which every
+agent ideae starts is offered through its MCP server and told to keep a plan
+of more than a couple of steps with (Claude Code has no todo list of its own
+any more); the plan Claude Code puts up for approval in plan mode, once you
+approve it, its numbered steps (or numbered headings) as steps to do, which
+the agent then marks done in the same words; Claude Code's todo list where it
+still has one;
+Codex's update_plan read from its rollout; OpenCode's todos, told by its
+plugin; a chat agent's plan. One of them is followed while it has steps to
+do: another list its agent keeps beside it, in other words, is not taken for
+a new plan. Only the task's own agent's: a subagent's list and a question's
+are their own errands. A remote task's plan is followed the
+same way, its steps kept as trees there (Codex's of a remote task is not read
+yet: its rollout is there). A step is taken as it is marked done: ideae's
+update_plan answers the agent only once it is, so its next edits are the next
+step's; Codex's rollout is read every few seconds while it works. An approved
+plan's whole text (its context, risks, how it is checked) is kept in the
+task's `.ideae/out/` and opened from the panel. A new plan does not lose the
+one before: the panel lists the earlier plans (ten at most), each unfolding to
+its steps done, each read By step as the plan now's. The panel has each step with its
+status, the steps done, the reviews. Each time it marks a step done, the
+worktree is taken as a git tree (untracked files too, ignored ones not), kept
+by a ref of its own; nothing goes into the branch. Changes has **By step** beside Uncommitted and Branch: the diff of a
 step, from the step before it (or from where the plan began) to it, its
 title over it, ◀ ▶ to the steps around it, the review keys and Viewed as in
 the other diffs; so a long task reads as a few small changes. **N steps done

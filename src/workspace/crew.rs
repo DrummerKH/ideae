@@ -599,7 +599,7 @@ mod tests {
         };
         // What Claude Code says when it is up, which its prompt waits for.
         let up = |cx: &mut gpui_kit::TestAppContext, task: &Path, agent: Option<&str>| {
-            let event = HookEvent { task: task.to_path_buf(), agent: agent.map(str::to_string), event: "SessionStart".into(), message: None, kind: None, file: None, said: None, replayed: None, session: None, guessed: false, worktree: None, call: None };
+            let event = HookEvent { task: task.to_path_buf(), agent: agent.map(str::to_string), event: "SessionStart".into(), message: None, kind: None, file: None, said: None, replayed: None, session: None, guessed: false, worktree: None, call: None, plan: None };
             step(cx, &mut |w, window, cx| w.on_hook(event.clone(), window, cx));
         };
         let id_in = |a: &Answer| a.text.split("id ").nth(1).and_then(|s| s.split(|c: char| !c.is_ascii_digit()).next()).and_then(|n| n.parse::<u64>().ok()).expect("an id");
@@ -622,7 +622,7 @@ mod tests {
         assert_eq!(workspace.update(cx, |w, _| w.active.clone()), Some(parent.clone()), "what you look at stays");
         let early = call(cx, &parent, None, "wait_for", serde_json::json!({ "id": q, "timeout_seconds": 1 }));
         assert!(early.text.starts_with("Still at it"), "{}", early.text);
-        let said = HookEvent { task: repo.clone(), agent: Some("q-1".into()), event: "Stop".into(), message: None, kind: None, file: None, said: Some("In src/login.rs.".into()), replayed: None, session: None, guessed: false, worktree: None, call: None };
+        let said = HookEvent { task: repo.clone(), agent: Some("q-1".into()), event: "Stop".into(), message: None, kind: None, file: None, said: Some("In src/login.rs.".into()), replayed: None, session: None, guessed: false, worktree: None, call: None, plan: None };
         step(cx, &mut |w, window, cx| w.on_hook(said.clone(), window, cx));
         let answer = call(cx, &parent, None, "wait_for", serde_json::json!({ "id": q }));
         assert_eq!(answer.text, "In src/login.rs.");

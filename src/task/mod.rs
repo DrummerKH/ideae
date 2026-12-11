@@ -633,6 +633,15 @@ pub struct TaskView {
     pub reviews: crate::state::Reviews,
     /// The step Changes shows By step, its diff (steps.rs).
     pub(super) step_shown: steps::StepShown,
+    /// Which plan By step reads: an earlier one (its place in `steps.past`), or the plan now.
+    pub(crate) step_plan: Option<usize>,
+    /// The earlier plan unfolded in the Plan panel.
+    pub(super) past_open: Option<usize>,
+    /// The last snapshot of a step asked for: the next waits for it, so
+    /// steps are kept in the order they were done (a remote one's are slow).
+    pub(crate) steps_taking: Option<futures::future::Shared<Task<()>>>,
+    /// How many times the steps started over: a snapshot asked before is not the new plan's.
+    pub(super) steps_era: u64,
     /// The branch's own commits, and the one Changes shows By commit (by_commit.rs).
     pub(super) branch_commits: by_commit::BranchCommits,
     /// Counts the branch's diffs read: one moved base and another see it change.
@@ -1234,6 +1243,10 @@ impl TaskView {
             reviewer: Default::default(),
             reviews: Default::default(),
             step_shown: Default::default(),
+            step_plan: None,
+            steps_taking: None,
+            steps_era: 0,
+            past_open: None,
             branch_commits: Default::default(),
             branch_gen: 0,
             commit_shown: Default::default(),

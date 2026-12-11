@@ -1264,7 +1264,7 @@ impl TaskView {
             ChatEvent::Changed => this.chat_changed(who, chat, cx),
             ChatEvent::Typed(text) => cx.emit(TaskEvent::Typed(who, text.clone())),
             ChatEvent::Drafted(text) => cx.emit(TaskEvent::Drafted(who, text.clone())),
-            ChatEvent::Plan(plan) if who == Who::Main => this.plan_changed(plan.clone(), cx),
+            ChatEvent::Plan(plan) if who == Who::Main => this.plan_changed(plan.clone(), super::steps::PlanFrom::Kept("chat"), cx),
             ChatEvent::Plan(_) => {}
             ChatEvent::Chose { id, value } => crate::state::update_profile(&profile, |p| p.choices.insert(id.clone(), value.clone()).as_ref() != Some(value)),
             ChatEvent::Offered => {
@@ -1416,6 +1416,7 @@ impl TaskView {
             guessed: false,
             worktree: None,
             call: None,
+            plan: None,
         }));
         cx.notify();
     }
@@ -1721,6 +1722,7 @@ mod cut_tests {
             guessed: false,
             worktree: None,
             call: None,
+            plan: None,
         }
     }
 

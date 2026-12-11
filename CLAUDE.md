@@ -66,7 +66,7 @@ src/task/          one task, a module: what is private to it is seen by all of i
   file_tree.rs     the Files panel: names colored by git status, ignored folders read when opened
   unicode_tests.rs  everything that cuts text, run at every position of text in many scripts
   helpers.rs       patches parsed for the panels, symbol search, definition providers
-  steps.rs         its agent's plan followed: a snapshot of each step done, Changes By step, the Plan panel, commit by step
+  steps.rs         its agent's plan followed (from hooks, ideae's update_plan tool, Codex's rollout, a chat): a snapshot of each step done, Changes By step, the Plan panel, commit by step
   reviewer.rs      a reviewer of its own at each step, turn's end or push: what it is told, its verdict and findings, rounds back to the agent, what it cost
   insights.rs      the project's Insights tab: what agents lost, cards (problem and cost, cause, the fix as applied, evidence folded), charts
   outline.rs       a file's structure: a query per language (`queries/outline/`, each with its case in `cases.txt`), regions, a `.sql` file's statements
@@ -123,6 +123,7 @@ src/mac_notify.rs  macOS: notifications as the app's own (a click comes back), w
 src/image_diff.rs  a changed image in a diff: its two versions as pictures, read from git or the worktree
 src/local_time.rs  the machine's calendar: weekdays and hours for Defer
 src/crash.rs       what a panic leaves: crashes.log next to the state, told at the next start
+core/src/plan.rs   an agent's plan as steps, from each agent's form of it (a todo list, update_plan, a plan's Markdown)
 core/src/test_tmp.rs  a test run's temporary files in a folder of its own, gone when it ends
 core/src/sessions/  agents' past sessions for Insights: every transcript (claude.rs, codex.rs, acp.rs: a chat's journal) read into one
                    stream of events, a digest per session in an index read on as files grow (<state>/insights/<project>.idx, bounded);

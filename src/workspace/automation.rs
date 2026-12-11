@@ -155,6 +155,24 @@ impl Workspace {
                 let who = crate::task::Who::of_tag(request.agent.as_deref());
                 view.update(cx, |t, cx| t.mcp_findings(request.args, who, answer, window, cx));
             }
+            "update_plan" => {
+                if request.agent.is_some() {
+                    return reply(Answer::error("The plan is the task's own agent's: a question asked aside keeps none."));
+                }
+                let Some(plan) = crate::task::steps::plan_in(&request.args) else {
+                    return reply(Answer::error("No steps: give plan, a list of {step, status}."));
+                };
+                let (n, done) = (plan.len(), plan.iter().filter(|(_, s)| s == "completed").count());
+                // Answered once a step done is taken (or in a while, a slow host's), so the agent's next edits are the next step's.
+                let (kept, taken) = async_channel::bounded::<()>(1);
+                view.update(cx, |t, cx| t.follow_plan(plan, crate::task::steps::PlanFrom::Kept("ideae"), Some(kept), cx));
+                cx.spawn(async move |_, cx| {
+                    let waited = cx.background_executor().timer(std::time::Duration::from_secs(20));
+                    futures::future::select(std::pin::pin!(taken.recv()), waited).await;
+                    let _ = answer.try_send(Answer::ok(format!("The plan is shown: {done} of {n} steps done.")));
+                })
+                .detach();
+            }
             "present_files" => {
                 let paths: Vec<String> = request.args.get("paths").and_then(serde_json::Value::as_array).into_iter().flatten().filter_map(|p| p.as_str().map(str::to_string)).collect();
                 let in_view = self.active.as_deref() == Some(request.root.as_path());
@@ -1235,7 +1253,7 @@ mod tests {
             pid.unwrap()
         });
 
-        let hook = |event: &str| HookEvent { task: path.clone(), agent: None, event: event.into(), message: None, kind: None, file: None, said: None, replayed: None, session: None, guessed: false, worktree: None, call: None };
+        let hook = |event: &str| HookEvent { task: path.clone(), agent: None, event: event.into(), message: None, kind: None, file: None, said: None, replayed: None, session: None, guessed: false, worktree: None, call: None, plan: None };
         let turn = |cx: &mut TestAppContext| {
             step(cx, &mut |w, window, cx| w.on_hook(hook("UserPromptSubmit"), window, cx));
             step(cx, &mut |w, window, cx| w.on_hook(hook("Stop"), window, cx));

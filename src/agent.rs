@@ -293,6 +293,7 @@ fn parse_line(line: &str) -> Option<HookEvent> {
         guessed: false,
         worktree: v["worktree"].as_str().map(str::to_string),
         call: v["call"].as_str().map(str::to_string),
+        plan: v["plan"].as_str().map(str::to_string),
     })
 }
 
@@ -337,7 +338,7 @@ mod tests {
     }
 
     fn note(message: &str, kind: Option<&str>) -> Option<AgentStatus> {
-        HookEvent { task: PathBuf::new(), agent: None, event: "Notification".into(), message: Some(message.into()), kind: kind.map(Into::into), file: None, said: None, replayed: None, session: None, guessed: false, worktree: None, call: None }
+        HookEvent { task: PathBuf::new(), agent: None, event: "Notification".into(), message: Some(message.into()), kind: kind.map(Into::into), file: None, said: None, replayed: None, session: None, guessed: false, worktree: None, call: None, plan: None }
             .status()
     }
 
@@ -391,6 +392,7 @@ mod tests {
             guessed: false,
             worktree: None,
             call: None,
+            plan: None,
         };
         let asked = event("PreToolUse", Some(ASKS_USER), Some("Which database?")).status().unwrap();
         assert_eq!(asked, AgentStatus::NeedsInput("Which database?".into()));

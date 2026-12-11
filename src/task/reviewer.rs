@@ -180,7 +180,7 @@ impl TaskView {
     /// panel). One at a time, and not while the check runs: its output is
     /// part of what the reviewer reads.
     pub fn ask_review(&mut self, read: Read, by_hand: bool, cx: &mut Context<Self>) {
-        if !by_hand && self.reviewer.when == ReviewWhen::Off || crate::hosts::is_remote(&self.root) {
+        if !by_hand && self.reviewer.when == ReviewWhen::Off {
             return;
         }
         let read = match self.reviewer.waiting.take() {
@@ -313,7 +313,7 @@ impl TaskView {
         if !std::mem::take(&mut self.reviewer.fixing) {
             self.reviewer.rounds = 0;
         }
-        if self.reviewer.when != ReviewWhen::Turn || crate::hosts::is_remote(&self.root) {
+        if self.reviewer.when != ReviewWhen::Turn {
             return;
         }
         let (root, branch, since) = (self.root.clone(), self.steps_branch(), self.reviews.turn_tree.clone());
@@ -448,13 +448,13 @@ mod tests {
         };
         let plan = |a: &str, b: &str| vec![("Add a".to_string(), a.to_string()), ("Add b".to_string(), b.to_string())];
         let done = |cx: &mut TestAppContext| task.read_with(cx, |t, _| t.steps.done.len());
-        task.update(cx, |t, cx| t.plan_changed(plan("in_progress", "pending"), cx));
+        task.update(cx, |t, cx| t.plan_changed(plan("in_progress", "pending"), crate::task::steps::PlanFrom::Kept("todo"), cx));
         wait(cx, "the plan's start taken", &|cx| task.read_with(cx, |t, _| !t.steps.base.is_empty()));
         std::fs::write(repo.join("a.txt"), "a\n").unwrap();
-        task.update(cx, |t, cx| t.plan_changed(plan("completed", "in_progress"), cx));
+        task.update(cx, |t, cx| t.plan_changed(plan("completed", "in_progress"), crate::task::steps::PlanFrom::Kept("todo"), cx));
         wait(cx, "step one", &|cx| done(cx) == 1);
         std::fs::write(repo.join("b.txt"), "b\n").unwrap();
-        task.update(cx, |t, cx| t.plan_changed(plan("completed", "completed"), cx));
+        task.update(cx, |t, cx| t.plan_changed(plan("completed", "completed"), crate::task::steps::PlanFrom::Kept("todo"), cx));
         wait(cx, "step two", &|cx| done(cx) == 2);
 
         // By step: the second step's own diff, b.txt alone, under its title.
