@@ -2524,9 +2524,10 @@ pub fn follow_upstream(root: &Path) -> Result<(String, String), String> {
 
 /// The name a review's mark is kept under, as a chat's checkpoints are: a ref
 /// of the repository (gc keeps its commit, from any of its worktrees), gone
-/// with the task (`acp::forget_checkpoints`).
+/// with the task (`acp::forget_checkpoints`). The branch's name written so
+/// that no two branches share it (`a/b`, `a-b`).
 pub fn reviewed_thread(branch: &str) -> String {
-    format!("reviewed-{}", branch.replace('/', "-"))
+    format!("reviewed-{}", branch.replace('%', "%25").replace('/', "%2F"))
 }
 
 /// The ref of the review of the branch the worktree is on; none detached.
@@ -2534,7 +2535,11 @@ fn reviewed_ref(root: &Path) -> Result<Option<String>, String> {
     // `symbolic-ref -q` says a detached HEAD with an exit of 1 and nothing.
     let branch = git(root, &["symbolic-ref", "--short", "-q", "HEAD"]).ok_or("git did not answer")?;
     let branch = branch.trim();
-    Ok((!branch.is_empty()).then(|| format!("refs/ideae/checkpoints/{}/mark", reviewed_thread(branch))))
+    Ok((!branch.is_empty()).then(|| mark_ref(branch)))
+}
+
+fn mark_ref(branch: &str) -> String {
+    format!("refs/ideae/checkpoints/{}/mark", reviewed_thread(branch))
 }
 
 /// The commit a review was read to: None where it was never marked.
@@ -2545,10 +2550,10 @@ fn reviewed_mark(root: &Path) -> Result<Option<String>, String> {
     Ok(Some(mark.trim().to_string()).filter(|mark| !mark.is_empty()))
 }
 
-/// What a review's branch got since it was read to: the commit marked, the
-/// commit the diff is from, and the diff to HEAD. That is the mark with what
-/// the branch took in from its base since (merged in, or rebased onto) merged
-/// into it: that is not of the branch.
+/// What a review's branch got since it was read to: the commit marked, what
+/// the diff is from (a commit or a tree), and the diff to HEAD. That is the
+/// mark with what the branch took in from its base since (merged in, or
+/// rebased onto) merged into it: that is not of the branch.
 #[derive(Debug, PartialEq)]
 pub struct SinceReview {
     pub mark: String,
@@ -2584,11 +2589,11 @@ const MERGES_LOOKED_AT: usize = 12;
 /// own line (first parents), not a branch it merged; and not one holding the
 /// branch's own work after the mark or HEAD itself (the request merged,
 /// fast-forwarded): then what the base got later shows as the branch's.
-/// Another branch merged in is the branch's, as its request shows it. A
-/// commit of git's own, on no branch; `mark` itself where nothing was taken
-/// in, there is no base, or git merges only in a worktree (before 2.38). A
-/// conflict stays in it as git leaves it in a file, its resolution then shown
-/// as what changed.
+/// Another branch merged in is the branch's, as its request shows it. The
+/// tree git's merge writes, on no branch (gc takes it); `mark` itself where
+/// nothing was taken in, there is no base, or git merges only in a worktree
+/// (before 2.38). A conflict stays in it as git leaves it in a file, its
+/// resolution then shown as what changed.
 fn with_taken_in(root: &Path, mark: &str, base: Option<&str>) -> String {
     let Some(base) = base.filter(|base| !base.starts_with('-')) else { return mark.to_string() };
     let is_ancestor = |older: &str, newer: &str| run(root, "git", &["merge-base", "--is-ancestor", older, newer]).is_ok();
@@ -2618,10 +2623,14 @@ fn with_taken_in(root: &Path, mark: &str, base: Option<&str>) -> String {
             taken = independent;
         }
     }
-    let mut from = mark.to_string();
-    for commit in taken {
+    let (mut from, last) = (mark.to_string(), taken.len());
+    for (n, commit) in taken.into_iter().enumerate() {
         // Exit 1 is a conflict, its tree written all the same.
         let Some(tree) = lines(git(root, &["merge-tree", "--write-tree", &from, &commit])).into_iter().next() else { break };
+        // A diff is from a tree as well: a commit of git's own only for a merge after it, which needs one.
+        if n + 1 == last {
+            return tree;
+        }
         let made = ["-c", "user.name=ideae", "-c", "user.email=ideae", "commit-tree", &tree, "-p", &from, "-p", &commit, "-m", "since review"];
         let Some(merged) = lines(git(root, &made)).into_iter().next() else { break };
         from = merged;
@@ -2631,8 +2640,7 @@ fn with_taken_in(root: &Path, mark: &str, base: Option<&str>) -> String {
 
 /// A review's mark following its branch to its new name.
 pub fn rename_review_mark(root: &Path, old: &str, new: &str) {
-    let name = |branch: &str| format!("refs/ideae/checkpoints/{}/mark", reviewed_thread(branch));
-    let (old, new) = (name(old), name(new));
+    let (old, new) = (mark_ref(old), mark_ref(new));
     if old != new
         && let Some(commit) = commit_of(root, &old)
         && git(root, &["update-ref", &new, &commit]).is_some()
@@ -3277,6 +3285,9 @@ mod pull_tests {
         assert_eq!(since_review(&base.join("w")), Ok(None), "the mark is the branch's");
         // Of the repository, not of the worktree: a gc from another one keeps its commit.
         assert!(super::git(&b, &["for-each-ref", "--format=%(refname)", "refs/ideae/checkpoints/reviewed-DEV-5/"]).is_some_and(|refs| refs.trim() == "refs/ideae/checkpoints/reviewed-DEV-5/mark"));
+        // Each branch a name of its own: none shared by `a/b` and `a-b`.
+        let names: std::collections::HashSet<String> = ["a/b", "a-b", "a%2Fb", "a%b"].into_iter().map(super::reviewed_thread).collect();
+        assert_eq!(names.len(), 4);
         // Amended and force-pushed: the commit read to is kept, what changed since is told.
         sh(&b, "cd ../a; git reset -q --hard HEAD~1; echo ONE > one.txt; git commit -q --amend -am one; git push -q -f origin DEV-5 2>/dev/null");
         super::follow_upstream(&b).unwrap();
@@ -3369,6 +3380,7 @@ mod pull_tests {
             _ => panic!("theirs.txt whole"),
         };
         assert!(!whole(&from).contains("+theirs") && whole(&mark).contains("+theirs"));
+        assert_eq!(super::git(&b, &["cat-file", "-t", &from]).unwrap().trim(), "tree", "no commit of git's own made for it");
         sh(&b, "git checkout -q -b other origin/main; echo other > other.txt; git add .; git commit -qm other; git checkout -q DEV-6; git merge -q --no-edit other");
         assert_eq!(since(&b), ["mine.txt", "other.txt"], "another branch merged in is the branch's, as its request shows it");
         assert_eq!(files(&super::since_review(&b, None).unwrap().unwrap().patch), ["mine.txt", "other.txt", "theirs.txt"], "no base: all of it after the mark");

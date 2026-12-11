@@ -72,19 +72,20 @@ struct Told {
     branches: Option<Vec<OriginBranch>>,
     /// origin's default branch: none to review.
     base: Option<String>,
-    /// The rows for the filter they were listed for: listed again when it
-    /// or what was told changes, not at every frame.
+    /// The rows for the filter as typed they were listed for: listed again,
+    /// a link in it read again, when it or what was told changes, not at
+    /// every frame.
     listed: Option<(String, Rc<(Vec<Pick>, usize)>)>,
 }
 
 impl Told {
-    fn rows(&mut self, filter: &str) -> Rc<(Vec<Pick>, usize)> {
+    fn rows(&mut self, typed: &str, integrations: &[Integration]) -> Rc<(Vec<Pick>, usize)> {
         match &self.listed {
-            Some((was, listed)) if was == filter => listed.clone(),
+            Some((was, listed)) if was == typed => listed.clone(),
             _ => {
                 let requests = self.requests.as_ref().and_then(|r| r.as_ref().ok()).map(Vec::as_slice).unwrap_or_default();
-                let listed = Rc::new(rows(requests, self.branches.as_deref().unwrap_or_default(), self.base.as_deref(), filter));
-                self.listed = Some((filter.to_string(), listed.clone()));
+                let listed = Rc::new(rows(requests, self.branches.as_deref().unwrap_or_default(), self.base.as_deref(), &wanted(typed, integrations)));
+                self.listed = Some((typed.to_string(), listed.clone()));
                 listed
             }
         }
@@ -126,7 +127,8 @@ pub(super) fn rows(requests: &[OpenRequest], branches: &[OriginBranch], base: Op
 /// all), as a new task's title is. Anything else as it is typed, a request's own link among it.
 fn wanted(filter: &str, integrations: &[Integration]) -> String {
     let text = filter.trim();
-    match text.starts_with("http").then(|| crate::integrations::tickets::ticket_of_url(text, integrations)).flatten() {
+    let link = text.starts_with("https://") || text.starts_with("http://");
+    match link.then(|| crate::integrations::tickets::ticket_of_url(text, integrations)).flatten() {
         Some(found) if found.ticket.kind.is_some_and(|kind| kind.keyed()) => found.ticket.key,
         _ => text.to_string(),
     }
@@ -352,7 +354,7 @@ impl Workspace {
                         window.defer(cx, move |window, cx| filter.read(cx).focus_handle(cx).focus(window, cx));
                     }
                     let muted = cx.theme().muted_foreground;
-                    let listed = told.borrow_mut().rows(&wanted(&filter.read(cx).value(), &integrations));
+                    let listed = told.borrow_mut().rows(&filter.read(cx).value(), &integrations);
                     let (picks, more) = (&listed.0, listed.1);
                     let told = told.borrow();
                     let base = told.base.clone().unwrap_or_else(|| "main".into());
