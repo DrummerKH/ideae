@@ -126,7 +126,7 @@ pub use insights::InsightsView;
 pub mod steps;
 pub mod reviewer;
 mod chat_bar;
-pub use repeats::{MINE_SAID, Offer, RuleOf, RuleTarget, read_skills, rule_dialog, rule_file, write_rule_file};
+pub use repeats::{MINE_SAID, Offer, RuleOf, RuleTarget, SKILL_BYTES, SKILLS_READ, read_skills, reads_claude_files, rule_dialog, rule_file, write_rule_file};
 pub use kept::{FrontRow, KeptState};
 mod change_popup;
 mod file_tree;

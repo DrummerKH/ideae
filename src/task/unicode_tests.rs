@@ -292,3 +292,19 @@ fn a_page_s_tab_is_found_by_any_address() {
     }
     assert!(crate::browser::same_page("https://пример.рф/страница/файлы", "https://пример.рф/страница#якорь"));
 }
+
+#[test]
+fn a_skill_named_in_how_to_review() {
+    use crate::workspace::named_skill;
+    for end in places(TEXT) {
+        let cut = TEXT.get(..end).unwrap();
+        for setting in [format!("skill:{cut}"), format!("Skill: {cut}, then"), cut.to_string()] {
+            if let Some((name, more)) = named_skill(&setting) {
+                assert!(setting.contains(name) && setting.contains(more), "{setting:?}");
+            }
+        }
+    }
+    assert_eq!(named_skill("skill:ревью-кода\u{a0}только бэкенд"), Some(("ревью-кода", "только бэкенд")));
+    assert_eq!(named_skill("Skıll:x"), None, "not the word");
+    assert_eq!(named_skill("ski🎉"), None);
+}

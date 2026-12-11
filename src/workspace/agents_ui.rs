@@ -19,14 +19,24 @@ use crate::{agents, state};
 
 /// A button with the chosen agent's name; its menu has the others.
 pub fn picker(id: impl Into<ElementId>, chosen: Rc<RefCell<String>>) -> impl IntoElement {
+    picker_then(id, chosen, |_, _| {})
+}
+
+/// The same, `then` told when another agent is chosen.
+pub fn picker_then(id: impl Into<ElementId>, chosen: Rc<RefCell<String>>, then: impl Fn(&mut Window, &mut App) + 'static) -> impl IntoElement {
     let profiles = state::with_settings(|s| s.agents.clone());
     let name = profiles.iter().find(|p| p.id == *chosen.borrow()).map_or_else(|| "Agent".to_string(), |p| p.name.clone());
+    let then = Rc::new(then);
     Button::new(id).xsmall().outline().label(format!("{name} ▾")).tooltip("The agent that runs it").dropdown_menu(move |mut menu, _, _| {
         for profile in &profiles {
-            let (id, chosen) = (profile.id.clone(), chosen.clone());
+            let (id, chosen, then) = (profile.id.clone(), chosen.clone(), then.clone());
             let checked = *chosen.borrow() == id;
-            menu = menu.item(PopupMenuItem::new(profile.name.clone()).checked(checked).on_click(move |_, window, _| {
+            menu = menu.item(PopupMenuItem::new(profile.name.clone()).checked(checked).on_click(move |_, window, cx| {
+                let other = *chosen.borrow() != id;
                 *chosen.borrow_mut() = id.clone();
+                if other {
+                    then(window, cx);
+                }
                 window.refresh();
             }));
         }

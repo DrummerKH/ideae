@@ -278,8 +278,8 @@ layered! {
         "Stand hosts", "Hosts of your dev stands besides those found: a new task's browser starts signed in to them as the project's last task was, and to no other site. Found are localhost, hosts its pages were served from by this machine or its containers, and hosts that resolve here. Space-parted; *.app.test for a domain and its subdomains.",
         [Global, Space, Project];
     review: String = String::new(),
-        "How to review", "What Review… tells the agent after what it reviews: the team's method, in place of ideae's (the whole diff, one concern at a time, each finding tried, those that hold put on their lines with report_findings). Empty: ideae's.",
-        [Team, Project];
+        "How to review", "What Review… tells the agent after what it reviews: the team's method, in place of ideae's (the whole diff, one concern at a time, each finding tried, those that hold put on their lines with report_findings), or skill:<name>, a skill of the agent's that reviews, called in its place where the agent has it (Review… says when it has not). Empty: ideae's.",
+        [Global, Space, Team, Project];
     /// A layer of before said `review_before_push = true`: before a push.
     #[serde(alias = "review_before_push", deserialize_with = "review_steps_of_before")]
     review_steps: String = "off".to_string(),
@@ -367,6 +367,7 @@ pub fn global_layer(settings: &crate::state::Settings) -> Overrides {
         closes: Some(settings.pr_closes.clone()).filter(|t| !t.trim().is_empty()),
         stand_hosts: Some(settings.stand_hosts.clone()).filter(|t| !t.trim().is_empty()),
         links_open_in: Some(settings.links_open_in.clone()).filter(|t| !t.trim().is_empty()),
+        review: Some(settings.review_method.clone()).filter(|t| !t.trim().is_empty()),
         ..Default::default()
     }
 }
@@ -400,6 +401,9 @@ pub fn into_global(overrides: &Overrides, settings: &mut crate::state::Settings)
     }
     if let Some(t) = &overrides.links_open_in {
         settings.links_open_in = t.clone();
+    }
+    if let Some(t) = &overrides.review {
+        settings.review_method = t.clone();
     }
     for entry in &overrides.integrations {
         match settings.integrations.iter_mut().find(|e| e.id == entry.id) {
@@ -680,6 +684,17 @@ mod tests {
         space_only.integrations.retain(|e| e.id == "gl");
         let r = resolve(&Overrides::default(), Some(&space_only), Some(&project), &again);
         assert_eq!(r.integrations.iter().map(|(e, _)| e.id.as_str()).collect::<Vec<_>>(), ["gl"]);
+    }
+
+    /// How to review in Settings is the Global layer's; a space's goes there as the space goes.
+    #[test]
+    fn how_to_review_is_settings_too() {
+        let settings = crate::state::Settings { review_method: "skill:team-review".into(), ..Default::default() };
+        assert_eq!(super::global_layer(&settings).review.as_deref(), Some("skill:team-review"));
+        assert_eq!(super::global_layer(&crate::state::Settings::default()).review, None, "empty: not set there");
+        let mut moved = crate::state::Settings::default();
+        super::into_global(&super::Overrides { review: Some("Our checklist".into()), ..Default::default() }, &mut moved);
+        assert_eq!(moved.review_method, "Our checklist", "a space's moved to Settings as it goes");
     }
 
     #[test]

@@ -34,16 +34,35 @@ goes: the review asked, the ticket its branch or title names (one a tracker
 set up owns), "Do not push.", and how to review: the whole diff and what it
 touches, one concern at a time, each finding tried (the code that would
 prevent it read, the check or a throwaway test run) before it is kept, the
-repository left as it was. **Thorough** (on at first) is that; off, a
-quick read of the diff and the findings that plainly hold, for a small
-change. A team's own method goes in its `.ideae.toml` (`[project] review =
-"…"`, How to review in a project's Settings) and is told in place of
-ideae's when thorough; choosing another row changes what choosing
-wrote, not what you wrote, and a prompt that names another request is said
-so. It is sent as it stands. What has a task (a request by its link) is
-switched to instead. Push in a review, and Create PR, ask first: the branch
-is someone else's. What is pushed to a branch following origin's is fetched
-with the request's state, and the branch bar offers **Review again ↓N**: the
+repository left as it was. **How** picks the way: **Thorough** (at first)
+is that; **Quick**, a read of the diff and the findings that plainly hold,
+for a small change. A team's own method goes in its `.ideae.toml`
+(`[project] review = "…"`) and is told in place of ideae's when thorough.
+How to review (Settings → Tasks, a space's, the team's or a project's) can
+instead start with `skill:<name>` and what to tell it: a skill of the
+agent's that reviews. Where the agent has it, it is the way at first:
+Claude Code's (and GLM's) in the repository's `.claude/skills` or
+`.claude/commands` as its main checkout has them (the agent runs it as the
+branch reviewed has it, which may lack it or change it), or in those of
+its configuration (`CLAUDE_CONFIG_DIR`, else `~/.claude`); another agent's
+in `.agents/skills`, the repository's or yours; read on the project's host
+for one on another machine. It is called by its folder's name, on one
+line: what How to review tells it first, as its arguments, then what is
+reviewed (`/name … Review PR #12 (…). Do not push.`), and a request to leave
+the repository as it was and to put its findings on their lines with
+report_findings too; named in words for another agent and for a skill only
+the agent may call. One Claude Code may have built in or from a plugin,
+not among those files, is called as it stands, which Review… says (in
+warning colours for a name it does not know); one another agent has not is
+said, and ideae's method stands with what was to be told. Review waits for
+the agent's skills to be read. The agent's other skills whose names say
+they review are offered beside; another agent chosen has its own read.
+Choosing another row or way
+changes what choosing wrote, not what you wrote, and a prompt that names
+another request is said so. It is sent as it stands. What has a task (a
+request by its link) is switched to instead. Push in a review, and Create
+PR, ask first: the branch is someone else's. What is pushed to a branch
+following origin's is fetched with the request's state, and the branch bar offers **Review again ↓N**: the
 new commits brought in (after a force-push, the branch moved onto them, the
 old ones not brought back) and a review of what they change (`git diff
 old..new`) put in the agent's input, to send as it is or edit, with the

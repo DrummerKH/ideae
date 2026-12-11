@@ -221,6 +221,8 @@ pub mod automation;
 pub mod layered;
 mod links_ui;
 mod review_ui;
+#[cfg(test)]
+pub(crate) use review_ui::named_skill;
 mod tickets_ui;
 pub mod present;
 pub mod questions;

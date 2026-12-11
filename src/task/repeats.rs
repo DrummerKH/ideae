@@ -38,7 +38,7 @@ pub enum RuleOf {
     Mine,
 }
 
-fn reads_claude_files(kind: crate::agents::Kind) -> bool {
+pub fn reads_claude_files(kind: crate::agents::Kind) -> bool {
     matches!(kind, crate::agents::Kind::Claude | crate::agents::Kind::Glm)
 }
 
@@ -78,8 +78,8 @@ pub fn skill_dirs(profile: &crate::agents::Profile, root: &std::path::Path) -> V
 }
 
 /// Skills read at most, and the most of each.
-const SKILLS_READ: usize = 200;
-const SKILL_BYTES: u64 = 64 * 1024;
+pub const SKILLS_READ: usize = 200;
+pub const SKILL_BYTES: u64 = 64 * 1024;
 
 /// The texts of the skills in `dirs`: each folder's SKILL.md. Off the UI
 /// thread; a remote task's own folders are read there.

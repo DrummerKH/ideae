@@ -191,6 +191,10 @@ impl Workspace {
             "pr_title" => v.pr_title.clone(),
             "closes" => v.closes.clone(),
             "stand_hosts" => text(&v.stand_hosts),
+            "review" => match v.review.trim() {
+                "" => "ideae's".to_string(),
+                method => super::review_ui::named_skill(method).map_or_else(|| "a method in words".to_string(), |(name, _)| format!("the skill {name}")),
+            },
             "links_open_in" => crate::layers_ui::LINKS_OPEN_IN.iter().find(|(k, _)| *k == v.links_open_in).map_or_else(|| v.links_open_in.clone(), |(_, label)| label.to_string()),
             _ => String::new(),
         }
