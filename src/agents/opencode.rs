@@ -315,6 +315,8 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ideae-oc-plugin-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
+        // node names the plugin by its real path (macOS: /private/var for /var), and so the paths it reports.
+        let dir = dir.canonicalize().unwrap();
         let told = dir.join("told");
         let hook = dir.join("hook");
         // One write a line: each event is a process of its own, at once.
