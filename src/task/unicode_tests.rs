@@ -340,3 +340,35 @@ fn places_lit_and_colored_in_any_text() {
     }
     assert!(!crate::finder::is_test_path(TEXT));
 }
+
+/// A server's UTF-16 columns of a reference, after an emoji and in a trimmed line: the place is the
+/// name's characters, and at every column the range is whole.
+#[test]
+fn a_place_s_range_counted_in_utf16() {
+    let dir = std::env::temp_dir().join(format!("ideae-utf16-place-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("a.ts");
+    std::fs::write(&file, "x\n    const 🎉 = \"é\"; слово(🎉);\n").unwrap();
+    let uri = crate::lsp::path_to_uri(&file);
+    let columns = crate::lsp_columns::Columns::default();
+    columns.agree(&serde_json::json!({}));
+    // `слово` starts after `    const 🎉 = "é"; `: 19 characters, 20 UTF-16 units.
+    let mut answer = serde_json::json!([{ "uri": uri, "range": { "start": { "line": 1, "character": 20 }, "end": { "line": 1, "character": 25 } } }]);
+    columns.from_server(&uri, "textDocument/references", &mut answer);
+    let location: Vec<lsp_types::Location> = serde_json::from_value(answer).unwrap();
+    let mut texts = super::helpers::TextCache { texts: Default::default() };
+    let hit = texts.hit(&dir, &location[0]).unwrap();
+    assert_eq!(hit.ranges.iter().map(|r| hit.text.get(r.clone())).collect::<Vec<_>>(), [Some("слово")]);
+    let _ = std::fs::remove_dir_all(&dir);
+    for line in TEXT.lines() {
+        let n = line.chars().count() as u32 + 2;
+        for from in 0..n {
+            for to in [from, from + 1, from + 3, u32::MAX] {
+                let (text, ranges) = super::helpers::place_in_line(line, from..to);
+                for range in &ranges {
+                    whole(&text, range);
+                }
+            }
+        }
+    }
+}

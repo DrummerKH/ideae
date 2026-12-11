@@ -776,8 +776,8 @@ mod markdown_link_tests {
 mod places_tests {
     use super::{Position, find_places, is_at, search_places, PlacesQuery};
 
-    fn project(files: &[(&str, &str)]) -> std::path::PathBuf {
-        let root = std::env::temp_dir().join(format!("ideae-places-{}-{}", std::process::id(), files.len()));
+    fn project(name: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!("ideae-places-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         for (path, text) in files {
             let path = root.join(path);
@@ -789,7 +789,7 @@ mod places_tests {
 
     #[test]
     fn search_finds_implementations_and_usages_without_declarations() {
-        let root = project(&[
+        let root = project("search", &[
             ("Shape.kt", "interface Shape {\n    fun area(): Double\n}\n"),
             ("Circle.kt", "class Circle(val r: Double) : Shape {\n    override fun area() = 3.14 * r * r\n}\n"),
             ("Square.java", "class Square implements Shape {}\n"),
@@ -808,6 +808,39 @@ mod places_tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// The lit name is the server's range of each reference, in any language: a PHP variable
+    /// with its `$`, a constant beside a variable of its name.
+    #[test]
+    fn a_place_is_lit_by_its_server_range() {
+        let root = project("server-lit", &[("src/Cart.php", "<?php\nclass Cart\n{\n    const ID = 1;\n    function f($total)\n    {\n        return $total + self::ID + $ID;\n    }\n}\n")]);
+        let file = root.join("src/Cart.php");
+        let mut texts = super::TextCache { texts: Default::default() };
+        let at = |line: u32, from: u32, to: u32| lsp_types::Location {
+            uri: crate::lsp::path_to_uri(&file).parse().unwrap(),
+            range: lsp_types::Range { start: Position::new(line, from), end: Position::new(line, to) },
+        };
+        let lit = |hit: crate::finder::Hit| hit.ranges.iter().map(|r| hit.text.get(r.clone()).unwrap_or_default().to_string()).collect::<Vec<_>>();
+        // `        return $total + self::ID + $ID;`: $total at 15, ID at 30.
+        assert_eq!(lit(texts.hit(&root, &at(6, 15, 21)).unwrap()), ["$total"]);
+        let constant = texts.hit(&root, &at(6, 30, 32)).unwrap();
+        assert_eq!((constant.path.as_str(), constant.text.as_str()), ("src/Cart.php", "return $total + self::ID + $ID;"));
+        assert_eq!(lit(constant), ["ID"], "not $ID");
+        // A place that goes on to the next line is lit to its line's end.
+        assert_eq!(lit(texts.hit(&root, &lsp_types::Location { range: lsp_types::Range { start: Position::new(4, 13), end: Position::new(5, 1) }, ..at(0, 0, 0) }).unwrap()), ["f($total)"]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Found by search, a usage is lit where it matched: `$total` for `total` too.
+    #[test]
+    fn a_place_found_by_search_is_lit_where_it_matched() {
+        let root = project("search-lit", &[("a.php", "<?php\n    $total = total($total);\n")]);
+        let (_, usages) = search_places(&root, &[], "total", false);
+        let lit: Vec<&str> = usages.iter().flat_map(|h| h.ranges.iter().map(|r| h.text.get(r.clone()).unwrap())).collect();
+        assert_eq!(lit, ["total", "total", "total"]);
+        assert_eq!(usages[0].ranges[0], 1..6, "in the trimmed line");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn a_search_result_is_here_on_its_line() {
         let range = |a: (u32, u32), b: (u32, u32)| lsp_types::Range { start: Position::new(a.0, a.1), end: Position::new(b.0, b.1) };
@@ -821,7 +854,7 @@ mod places_tests {
     #[test]
     #[ignore]
     fn gopls_implementations_and_usages() {
-        let root = project(&[
+        let root = project("gopls", &[
             ("go.mod", "module example.com/m\n\ngo 1.21\n"),
             ("shape.go", "package main\n\ntype Shape interface{ Area() float64 }\n\ntype Sq struct{}\n\nfunc (Sq) Area() float64 { return 1 }\n\nfunc main() { var s Shape = Sq{}; _ = s.Area() }\n"),
         ]);
@@ -1057,18 +1090,37 @@ impl TextCache {
     /// inside it, its line's code.
     pub(super) fn hit(&mut self, root: &std::path::Path, location: &lsp_types::Location) -> Option<crate::finder::Hit> {
         let path = lsp::uri_to_path(location.uri.as_str())?;
-        let start = location.range.start;
-        let text = self
-            .texts
-            .entry(path.clone())
-            .or_insert_with(|| std::fs::read_to_string(&path).ok())
-            .as_deref()
-            .and_then(|t| t.lines().nth(start.line as usize))
-            .map(|l| l.trim().chars().take(300).collect())
-            .unwrap_or_default();
+        let (start, end) = (location.range.start, location.range.end);
+        let line = self.texts.entry(path.clone()).or_insert_with(|| std::fs::read_to_string(&path).ok()).as_deref().and_then(|t| t.lines().nth(start.line as usize));
+        let (text, ranges) = match line {
+            Some(line) => {
+                // To the line's end when the place goes on past it.
+                let end = if end.line == start.line { end.character } else { u32::MAX };
+                place_in_line(line, start.character..end)
+            }
+            None => (String::new(), Vec::new()),
+        };
         let shown = path.strip_prefix(root).unwrap_or(&path).display().to_string();
-        Some(crate::finder::Hit { path: shown, line: start.line + 1, col: start.character, text, ranges: Vec::new() })
+        Some(crate::finder::Hit { path: shown, line: start.line + 1, col: start.character, text, ranges })
     }
+}
+
+/// How much of a place's line the list keeps, in characters.
+const PLACE_CHARS: usize = 300;
+
+/// A place's line as the list keeps it (trimmed, cut at [`PLACE_CHARS`]) and
+/// where in that text the place is, in bytes: `columns` count characters of
+/// the whole line (the client has the server's UTF-16 units counted so).
+pub(super) fn place_in_line(line: &str, columns: std::ops::Range<u32>) -> (String, Vec<std::ops::Range<usize>>) {
+    let trimmed = line.trim_start();
+    let lead = line.strip_suffix(trimmed).unwrap_or_default().chars().count();
+    let text: String = trimmed.trim_end().chars().take(PLACE_CHARS).collect();
+    let byte_at = |column: usize| text.char_indices().nth(column).map_or(text.len(), |(at, _)| at);
+    let from = (columns.start as usize).saturating_sub(lead);
+    let to = (columns.end as usize).saturating_sub(lead);
+    let range = byte_at(from)..byte_at(to);
+    let ranges = if range.is_empty() { Vec::new() } else { vec![range] };
+    (text, ranges)
 }
 
 /// Without a language server: implementations by the declarations that name
@@ -1081,16 +1133,22 @@ pub(super) fn search_places(
 ) -> (Vec<crate::finder::Hit>, Vec<crate::finder::Hit>) {
     let rg = |patterns: &[String], per_file: u64, limit: usize| -> Vec<crate::finder::Hit> {
         let Some(matcher) = crate::search::regexes(patterns) else { return Vec::new() };
-        crate::search::search(root, &matcher, per_file, 300, limit)
+        crate::search::search(root, &matcher, per_file, PLACE_CHARS, limit)
             .into_iter()
             .map(|m| {
                 let col = m.text.find(word).map_or(0, |b| m.text[..b].chars().count() as u32);
-                crate::finder::Hit { path: m.path.display().to_string(), line: m.line as u32, col, text: m.text.trim().to_string(), ranges: Vec::new() }
+                // The match's own place in the trimmed line.
+                let lead = m.text.len() - m.text.trim_start().len();
+                let text = m.text.trim().to_string();
+                let ranges = m.matches.iter().filter(|r| r.start >= lead && r.end - lead <= text.len()).map(|r| r.start - lead..r.end - lead).collect();
+                crate::finder::Hit { path: m.path.display().to_string(), line: m.line as u32, col, text, ranges }
             })
             .collect()
     };
     let is_type = word.chars().next().is_some_and(|c| c.is_uppercase());
-    let found_implementations = if implementations && is_type { rg(&implementing_declarations(word), 20, 200) } else { Vec::new() };
+    let mut found_implementations = if implementations && is_type { rg(&implementing_declarations(word), 20, 200) } else { Vec::new() };
+    // A declaration's pattern matches more than the name: it is lit in it.
+    crate::finder::light_word(&mut found_implementations, word);
     let mut declarations: Vec<String> = function_declarations(word);
     declarations.extend(type_declarations(word));
     let declared: HashSet<(String, u32)> = rg(&declarations, 20, 200)

@@ -150,10 +150,7 @@ impl TaskView {
             let places = cx
                 .background_spawn(crate::procs::on_thread(move || {
                     let files = files.read().unwrap().clone();
-                    let mut places = find_places(&root, &files, &query, &buffer, client.as_deref());
-                    crate::finder::light_word(&mut places.implementations, &query.word);
-                    crate::finder::light_word(&mut places.usages, &query.word);
-                    places
+                    find_places(&root, &files, &query, &buffer, client.as_deref())
                 }))
                 .await;
             let _ = this.update_in(cx, |this, window, cx| this.present_places(&word, implementations, places, window, cx));

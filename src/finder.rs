@@ -771,8 +771,8 @@ pub(crate) fn colors_of(path: &std::path::Path, text: &str, theme: &gpui_kit::co
 }
 
 /// Each whole-word `word` in the places' code, lit as Find in files lights
-/// its matches: not inside a longer name, nor a variable of that name
-/// (`$ID` for `ID`).
+/// its matches, not inside a longer name: where a place's own position is
+/// not known (a declaration found by search).
 pub(crate) fn light_word(hits: &mut [Hit], word: &str) {
     let of_word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
     for hit in hits {
@@ -782,7 +782,7 @@ pub(crate) fn light_word(hits: &mut [Hit], word: &str) {
             .map(|(at, _)| at..at + word.len())
             .filter(|r| {
                 let before = text.get(..r.start).and_then(|t| t.chars().next_back());
-                !of_word(before) && before != Some('$') && !of_word(text.get(r.end..).and_then(|t| t.chars().next()))
+                !of_word(before) && !of_word(text.get(r.end..).and_then(|t| t.chars().next()))
             })
             .collect();
     }
@@ -1174,10 +1174,10 @@ mod tests {
     /// longer one.
     #[test]
     fn the_name_looked_up_is_lit_as_a_word() {
-        let mut hits = vec![super::Hit { path: "a.php".into(), line: 1, col: 0, text: "f(self::ID, self::ID_OF, $ID, ID)".into(), ranges: Vec::new() }];
+        let mut hits = vec![super::Hit { path: "a.php".into(), line: 1, col: 0, text: "f(self::ID, self::ID_OF, ID)".into(), ranges: Vec::new() }];
         super::light_word(&mut hits, "ID");
         let lit: Vec<Option<&str>> = hits[0].ranges.iter().map(|r| hits[0].text.get(r.clone())).collect();
-        assert_eq!(hits[0].ranges, [8..10, 30..32], "{lit:?} ($ID is another name)");
+        assert_eq!(hits[0].ranges, [8..10, 25..27], "{lit:?}");
     }
 
     /// A place's code is kept trimmed: its lit name is found in its line
