@@ -240,6 +240,8 @@ pub struct Settings {
     /// Milliseconds the pointer rests on the sidebar's rail before the
     /// whole sidebar opens; 0 for never.
     pub rail_open_ms: u32,
+    /// Usages and implementations in tests listed too (their window's Tests).
+    pub places_tests: bool,
     /// The theme drawn while light, by the name of its family: "Ayu", "Gruvbox"…
     pub theme: String,
     /// The one drawn while dark; empty for the same family as [`Self::theme`].
@@ -509,6 +511,7 @@ impl Default for Settings {
             show_load: false,
             show_tokens: false,
             context_dial: true,
+            places_tests: true,
             complete_as_typed: true,
             semantic_colors: true,
             inlay_hints: true,

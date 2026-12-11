@@ -150,7 +150,10 @@ impl TaskView {
             let places = cx
                 .background_spawn(crate::procs::on_thread(move || {
                     let files = files.read().unwrap().clone();
-                    find_places(&root, &files, &query, &buffer, client.as_deref())
+                    let mut places = find_places(&root, &files, &query, &buffer, client.as_deref());
+                    crate::finder::light_word(&mut places.implementations, &query.word);
+                    crate::finder::light_word(&mut places.usages, &query.word);
+                    places
                 }))
                 .await;
             let _ = this.update_in(cx, |this, window, cx| this.present_places(&word, implementations, places, window, cx));
@@ -177,7 +180,7 @@ impl TaskView {
                     (format!("Usages{}", by_search(places.usages_by_search)), places.usages),
                 ];
                 let title = format!("{what} of {word}…");
-                crate::finder::Finder::open_places(self.root.clone(), title, sections, cx.weak_entity(), window, cx);
+                crate::finder::Finder::open_places(self.root.clone(), title, sections, true, cx.weak_entity(), window, cx);
             }
         }
     }

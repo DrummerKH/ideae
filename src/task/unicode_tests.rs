@@ -321,3 +321,22 @@ fn a_plan_s_steps_of_any_text() {
         let _ = ideae_core::plan::of_value(&todos);
     }
 }
+
+#[test]
+fn places_lit_and_colored_in_any_text() {
+    crate::grammars::register();
+    let theme = gpui_kit::component::highlighter::HighlightTheme::default_dark();
+    for path in ["a.php", "a.rs", "a.feature", "a.txt"] {
+        for (range, _) in crate::finder::colors_of(Path::new(path), TEXT, &theme) {
+            whole(TEXT, &range);
+        }
+    }
+    for word in ["слово", "🎉", "e\u{301}", "ñ", "a", "конец"] {
+        let mut hits = vec![crate::finder::Hit { path: "a.rs".into(), line: 1, col: 0, text: TEXT.into(), ranges: Vec::new() }];
+        crate::finder::light_word(&mut hits, word);
+        for range in &hits[0].ranges {
+            whole(TEXT, range);
+        }
+    }
+    assert!(!crate::finder::is_test_path(TEXT));
+}

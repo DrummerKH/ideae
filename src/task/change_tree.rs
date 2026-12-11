@@ -24,25 +24,38 @@ pub(super) fn folder_shown(path: &str) -> Option<String> {
     crate::state::with_settings(|s| s.changes_flat).then(|| path.rsplit_once('/').map(|(folder, _)| folder.to_string())).flatten()
 }
 
-/// Sorted paths as rows of a folder tree, folders first.
+/// Sorted paths as rows of a folder tree, folders first; in each folder the tests' after the rest (a folder of
+/// tests alone is one of them), so a folder is listed once.
 pub(super) fn change_tree(paths: &[(usize, &str)]) -> Vec<ChangeNode> {
     #[derive(Default)]
     struct Node {
         dirs: BTreeMap<String, Node>,
-        files: Vec<(String, usize)>,
+        files: Vec<(String, usize, bool)>,
+        /// Files under it, and how many of them are tests'.
+        all: usize,
+        tests: usize,
     }
     let mut root = Node::default();
     for &(ix, path) in paths {
+        let test = crate::finder::is_test_path(path);
         let mut node = &mut root;
         let mut parts: Vec<&str> = path.split('/').collect();
         let name = parts.pop().unwrap_or_default();
         for part in parts {
             node = node.dirs.entry(part.to_string()).or_default();
+            node.all += 1;
+            node.tests += usize::from(test);
         }
-        node.files.push((name.to_string(), ix));
+        node.files.push((name.to_string(), ix, test));
     }
     fn walk(node: &Node, prefix: &str, depth: usize, out: &mut Vec<ChangeNode>) {
-        for (name, child) in &node.dirs {
+        let mut dirs: Vec<(&String, &Node)> = node.dirs.iter().collect();
+        dirs.sort_by_key(|(name, dir)| (dir.tests == dir.all, *name));
+        let mut files = node.files.clone();
+        files.sort_by(|a, b| (a.2, &a.0, a.1).cmp(&(b.2, &b.0, b.1)));
+        let code_files = files.iter().take_while(|(_, _, test)| !test).count();
+        let code_dirs = dirs.iter().take_while(|(_, dir)| dir.tests < dir.all).count();
+        let dir = |(name, child): (&String, &Node), out: &mut Vec<ChangeNode>| {
             let (mut label, mut path, mut child) = (name.clone(), format!("{prefix}{name}"), child);
             while child.files.is_empty() && child.dirs.len() == 1 {
                 let (next, grandchild) = child.dirs.iter().next().unwrap();
@@ -52,12 +65,16 @@ pub(super) fn change_tree(paths: &[(usize, &str)]) -> Vec<ChangeNode> {
             }
             out.push(ChangeNode::Dir { path: path.clone(), label, depth });
             walk(child, &format!("{path}/"), depth + 1, out);
+        };
+        // The code's folders and files, then the tests' folders and files.
+        for &entry in dirs.iter().take(code_dirs) {
+            dir(entry, out);
         }
-        let mut files = node.files.clone();
-        files.sort();
-        for (_, ix) in files {
-            out.push(ChangeNode::File { ix, depth });
+        out.extend(files.iter().take(code_files).map(|&(_, ix, _)| ChangeNode::File { ix, depth }));
+        for &entry in dirs.iter().skip(code_dirs) {
+            dir(entry, out);
         }
+        out.extend(files.iter().skip(code_files).map(|&(_, ix, _)| ChangeNode::File { ix, depth }));
     }
     let mut out = Vec::new();
     walk(&root, "", 0, &mut out);
@@ -91,11 +108,23 @@ mod change_tree_tests {
         // Two of a name, by their folders.
         let same: Vec<String> = ["src/task/mod.rs", "src/acp/mod.rs", "src/agents/mod.rs"].map(String::from).to_vec();
         assert_eq!(super::shown_order(&same, true), [1, 2, 0]);
+        // In each folder the tests' after the rest, a folder of tests alone after the other folders and files; each
+        // folder once.
+        let tested: Vec<String> = ["tests/Unit/CartTest.php", "src/Cart/CartTest.php", "src/Cart/Cart.php", "README.md", "web/cart.test.ts"].map(String::from).to_vec();
+        let named = |order: Vec<usize>| order.into_iter().map(|ix| tested[ix].as_str()).collect::<Vec<_>>();
+        assert_eq!(named(super::shown_order(&tested, false)), ["src/Cart/Cart.php", "src/Cart/CartTest.php", "README.md", "tests/Unit/CartTest.php", "web/cart.test.ts"]);
+        let paths: Vec<(usize, &str)> = tested.iter().enumerate().map(|(ix, p)| (ix, p.as_str())).collect();
+        let folders: Vec<String> = super::change_tree(&paths).into_iter().filter_map(|node| match node {
+            super::ChangeNode::Dir { path, .. } => Some(path),
+            _ => None,
+        }).collect();
+        assert_eq!(folders, ["src/Cart", "tests/Unit", "web"], "each folder once");
+        assert_eq!(named(super::shown_order(&tested, true)), ["src/Cart/Cart.php", "README.md", "web/cart.test.ts", "src/Cart/CartTest.php", "tests/Unit/CartTest.php"]);
     }
 
     #[test]
     fn folders_compact_and_nest() {
-        let paths = [(0, "README.md"), (1, "src/main/kotlin/App.kt"), (2, "src/main/kotlin/ui/View.kt"), (3, "src/test/T.kt")];
+        let paths = [(0, "README.md"), (1, "src/main/kotlin/App.kt"), (2, "src/main/kotlin/ui/View.kt"), (3, "src/tools/T.kt")];
         let dir = |path: &str, label: &str, depth| ChangeNode::Dir { path: path.into(), label: label.into(), depth };
         assert_eq!(
             change_tree(&paths),
@@ -105,7 +134,7 @@ mod change_tree_tests {
                 dir("src/main/kotlin/ui", "ui", 2),
                 ChangeNode::File { ix: 2, depth: 3 },
                 ChangeNode::File { ix: 1, depth: 2 },
-                dir("src/test", "test", 1),
+                dir("src/tools", "tools", 1),
                 ChangeNode::File { ix: 3, depth: 2 },
                 ChangeNode::File { ix: 0, depth: 0 },
             ]

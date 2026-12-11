@@ -151,7 +151,8 @@ pub const CHANGE_REMOVED_FILL: Hsla = Hsla { h: 0.0, s: 0.57, l: 0.316, a: 1. };
 pub fn marked(diff: Diff) -> Diff {
     use gpui_kit::component::diff::DiffChangeIndicator;
     let fill = crate::state::with_settings(|s| s.diff_fill);
-    let diff = diff.change_background(fill > 0).change_tint(fill as f32 / 100.);
+    // A test file's header on green, in every diff.
+    let diff = diff.change_background(fill > 0).change_tint(fill as f32 / 100.).render_header_tint(crate::finder::test_tint);
     match crate::style::look().change_bars {
         true => diff.change_indicator(DiffChangeIndicator::Bars).change_colors(CHANGE_ADDED, CHANGE_REMOVED).change_fills(CHANGE_ADDED_FILL, CHANGE_REMOVED_FILL),
         false => diff,
@@ -513,7 +514,8 @@ pub fn with_languages(files: Vec<DiffFile>) -> Vec<DiffFile> {
 }
 
 /// A diff's files in the order their list has them: as a tree, a folder's
-/// folders before its files; as a list, by name, then by folder.
+/// folders before its files; as a list, by name, then by folder; the tests'
+/// after all the rest either way.
 /// Read down, the diff then goes file by file as the list beside it does.
 pub fn in_shown_order(files: Vec<DiffFile>) -> Vec<DiffFile> {
     let flat = crate::state::with_settings(|s| s.changes_flat);
@@ -544,9 +546,10 @@ pub(super) fn shown_order(paths: &[String], flat: bool) -> Vec<usize> {
     let mut sorted: Vec<(usize, &str)> = paths.iter().enumerate().map(|(ix, path)| (ix, path.as_str())).collect();
     sorted.sort_by(|a, b| a.1.cmp(b.1));
     if flat {
-        // A list has the name first and its folder after it: by the name, as it is read, then by the folder.
+        // A list has the name first and its folder after it: by the name, as it is read, then by the folder;
+        // the tests' after the rest, as in the tree.
         let name = |path: &str| path.rsplit('/').next().unwrap_or(path).to_lowercase();
-        sorted.sort_by_cached_key(|(_, path)| (name(path), path.to_string()));
+        sorted.sort_by_cached_key(|(_, path)| (crate::finder::is_test_path(path), name(path), path.to_string()));
         return sorted.into_iter().map(|(ix, _)| ix).collect();
     }
     change_tree(&sorted).into_iter().filter_map(|node| match node {

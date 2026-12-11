@@ -138,7 +138,7 @@ impl TaskView {
                 .await;
             let (root, hits) = hits;
             let _ = cx.update(|window, cx| {
-                crate::finder::Finder::open_places(root, "Bookmarks".into(), vec![("Bookmarks".into(), hits)], task, window, cx);
+                crate::finder::Finder::open_places(root, "Bookmarks".into(), vec![("Bookmarks".into(), hits)], false, task, window, cx);
             });
         })
         .detach();
