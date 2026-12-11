@@ -8,6 +8,9 @@ pub(super) struct ParsedPatch {
     pub(super) hunks: Vec<git::Hunk>,
     /// Files with a conflict left in them, and its line.
     pub(super) marked: Vec<(String, u32)>,
+    /// The rules its files were told tests' by: others by the time it is
+    /// applied (a team's file read meanwhile), they are told again.
+    pub(super) tests: std::sync::Arc<crate::test_files::TestFiles>,
 }
 
 /// Lines down a tree's rows, one for each folder a row is in, at the middle of that folder's chevron: how deep a row
@@ -33,12 +36,14 @@ pub(super) fn parse_patch(patch: String, seen: &mut u64, root: &std::path::Path)
         return None;
     }
     let files = DiffFile::parse(&patch).inspect_err(|error| eprintln!("diff parse: {error}")).ok()?;
+    let tests = crate::test_files::of_root(root);
     Some(ParsedPatch {
         first_lines: git::first_changed_lines(&patch),
         hashes: file_patch_hashes(&patch),
         hunks: git::hunks(&patch),
         marked: git::conflict_marked(&patch),
-        files: with_languages(files, root),
+        files: marked_by(files, &tests),
+        tests,
     })
 }
 
@@ -287,7 +292,7 @@ pub fn with_file_list(diff: &Entity<DiffState>, id: &'static str, body: impl Int
                 .map(|(r, node)| {
                     let row = h_flex().id(r).w_full().overflow_hidden().px_2().h(px(FILE_ROW)).gap_1().text_sm().cursor_pointer().hover(|row| row.bg(accent.opacity(0.6)));
                     match node {
-                        ChangeNode::Tests { count } => tests_heading(*count, muted).h(px(FILE_ROW)).px_2().into_any_element(),
+                        ChangeNode::Tests { count } => h_flex().h(px(FILE_ROW)).px_2().child(tests_heading(*count, muted)).into_any_element(),
                         ChangeNode::Dir { path, label, depth } => {
                             let folded = FOLDED.with_borrow(|f| f.contains(&(id, path.clone())));
                             let key = (id, path.clone());
@@ -511,7 +516,10 @@ pub fn show_diff_dialog(title: String, files: Vec<DiffFile>, window: &mut Window
 /// A diff's files with their languages and whether each is a test's (by
 /// the rules of the project at `root`), in the order shown.
 pub fn with_languages(files: Vec<DiffFile>, root: &std::path::Path) -> Vec<DiffFile> {
-    let tests = crate::test_files::of_root(root);
+    marked_by(files, &crate::test_files::of_root(root))
+}
+
+fn marked_by(files: Vec<DiffFile>, tests: &crate::test_files::TestFiles) -> Vec<DiffFile> {
     in_shown_order(
         files
             .into_iter()
@@ -529,12 +537,21 @@ pub fn with_languages(files: Vec<DiffFile>, root: &std::path::Path) -> Vec<DiffF
 
 /// A test file's mark beside its name: a flask.
 pub(super) fn test_mark(color: Hsla) -> impl IntoElement {
-    svg().path("side-icons/flask-conical.svg").size(px(12.)).flex_none().text_color(color)
+    div().id("test-mark").test_support().flex_none().child(svg().path("side-icons/flask-conical.svg").size(px(12.)).text_color(color))
 }
 
 /// The heading of the tests' files in a list of changes, with Tests apart.
-pub(super) fn tests_heading(count: usize, color: Hsla) -> Div {
-    h_flex().w_full().gap_1p5().items_center().text_xs().text_color(color).child(test_mark(color)).child(format!("Tests ({count})"))
+pub(super) fn tests_heading(count: usize, color: Hsla) -> impl IntoElement {
+    h_flex()
+        .id("tests-heading")
+        .w_full()
+        .gap_1p5()
+        .items_center()
+        .text_xs()
+        .text_color(color)
+        .child(svg().path("side-icons/flask-conical.svg").size(px(12.)).flex_none().text_color(color))
+        .child(format!("Tests ({count})"))
+        .test_support()
 }
 
 /// A diff's files in the order their list has them: as a tree, a folder's
@@ -1550,6 +1567,126 @@ mod file_list_window_tests {
         frames(cx);
         let (top, at_hand) = diff.read_with(cx, |d, _| (d.top_file(), d.file_at_hand()));
         assert!(top.as_deref() != Some("f21.txt") && at_hand == top, "{top:?} lit, not f21");
+
+        task.update(cx, |t, cx| t.shut_down(cx));
+        cx.update_window(handle.into(), |_, window, _| window.remove_window()).ok();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Tests in Changes and in lists of places, drawn in Classic and in Air: a test file (by the built-in rules and
+    /// the team's `[project] tests`) has its mark in the list beside the diff, in the Git panel and in its header;
+    /// with Tests apart its files come last under their heading, the diff in that order; places in tests are a
+    /// section of their own, Find in files' under a title.
+    #[gpui_kit::test]
+    fn tests_are_marked_and_apart(cx: &mut TestAppContext) {
+        let _one = crate::workspace::variants::tests::ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
+        cx.executor().allow_parking();
+        let dir = std::env::temp_dir().join(format!("ideae-tests-apart-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sh = |script: &str| assert!(std::process::Command::new("bash").arg("-ec").arg(script).current_dir(&dir).status().unwrap().success(), "{script}");
+        sh("git init -q -b main repo; cd repo; git config user.email t@t; git config user.name t
+            mkdir -p src tests qa; printf '[project]\\ntests = [\"qa/**\"]\\n' > .ideae.toml
+            echo 'one Cart' > README.md; echo 'Cart' > src/Cart.php; echo 'Cart' > tests/CartTest.php; echo 'Cart' > qa/smoke.sh
+            git add .; git commit -qm base
+            for f in README.md src/Cart.php tests/CartTest.php qa/smoke.sh; do echo 'two Cart' >> $f; done");
+        let repo = dir.join("repo").canonicalize().unwrap();
+        // SAFETY: set before anything of the app reads them, one window at a time.
+        unsafe {
+            std::env::set_var("IDEAE_STATE", dir.join("state.json"));
+            std::env::set_var("IDEAE_NO_DAEMON", "1");
+        }
+        let saved = State { projects: vec![ProjectState { path: repo.clone(), ..Default::default() }], ..Default::default() };
+        std::fs::write(dir.join("state.json"), serde_json::to_string(&saved).unwrap()).unwrap();
+        let settings = |style: &str, apart: bool| crate::state::Settings { notifications: false, pr_status: false, diff_files: true, changes_flat: false, changes_tests_apart: apart, style: style.into(), ..Default::default() };
+        crate::state::set_settings(settings("classic", false));
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            gpui_cn::init(cx);
+            crate::theme::init(cx);
+        });
+        let (handle, workspace) = cx.update(|cx| {
+            let bounds = Bounds { origin: Point::default(), size: size(px(1300.), px(800.)) };
+            let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
+            gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(Vec::new(), Some(None), None, window, cx))).expect("a test window")
+        });
+        cx.update_window(handle.into(), |_, window, cx| workspace.update(cx, |w, cx| w.open_main(0, window, cx))).unwrap();
+        cx.run_until_parked();
+        let task: Entity<TaskView> = workspace.update(cx, |w, _| w.active_view().expect("the checkout in view"));
+        cx.update_window(handle.into(), |_, window, cx| task.update(cx, |t, cx| t.show_tab(|k| matches!(k, TabKind::Changes), window, cx))).unwrap();
+        task.update(cx, |t, cx| t.open_panel(super::super::RightPane::Changes, cx));
+        let diff = task.read_with(cx, |t, cx| t.changes.read(cx).diff.clone());
+        let shown = |cx: &mut TestAppContext| diff.read_with(cx, |d, _| d.files().iter().map(|f| (f.path().to_string(), f.is_test())).collect::<Vec<_>>());
+        let named = |files: &[(&str, bool)]| files.iter().map(|&(p, t)| (p.to_string(), t)).collect::<Vec<_>>();
+        let tree = named(&[("qa/smoke.sh", true), ("src/Cart.php", false), ("tests/CartTest.php", true), ("README.md", false)]);
+        for _ in 0..1000 {
+            cx.run_until_parked();
+            if shown(cx) == tree {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            cx.executor().advance_clock(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(shown(cx), tree, "the usual order, qa/ a test's by the team's file");
+        let frames = |cx: &mut TestAppContext| {
+            cx.update_window(handle.into(), |_, window, cx| {
+                window.render_frame(cx);
+                window.render_frame(cx);
+            })
+            .unwrap()
+        };
+        let ys = |cx: &mut TestAppContext, scope: &'static str, id: &'static str| {
+            cx.update_window(handle.into(), |_, window, _| window.within(scope).find_all(id).iter().map(|e| f32::from(e.bounds().origin.y)).collect::<Vec<_>>()).unwrap()
+        };
+        for style in ["classic", "air"] {
+            crate::state::set_settings(settings(style, false));
+            task.update(cx, |t, cx| t.reorder_diffs(cx));
+            cx.run_until_parked();
+            frames(cx);
+            assert_eq!(shown(cx), tree, "{style}: Tests apart off");
+            assert_eq!(ys(cx, "changes-file-list", "test-mark").len(), 2, "{style}: the two tests marked beside the diff");
+            assert_eq!(ys(cx, "changed-files-list", "test-mark").len(), 2, "{style}: and in the Git panel");
+            assert!(ys(cx, "changes-file-list", "tests-heading").is_empty(), "{style}: no heading while off");
+            assert!(cx.update_window(handle.into(), |_, window, _| window.try_find("changes-view").is_some()).unwrap(), "{style}: Tests apart in the list's ⋯");
+            let all = cx.update_window(handle.into(), |_, window, _| window.find_all("test-mark").len()).unwrap();
+            assert_eq!(all, 6, "{style}: and in the diff's headers");
+
+            crate::state::set_settings(settings(style, true));
+            task.update(cx, |t, cx| t.reorder_diffs(cx));
+            cx.run_until_parked();
+            frames(cx);
+            assert_eq!(shown(cx), named(&[("src/Cart.php", false), ("README.md", false), ("qa/smoke.sh", true), ("tests/CartTest.php", true)]), "{style}: the diff in the list's order");
+            for scope in ["changes-file-list", "changed-files-list"] {
+                let heading = ys(cx, scope, "tests-heading");
+                let marks = ys(cx, scope, "test-mark");
+                assert_eq!(heading.len(), 1, "{style}: {scope} has the heading");
+                assert!(marks.len() == 2 && marks.iter().all(|&y| y > heading[0]), "{style}: {scope}'s tests under it: {marks:?} {heading:?}");
+            }
+        }
+
+        // Places: the tests' a section of their own, with its button; Find in files' under a title.
+        let hit = |path: &str| crate::finder::Hit { path: path.into(), line: 1, col: 0, text: "Cart".into(), ranges: vec![0..4] };
+        let sections = vec![crate::finder::Section::code("Usages".into(), vec![hit("src/Cart.php")]), crate::finder::Section::tests("Usages in tests".into(), vec![hit("tests/CartTest.php")])];
+        let weak = task.downgrade();
+        cx.update_window(handle.into(), |_, window, cx| crate::finder::Finder::open_places(repo.clone(), "Usages of Cart…".into(), sections, weak.clone(), window, cx)).unwrap();
+        cx.run_until_parked();
+        frames(cx);
+        assert!(cx.update_window(handle.into(), |_, window, _| window.try_find("places-tests").is_some()).unwrap(), "Tests under the list");
+        cx.update_window(handle.into(), |_, window, cx| gpui_kit::component::WindowExt::close_all_dialogs(window, cx)).unwrap();
+        let files = std::sync::Arc::new(vec!["README.md".to_string(), "src/Cart.php".into(), "tests/CartTest.php".into(), "qa/smoke.sh".into()]);
+        cx.update_window(handle.into(), |_, window, cx| crate::finder::Finder::open_grep(repo.clone(), files, "Cart".into(), weak, window, cx)).unwrap();
+        let mut titled = 0;
+        for _ in 0..500 {
+            cx.executor().advance_clock(std::time::Duration::from_millis(50));
+            cx.run_until_parked();
+            frames(cx);
+            titled = cx.update_window(handle.into(), |_, window, _| window.find_all(("command-title", 0usize)).len() + (1..12usize).map(|r| window.find_all(("command-title", r)).len()).sum::<usize>()).unwrap();
+            if titled > 0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(titled, 1, "Matches in tests under a title");
 
         task.update(cx, |t, cx| t.shut_down(cx));
         cx.update_window(handle.into(), |_, window, _| window.remove_window()).ok();

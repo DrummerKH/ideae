@@ -831,11 +831,15 @@ impl CommandState {
                 self.heading_row(heading.clone(), cx).into_any_element()
             }
             // ideae patch: a title reads over the headings under it.
-            Some(CommandRow::Title(title)) => self
-                .heading_row(title.clone(), cx)
-                .font_semibold()
-                .text_color(cx.theme().foreground)
-                .into_any_element(),
+            Some(CommandRow::Title(title)) => {
+                use gpui_base::TestSupportExt as _;
+                self.heading_row(title.clone(), cx)
+                    .font_semibold()
+                    .text_color(cx.theme().foreground)
+                    .id(("command-title", row_ix))
+                    .test_support()
+                    .into_any_element()
+            }
             Some(CommandRow::Item(matched_ix)) => self.render_item(*matched_ix, window, cx),
         }
     }

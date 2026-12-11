@@ -23,7 +23,8 @@ pub(super) struct Scoped {
 
 impl TaskView {
     pub(super) fn apply_patch(&mut self, parsed: ParsedPatch, cx: &mut Context<Self>) {
-        let ParsedPatch { files, first_lines, hashes, hunks, marked } = parsed;
+        let ParsedPatch { files, first_lines, hashes, hunks, marked, tests } = parsed;
+        let retest = self.told_by_old_rules(&tests);
         self.patch_gen += 1;
         self.uncommitted_hunks = Rc::new(hunks);
         // Never 0, which is no key to the diff view.
@@ -51,8 +52,16 @@ impl TaskView {
         self.uncommitted_diff = files;
         self.uncommitted_lines = Rc::new(first_lines);
         self.refresh_scope(DiffScope::Uncommitted, cx);
+        if retest {
+            self.tests_changed(cx);
+        }
         cx.emit(TaskEvent::Changed);
         cx.notify();
+    }
+
+    /// Whether files were told tests' by rules the project has no longer.
+    fn told_by_old_rules(&self, tests: &std::sync::Arc<crate::test_files::TestFiles>) -> bool {
+        !std::sync::Arc::ptr_eq(tests, &crate::test_files::of_root(&self.root))
     }
 
     /// The diff against `base`; `parsed` when it is another one than before.
@@ -64,12 +73,14 @@ impl TaskView {
             return;
         }
         self.branch_gen += 1;
+        let mut retest = false;
         let paths = |files: &[DiffFile]| Rc::new(files.iter().map(|f| f.path().to_string()).filter(|path| !git::is_lockfile(path)).collect());
         if shared {
             self.branch_paths = paths(&self.uncommitted_diff);
             self.branch_diff = self.uncommitted_diff.clone();
             (self.branch_lines, self.branch_hunks, self.branch_keys) = (self.uncommitted_lines.clone(), self.uncommitted_hunks.clone(), self.uncommitted_keys.clone());
         } else if let Some(parsed) = parsed {
+            retest = self.told_by_old_rules(&parsed.tests);
             self.branch_paths = paths(&parsed.files);
             self.branch_diff = parsed.files;
             self.branch_lines = Rc::new(parsed.first_lines);
@@ -82,6 +93,9 @@ impl TaskView {
         self.changes.update(cx, |c, _| c.base = base);
         self.refresh_scope(DiffScope::Branch, cx);
         self.sync_commits(cx);
+        if retest {
+            self.tests_changed(cx);
+        }
     }
 
     /// What a review's branch got since it was read to: the commit marked and
@@ -97,7 +111,9 @@ impl TaskView {
                 (self.since_lines, self.since_hunks, self.since_keys) = Default::default();
             }
         }
+        let mut retest = false;
         if let Some(parsed) = parsed.filter(|_| self.read_to.is_some()) {
+            retest = self.told_by_old_rules(&parsed.tests);
             self.since_diff = parsed.files;
             self.since_lines = Rc::new(parsed.first_lines);
             self.since_hunks = Rc::new(parsed.hunks);
@@ -111,6 +127,9 @@ impl TaskView {
             self.turn_changes_to(DiffScope::Since, cx);
         }
         self.refresh_scope(DiffScope::Since, cx);
+        if retest {
+            self.tests_changed(cx);
+        }
     }
 
     /// Changes as the task is a review or not: Mark reviewed offered, and
@@ -302,6 +321,31 @@ impl TaskView {
     /// The Changes tab gets a new diff when it is looked at: laying one out
     /// and colouring it for a tab that is closed, behind another, or in a
     /// task out of view would be done again on every change an agent makes.
+    /// The project's rules of what a test is changed: the changed files are
+    /// marked again by them, and put in order so.
+    pub fn tests_changed(&mut self, cx: &mut Context<Self>) {
+        let tests = crate::test_files::of_root(&self.root);
+        let mut changed = false;
+        for files in [&mut self.uncommitted_diff, &mut self.branch_diff, &mut self.since_diff] {
+            for file in files.iter_mut() {
+                let test = tests.is_test(file.path());
+                if file.is_test() != test {
+                    *file = file.clone().with_test(test);
+                    changed = true;
+                }
+            }
+        }
+        for file in &mut self.files {
+            changed |= std::mem::replace(&mut file.test, tests.is_test(&file.path)) != file.test;
+        }
+        if changed {
+            self.diff_stale = true;
+            self.reorder_diffs(cx);
+            self.show_diff_if_seen(cx);
+            cx.notify();
+        }
+    }
+
     pub(super) fn show_diff_if_seen(&mut self, cx: &mut Context<Self>) {
         let seen = self.visible
             && self.tabs.iter().any(|t| matches!(t.kind, TabKind::Changes) && self.is_shown(t.id));

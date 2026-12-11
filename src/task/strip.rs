@@ -418,7 +418,7 @@ impl TaskView {
                     if id == "tree-follow" && !on {
                         this.locate_in_tree(cx);
                     }
-                    if id == "changes-tree" || id == "changes-tests" {
+                    if id == "changes-tree" {
                         this.reorder_diffs(cx);
                     }
                     cx.refresh_windows();
@@ -440,7 +440,25 @@ impl TaskView {
                         .into_any_element()
                 };
                 let tree = kept("changes-tree", "side-icons/folder-tree.svg", "As a tree of folders, here and beside a diff", !settings.0, |s, on| s.changes_flat = !on, cx);
-                let tests = kept("changes-tests", "side-icons/flask-conical.svg", "Tests apart: the tests' files last, under a heading of their own, here and in the diff", settings.5, |s, on| s.changes_tests_apart = on, cx);
+                // The ⋯ of the list, as the sidebar has: how it is ordered beyond tree or list.
+                let apart = settings.5;
+                let task = cx.weak_entity();
+                let tests = Button::new("changes-view")
+                    .xsmall()
+                    .ghost()
+                    .child(svg().path("side-icons/ellipsis.svg").size(px(14.)).text_color(muted))
+                    .tooltip("How the changed files are listed")
+                    .dropdown_menu(move |menu, _, _| {
+                        let task = task.clone();
+                        menu.item(gpui_kit::component::menu::PopupMenuItem::new("Tests apart, at the end").checked(apart).on_click(move |_, _, cx| {
+                            let mut settings = crate::state::settings();
+                            settings.changes_tests_apart = !apart;
+                            crate::state::set_settings(settings);
+                            let _ = task.update(cx, |this, cx| this.reorder_diffs(cx));
+                            cx.refresh_windows();
+                        }))
+                    })
+                    .into_any_element();
                 match (staged, unstaged) {
                     (0, 1..) => vec![tree, tests, all(true, cx)],
                     (1.., 0) => vec![tree, tests, all(false, cx)],

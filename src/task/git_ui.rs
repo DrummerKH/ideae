@@ -267,7 +267,7 @@ impl TaskView {
                     let row = match &rows[at] {
                         ChangeRow::Head { staged: true, title } => section("unstage-all", title.clone(), "Unstage all", false, cx).into_any_element(),
                         ChangeRow::Head { staged: false, title } => section("stage-all", title.clone(), "Stage all", true, cx).into_any_element(),
-                        ChangeRow::Tests(count) => tests_heading(*count, cx.theme().muted_foreground).px_3().pb_1().into_any_element(),
+                        ChangeRow::Tests(count) => div().px_3().pb_1().child(tests_heading(*count, cx.theme().muted_foreground)).into_any_element(),
                         ChangeRow::Nothing => div().px_3().text_sm().text_color(cx.theme().muted_foreground).child("No uncommitted changes").into_any_element(),
                         ChangeRow::StashHead => div().px_3().text_xs().text_color(cx.theme().muted_foreground).child(format!("STASHES ({})", this.stashes.len())).into_any_element(),
                         ChangeRow::File { ix, depth, in_staged } if *ix < this.files.len() => this.render_change_row(*ix, *depth, *in_staged, cx),

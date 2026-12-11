@@ -51,6 +51,11 @@ impl Workspace {
                     view.update(cx, |t, _| t.set_review(when, now.review_to_agent));
                 }
             }
+            if before.values.tests != now.tests {
+                for view in p.tasks.iter().filter_map(|t| t.view.clone()) {
+                    view.update(cx, |t, cx| t.tests_changed(cx));
+                }
+            }
             if before.values.language_servers != now.language_servers {
                 let on = now.language_servers;
                 for view in p.tasks.iter().filter_map(|t| t.view.clone()) {
