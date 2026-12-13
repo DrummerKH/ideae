@@ -114,6 +114,64 @@ impl TaskView {
         let next = if forward { (current + 1) % in_pane.len() } else { (current + in_pane.len() - 1) % in_pane.len() };
         self.activate(in_pane[next], window, cx);
     }
+
+    /// Ctrl+Tab: the tab in front before this one; each Tab more while Ctrl
+    /// is held one further back. The tabs passed over keep their place in
+    /// that order, as JetBrains' Switcher does.
+    pub fn recent_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Gone on from only while the tab it came to is still in front: Ctrl let go in another task, or a tab
+        // chosen otherwise meanwhile, starts again from here.
+        let front = self.focused_ix().map(|ix| self.tabs[ix].id);
+        if self.switch.as_ref().is_none_or(|s| Some(s.order[s.at].0) != front) {
+            let mut order: Vec<(usize, u64)> = self.tabs.iter().map(|t| (t.id, t.used)).collect();
+            order.sort_by_key(|&(_, used)| std::cmp::Reverse(used));
+            if let Some(front) = front
+                && let Some(at) = order.iter().position(|&(id, _)| id == front)
+            {
+                let first = order.remove(at);
+                order.insert(0, first);
+            }
+            self.switch = Some(Switch { order, at: 0 });
+        }
+        let Some(switch) = self.switch.as_mut() else { return };
+        let left = (switch.at > 0).then(|| switch.order[switch.at]);
+        let Some((to, ix)) = (1..=switch.order.len()).map(|step| (switch.at + step) % switch.order.len()).find_map(|at| {
+            let ix = self.tabs.iter().position(|t| t.id == switch.order[at].0)?;
+            Some((at, ix))
+        }) else {
+            return;
+        };
+        switch.at = to;
+        self.activate(ix, window, cx);
+        if let Some((id, used)) = left
+            && let Some(ix) = self.ix_of(id)
+        {
+            self.tabs[ix].used = used;
+        }
+    }
+
+    /// Ctrl let go: the next Ctrl+Tab starts from the tab in front.
+    pub fn end_switch(&mut self) {
+        self.switch = None;
+    }
+
+    /// Ctrl+Shift+Tab: every tab of the task in turn, both panes, as they stand.
+    pub fn cycle_all_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut order: Vec<usize> = self.in_pane(Pane::MAIN);
+        order.extend((0..self.tabs.len()).filter(|&ix| self.tabs[ix].pane != Pane::MAIN));
+        if order.is_empty() {
+            return;
+        }
+        let next = self.focused_ix().and_then(|ix| order.iter().position(|&i| i == ix)).map_or(0, |at| (at + 1) % order.len());
+        self.activate(order[next], window, cx);
+    }
+}
+
+/// Where Ctrl+Tab is while Ctrl is held.
+pub(super) struct Switch {
+    /// Tab ids with when each was last in front, the front one first.
+    order: Vec<(usize, u64)>,
+    at: usize,
 }
 
 /// Back and forward through the places the cursor was, and the places edited.

@@ -511,6 +511,8 @@ pub struct TaskView {
     _kept_check: Task<()>,
     /// Files you were in, the latest first, with where the cursor was.
     recent: Vec<(PathBuf, u32, u32)>,
+    /// Ctrl+Tab while Ctrl is held: the tabs as they were last in front, and how far back it has gone.
+    switch: Option<nav::Switch>,
     /// Its pull request, as last seen on GitHub.
     pub pr: Option<crate::pr::Pr>,
     /// The request's open review threads, on their lines.
@@ -769,6 +771,7 @@ impl TaskView {
             question_touched: Rc::default(),
             changed_paths: Rc::default(),
             recent: Vec::new(),
+            switch: None,
             pr: None,
             pr_threads: Default::default(),
             patch_gen: 0,
@@ -2012,3 +2015,7 @@ mod viewed_tests;
 #[cfg(test)]
 #[path = "tests/slashed.rs"]
 mod slashed_tests;
+
+#[cfg(all(test, unix))]
+#[path = "tests/switched.rs"]
+mod switched_tests;

@@ -374,6 +374,8 @@ impl Workspace {
             keyed("Shell", "shell", "view: terminal"),
             keyed("Next tab", "next_tab", "view"),
             keyed("Previous tab", "prev_tab", "view"),
+            keyed("Recent tab", "recent_tab", "view: the one in front before, again further back"),
+            keyed("Cycle through tabs", "cycle_tabs", "view: every tab of the task in turn"),
             keyed("Focus mode", "focus_mode", "view: zoom the pane"),
             keyed("Changes panel", "changes_panel", "panel"),
             keyed("Files panel", "files_panel", "panel: project tree"),

@@ -82,6 +82,9 @@ pub static SHORTCUTS: &[Shortcut] = &[
     shortcut!("plan_panel", "Plan panel", "alt-8", Everywhere, task::ShowSidePanel(7)),
     shortcut!("next_tab", "Next tab", "ctrl-pagedown", Everywhere, task::NextTab),
     shortcut!("prev_tab", "Previous tab", "ctrl-pageup", Everywhere, task::PrevTab),
+    // Held Ctrl, each Tab one further back among the tabs last in front.
+    shortcut!("recent_tab", "Recent tab", "ctrl-tab", Everywhere, task::RecentTab),
+    shortcut!("cycle_tabs", "Cycle through tabs", "ctrl-shift-tab", Everywhere, task::CycleTabs),
     shortcut!("close_tab", "Close tab", "ctrl-f4", Everywhere, task::CloseTab),
     shortcut!("reopen_tab", "Reopen closed tab", "ctrl-shift-f4", Everywhere, task::ReopenClosedTab),
     shortcut!("back", "Back", "alt-left", NotInTerminal, task::NavigateBack),

@@ -16,6 +16,9 @@ pub fn key(linux: &str) -> String {
         "ctrl-`" => "ctrl-`",
         // Cmd+Space is Spotlight's; JetBrains completes on Ctrl+Space there too.
         "ctrl-space" => "ctrl-space",
+        // Cmd+Tab switches apps; JetBrains' Switcher is on Ctrl+Tab there too.
+        "ctrl-tab" => "ctrl-tab",
+        "ctrl-shift-tab" => "ctrl-shift-tab",
         "ctrl-pagedown" => "cmd-shift-]",
         "ctrl-pageup" => "cmd-shift-[",
         // Opt+arrows move by word in an editor there.

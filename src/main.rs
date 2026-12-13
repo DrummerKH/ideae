@@ -435,6 +435,24 @@ impl Render for Workspace {
                     task.update(cx, |t, cx| t.cycle_tab(false, window, cx));
                 }
             }))
+            .on_action(cx.listener(|this, _: &task::RecentTab, window, cx| {
+                if let Some(task) = this.active_view() {
+                    task.update(cx, |t, cx| t.recent_tab(window, cx));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &task::CycleTabs, window, cx| {
+                if let Some(task) = this.active_view() {
+                    task.update(cx, |t, cx| t.cycle_all_tabs(window, cx));
+                }
+            }))
+            // Ctrl let go: the tab Ctrl+Tab came to is the one in front now.
+            .on_modifiers_changed(cx.listener(|this, e: &gpui_kit::ModifiersChangedEvent, _, cx| {
+                if !e.modifiers.control
+                    && let Some(task) = this.active_view()
+                {
+                    task.update(cx, |t, _| t.end_switch());
+                }
+            }))
             .on_action(cx.listener(|this, _: &task::CloseTab, window, cx| {
                 if let Some(task) = this.active_view() {
                     task.update(cx, |t, cx| t.close_active(window, cx));

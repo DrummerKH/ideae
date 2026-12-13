@@ -40,13 +40,13 @@ fn an_image_pasted_into_new_task_goes_into_its_worktree(cx: &mut TestAppContext)
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         cx.write_to_clipboard(ClipboardItem::new_string("fix".into()));
-        window.press("ctrl-v", cx);
+        window.press(&crate::keys::key("ctrl-v"), cx);
         cx.write_to_clipboard(ClipboardItem::new_image(&png));
-        window.press("ctrl-v", cx);
+        window.press(&crate::keys::key("ctrl-v"), cx);
         // A file a file manager copied: attached too, not its link in the title.
         cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
-        window.press("ctrl-v", cx);
-        window.press("ctrl-enter", cx);
+        window.press(&crate::keys::key("ctrl-v"), cx);
+        window.press(&crate::keys::key("ctrl-enter"), cx);
     })
     .unwrap();
     let mut made = None;
@@ -113,7 +113,7 @@ fn a_ticket_s_screenshot_goes_with_its_task(cx: &mut TestAppContext) {
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         cx.write_to_clipboard(ClipboardItem::new_string("DEV-5".into()));
-        window.press("ctrl-v", cx);
+        window.press(&crate::keys::key("ctrl-v"), cx);
     })
     .unwrap();
     // Read once typing pauses, its picture fetched after.
@@ -133,7 +133,7 @@ fn a_ticket_s_screenshot_goes_with_its_task(cx: &mut TestAppContext) {
     }
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
-        window.press("ctrl-enter", cx);
+        window.press(&crate::keys::key("ctrl-enter"), cx);
     })
     .unwrap();
     let mut made = None;
