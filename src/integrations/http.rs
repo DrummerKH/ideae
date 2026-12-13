@@ -53,11 +53,17 @@ fn answer(mut response: ureq::http::Response<ureq::Body>, settings_hint: &str) -
     let text = response.body_mut().with_config().limit(MOST).read_to_string().unwrap_or_default();
     match status {
         200..=299 => serde_json::from_str(&text).map_err(|e| IntError::Parse(e.to_string())),
-        401 => Err(IntError::NotSignedIn { hint: format!("the token was refused: give a new one in {settings_hint}") }),
-        403 => Err(IntError::Forbidden),
-        404 => Err(IntError::NotFound),
-        429 => Err(IntError::RateLimited),
-        _ => Err(IntError::Network(format!("HTTP {status}: {}", text.chars().take(200).collect::<String>()))),
+        _ => Err(refused(status, &text, settings_hint)),
+    }
+}
+
+fn refused(status: u16, text: &str, settings_hint: &str) -> IntError {
+    match status {
+        401 => IntError::NotSignedIn { hint: format!("the token was refused: give a new one in {settings_hint}") },
+        403 => IntError::Forbidden,
+        404 => IntError::NotFound,
+        429 => IntError::RateLimited,
+        _ => IntError::Network(format!("HTTP {status}: {}", text.chars().take(200).collect::<String>())),
     }
 }
 
@@ -66,6 +72,16 @@ const SETTINGS: &str = "Settings → Integrations";
 pub fn get_json(url: &str, auth: &Auth) -> Result<Value, IntError> {
     let response = agent().get(url).header("Authorization", auth.header()).header("Accept", "application/json").call().map_err(|e| IntError::Network(e.to_string()))?;
     answer(response, SETTINGS)
+}
+
+/// A file's bytes, a ticket's attachment: up to `most`, a larger one refused.
+pub fn get_bytes(url: &str, auth: &Auth, most: u64) -> Result<Vec<u8>, IntError> {
+    let mut response = agent().get(url).header("Authorization", auth.header()).call().map_err(|e| IntError::Network(e.to_string()))?;
+    let status = response.status().as_u16();
+    if !(200..=299).contains(&status) {
+        return Err(refused(status, "", SETTINGS));
+    }
+    response.body_mut().with_config().limit(most).read_to_vec().map_err(|e| IntError::Network(e.to_string()))
 }
 
 pub fn post_json(url: &str, auth: &Auth, body: &Value) -> Result<Value, IntError> {
@@ -92,12 +108,13 @@ pub mod fake {
         pub seen: Arc<Mutex<Vec<(String, String, String)>>>,
     }
 
-    /// `routes`: a path's start, its status and its body.
+    /// `routes`: a path's start, its status and its body; `{base}` in a body
+    /// is the server's own address.
     pub fn start(routes: Vec<(&'static str, u16, String)>) -> Server {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let seen: Arc<Mutex<Vec<(String, String, String)>>> = Arc::default();
-        let log = seen.clone();
+        let (log, here) = (seen.clone(), base.clone());
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
                 let mut reader = BufReader::new(stream.try_clone().unwrap());
@@ -122,7 +139,7 @@ pub mod fake {
                 let mut body = vec![0; length];
                 let _ = reader.read_exact(&mut body);
                 log.lock().unwrap().push((path.clone(), auth, String::from_utf8_lossy(&body).into_owned()));
-                let (status, answer) = routes.iter().find(|(start, _, _)| path.starts_with(start)).map(|(_, s, b)| (*s, b.clone())).unwrap_or((404, "{}".into()));
+                let (status, answer) = routes.iter().find(|(start, _, _)| path.starts_with(start)).map(|(_, s, b)| (*s, b.replace("{base}", &here))).unwrap_or((404, "{}".into()));
                 let mut stream = stream;
                 let _ = write!(stream, "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}", answer.len());
             }

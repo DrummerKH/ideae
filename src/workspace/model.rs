@@ -33,6 +33,8 @@ pub struct TaskLive {
     pub view: Option<Entity<TaskView>>,
     /// A git operation on it is running (creating, deleting).
     pub busy: Option<SharedString>,
+    /// Files given its agent with its first prompt, while its worktree is made (variants).
+    pub attached: crate::attach::Attached,
     /// When it was last in view, this run; its language servers sleep after
     /// a while out of view.
     pub left_view: Option<std::time::Instant>,

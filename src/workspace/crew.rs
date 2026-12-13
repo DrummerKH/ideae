@@ -289,7 +289,7 @@ impl Workspace {
         let made = allowed.then(|| self.find(&parent).map(|(pi, _)| pi)).flatten().and_then(|pi| {
             let before = self.projects[pi].tasks.len();
             // Sent: its agent's task, nobody to press Enter.
-            self.create_worktree_task(pi, title, prompt, vec![String::new()], Vec::new(), true, window, cx);
+            self.create_worktree_task(pi, title, prompt, vec![String::new()], Vec::new(), true, Vec::new(), window, cx);
             let entry = self.projects[pi].tasks.get_mut(before)?;
             entry.spawned_by = Some(parent.clone());
             Some(entry.path.clone())

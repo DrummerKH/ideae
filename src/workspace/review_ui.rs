@@ -781,11 +781,11 @@ impl Workspace {
         match pick {
             Pick::Request(r) => {
                 let kind = crate::integrations::request_of_url(&r.url).map_or(crate::integrations::Kind::GitHub, |(kind, _)| kind);
-                self.create_request_task(project, kind, r.number, r.url, prompt, agents, true, window, cx);
+                self.create_request_task(project, kind, r.number, r.url, prompt, agents, true, Vec::new(), window, cx);
             }
             Pick::Branch(b) => {
                 let title = format!("Review {}", b.name);
-                self.create_task_on_branch(project, b.name, title, prompt, agents, true, true, window, cx);
+                self.create_task_on_branch(project, b.name, title, prompt, agents, true, true, Vec::new(), window, cx);
             }
         }
     }

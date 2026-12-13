@@ -1092,6 +1092,28 @@ impl TaskView {
         self.queue_prompt_to(Who::Main, text, send, window, cx);
     }
 
+    /// The same with files the user attached: written into the worktree's
+    /// `.ideae/in/` first, off the UI thread, their paths told after `text`.
+    pub fn queue_prompt_with(&mut self, text: String, files: crate::attach::Attached, send: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if files.is_empty() {
+            return self.queue_prompt(text, send, window, cx);
+        }
+        let root = self.root.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let (paths, failed) = cx.background_spawn(async move { crate::attach::write(&root, &files) }).await;
+            let _ = this.update_in(cx, |t, window, cx| {
+                if !failed.is_empty() {
+                    window.push_notification(gpui_kit::component::notification::Notification::warning(failed.join("\n")).title("Not attached"), cx);
+                }
+                let told = crate::attach::told(&text, &paths);
+                if !told.is_empty() {
+                    t.queue_prompt(told, send, window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
     /// Puts `text` into an agent's prompt once the agent is up: Claude Code
     /// says so with SessionStart; another agent gets a few seconds after it
     /// starts. Pasted before, the shell would read it.

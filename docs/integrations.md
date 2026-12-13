@@ -127,6 +127,11 @@ With one connected:
 - **New task**: a key typed reads its ticket once typing pauses: its title
   names the task and its branch at once, and its words go into the prompt,
   framed as the ticket's (you see it, and change it, before it is sent);
+  its pictures (a bug's screenshot: Jira's and YouTrack's attachments,
+  images pasted into a Linear issue; up to ten, 20 MB each) come after, as
+  the dialog's attachments you can take off, and go into the task's
+  `.ideae/in/`. Your token goes to the tracker's own address alone, never to
+  a link of the ticket's elsewhere;
 - a task made from a ticket gets its title and status on its mark (in its
   tooltip); a ticket moved (DEV-5 is OPS-9 now) is followed; one not found
   is marked **not found** (a mistyped key);

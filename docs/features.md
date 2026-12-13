@@ -16,7 +16,14 @@ opens Review… on it, for a colleague's work. A branch of the name here with
 no task is taken as it is; a task already on it keeps it, and the new one is
 refused. origin is asked once, while the title is typed: Create finds its
 answer there, and fetches the default branch only when origin's has moved
-since it was last fetched. A project's [settings](services.md) can install
+since it was last fetched.
+
+What the agent should see goes with the task: an image pasted into New task
+(a screenshot of the bug), files dropped on it from a file manager, copied
+there or chosen with the paper clip, and the pictures of the ticket its title
+names, read with your token ([integrations](integrations.md)). They are written into the worktree's
+`.ideae/in/`, out of git, once it is made, and the prompt names them by their
+paths; with no prompt, the agent is told to look at them. A project's [settings](services.md) can install
 what it needs there, check the agent's work after each turn and clean up
 when the task goes.
 
@@ -282,7 +289,8 @@ nothing is lost. The task is paused, then one file is written for it,
   Codex's rollout; OpenCode keeps its own in its database);
 - work that exists nowhere else: commits on no remote and no other branch
   (a git bundle) and changes not committed, new files too (a binary patch);
-- the task's results, its `.ideae/out/` (up to 64 MB a file, 256 MB in all),
+- the task's results, its `.ideae/out/`, and the files it was given, its
+  `.ideae/in/` (up to 64 MB a file, 256 MB in all each),
   put back there by a restore as old as they were, and the tabs shown under
   the task as they were: one taken away does not come back.
 
@@ -406,7 +414,9 @@ no title to think of: its first line names it, and the agent for quick
 questions gives it a shorter name when there is more. It runs where the main
 thread is, told to change nothing unless asked (Claude Code asks before each
 change, Codex has a read-only sandbox, OpenCode asks), which it may still do
-with your leave: notes for thinking it over, say.
+with your leave: notes for thinking it over, say. A screenshot pasted or a
+file dropped on its dialog goes with it, as with a new task, into the main
+checkout's `.ideae/in/`: an image alone is a question, named after its file.
 
 A question can start from what an agent of the project knows: **Context** in
 its dialog is empty by default, or names any of them. An agent of the same kind

@@ -108,6 +108,8 @@ pub struct Workspace {
     /// The next task made sends its prompt: the dialog filled it, nobody
     /// has anything to add.
     send_next_prompt: bool,
+    /// What the next task made gives its agent with its prompt: files of its dialog.
+    next_files: crate::attach::Attached,
     /// Tasks named by a ticket's key alone, named once from their agent.
     naming_tasks: std::collections::HashSet<PathBuf>,
     asides: questions::Asides,
@@ -287,18 +289,20 @@ impl Workspace {
     }
 
     /// `given`: its prompt is sent, not left for you to finish.
-    pub(super) fn create_worktree_task(&mut self, project: usize, title: String, prompt: String, notes: Vec<String>, agents: Vec<String>, given: bool, window: &mut Window, cx: &mut Context<Self>) {
+    /// `files`: what its agent is given with the prompt (crate::attach).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn create_worktree_task(&mut self, project: usize, title: String, prompt: String, notes: Vec<String>, agents: Vec<String>, given: bool, files: crate::attach::Attached, window: &mut Window, cx: &mut Context<Self>) {
         // Variants are sent their prompt anyway.
         if notes.len() > 1 {
-            return self.create_variants(project, title, prompt, notes, agents, window, cx);
+            return self.create_variants(project, title, prompt, notes, agents, files, window, cx);
         }
         // A colleague's request pasted: a task on its branch.
         if let Some((kind, number, url)) = title.split_whitespace().find_map(|w| crate::integrations::request_of_url(w).map(|(k, n)| (k, n, w.to_string()))) {
-            return self.create_request_task(project, kind, number, url, prompt, agents, given, window, cx);
+            return self.create_request_task(project, kind, number, url, prompt, agents, given, files, window, cx);
         }
         let Some(p) = self.projects.get(project) else { return };
         let branch = naming::branch_name_as(&title, &p.values().branch);
-        self.create_task_on_branch(project, branch, title, prompt, agents, given, false, window, cx);
+        self.create_task_on_branch(project, branch, title, prompt, agents, given, false, files, window, cx);
     }
 
     /// A task on `branch`: origin's of that name when it has one (git), else
@@ -313,6 +317,7 @@ impl Workspace {
         agents: Vec<String>,
         given: bool,
         review: bool,
+        files: crate::attach::Attached,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -391,11 +396,11 @@ impl Workspace {
                         this.check_ticket(&path, window, cx);
                         // To its own agent: the task in view is another when the switch did not happen.
                         let view = this.entry_mut(&path).and_then(|entry| entry.live.view.clone());
-                        if let (false, Some(view)) = (prompt.is_empty(), view) {
+                        if let (false, Some(view)) = (prompt.is_empty() && files.is_empty(), view) {
                             // Sent when Settings say so, and always when nobody is there to press Enter (IDEAE_NEW_TASK,
                             // an agent's task) or there is nothing to finish (a prompt the dialog filled).
                             let send = state::settings().send_new_prompt || spawned || given || std::env::var_os("IDEAE_NEW_TASK").is_some();
-                            view.update(cx, |t, cx| t.queue_prompt(prompt, send, window, cx));
+                            view.update(cx, |t, cx| t.queue_prompt_with(prompt, files, send, window, cx));
                         }
                     }
                     Err(e) => {

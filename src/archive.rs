@@ -13,7 +13,8 @@
 //! - `work/uncommitted.patch`: changes not committed, new files too, binary-safe;
 //! - `chat.jsonl`: a chat agent's conversation as the app kept it (src/acp);
 //! - `chat-children/<file>`: what its subagents said and did, beside it;
-//! - `out/<file>`: the task's results, its `.ideae/out/` (not in git).
+//! - `out/<file>`: the task's results, its `.ideae/out/` (not in git);
+//! - `in/<file>`: what the user gave its agent, its `.ideae/in/` (not in git).
 //!
 //! A deferred task is an archive the clean-up leaves, with perhaps a day
 //! it comes back on: `deferred.json` in the archive folder says which, so
@@ -47,6 +48,8 @@ const CHAT: &str = "chat.jsonl";
 const CHAT_CHILDREN: &str = "chat-children";
 /// The task's `.ideae/out/`, under this.
 const OUT: &str = "out";
+/// The task's `.ideae/in/`, under this.
+const IN: &str = "in";
 /// A chat's own files (its folder but git's and ideae's), under this: a
 /// chat is archived without a bundle or a patch, its files are its work.
 const FILES: &str = "files";
@@ -460,10 +463,12 @@ pub fn write(job: Job) -> Result<Meta, String> {
     Ok(meta)
 }
 
-/// The files of the task's `.ideae/out/` and their names in the archive,
-/// links not followed, within the bounds.
+/// The files of the task's `.ideae/out/` and `.ideae/in/` and their names
+/// in the archive, links not followed, within the bounds.
 fn out_files(root: &Path) -> Vec<(PathBuf, String)> {
-    files_under(&root.join(ideae_core::out::OUT), OUT, &[]).0
+    let mut files = files_under(&root.join(ideae_core::out::OUT), OUT, &[]).0;
+    files.extend(files_under(&root.join(ideae_core::out::IN), IN, &[]).0);
+    files
 }
 
 /// The files under `base` and their names in the archive under `prefix`,
@@ -622,9 +627,11 @@ find "$1" -type f | LC_ALL=C sort | {
   done
   if [ -n "$kept" ]; then echo kept; fi
 }"#;
-    let kept_out = sh(&root, keep_out, &[ideae_core::out::OUT, &scratch_s, OUT, &file_most, &all_most], None).map_err(|e| cleanup(format!("the task's results: {e}")))?;
-    if kept_out.trim() == "kept" {
-        entries.push(OUT);
+    for (dir, name) in [(ideae_core::out::OUT, OUT), (ideae_core::out::IN, IN)] {
+        let kept = sh(&root, keep_out, &[dir, &scratch_s, name, &file_most, &all_most], None).map_err(|e| cleanup(format!("the task's {dir}: {e}")))?;
+        if kept.trim() == "kept" {
+            entries.push(name);
+        }
     }
     let json = serde_json::to_vec_pretty(&meta).map_err(|e| e.to_string())?;
     let mut args = vec![scratch_s.as_str(), file_s.as_str()];
@@ -1084,6 +1091,10 @@ pub fn restore(repo: &Path, archive: &Path, meta: &Meta, plan: &Plan) -> Result<
                     ideae_core::out::ensure_excluded(&path);
                     name.strip_prefix("out/").and_then(safe_rel).map(|rel| path.join(ideae_core::out::OUT).join(rel))
                 }
+                _ if name.starts_with("in/") => {
+                    ideae_core::out::ensure_excluded(&path);
+                    name.strip_prefix("in/").and_then(safe_rel).map(|rel| path.join(ideae_core::out::IN).join(rel))
+                }
                 // A chat's files, back in its folder.
                 _ if meta.chat && name.starts_with("files/") => name.strip_prefix("files/").and_then(safe_rel).map(|rel| path.join(rel)).filter(|t| !t.exists()),
                 _ => name.strip_prefix("sessions/").and_then(|rest| {
@@ -1169,8 +1180,10 @@ fn restore_remote(repo: &Path, archive: &Path, meta: &Meta, plan: &Plan) -> Resu
         let _ = sh(&path, r#"tar tzf "$1" "$2" >/dev/null 2>&1 || exit 0; mkdir -p "$(dirname "$3")"; tar xzf "$1" -O "$2" > "$3""#, &[&there, CHAT, &chat], None);
         let children = crate::hosts::there(&ideae_core::acp::children_dir(&crate::acp::journal_path(&path))).display().to_string();
         let _ = sh(&path, r#"tar tzf "$1" "$2" >/dev/null 2>&1 || exit 0; mkdir -p "$3"; tar xzf "$1" -C "$3" --strip-components=1 "$2""#, &[&there, CHAT_CHILDREN, &children], None);
-        // Its results, into `.ideae/out/` (kept out of git there by its agent's tools).
-        let _ = sh(&path, r#"tar tzf "$1" "$2" >/dev/null 2>&1 || exit 0; mkdir -p .ideae; tar xzf "$1" -C .ideae "$2""#, &[&there, OUT], None);
+        // Its results and what it was given, into `.ideae/out/` and `.ideae/in/` (kept out of git there by its agent's tools).
+        for name in [OUT, IN] {
+            let _ = sh(&path, r#"tar tzf "$1" "$2" >/dev/null 2>&1 || exit 0; mkdir -p .ideae; tar xzf "$1" -C .ideae "$2""#, &[&there, name], None);
+        }
         let (commits, changes) = bring_back(&path, meta, plan, &key_of(archive), &bundle, &patch, &|file| {
             let _ = sh(&path, r#"rm -f "$1""#, &[file], None);
         });

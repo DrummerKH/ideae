@@ -3,12 +3,15 @@
 //! screenshot, a table). Kept out of git by the repository's own
 //! `info/exclude` (shared by its worktrees; no file of the repository
 //! changes), shown under the task when the agent presents it, kept in the
-//! task's archive.
+//! task's archive. `.ideae/in/` beside it: files given to the agent.
 
 use std::path::{Path, PathBuf};
 
 /// Where in a worktree, with `/`.
 pub const OUT: &str = ".ideae/out";
+/// What the user gave its agent with a prompt (a screenshot, a log): beside
+/// it, out of git the same way, kept in the archive too (src/attach.rs).
+pub const IN: &str = ".ideae/in";
 /// The line that keeps `.ideae/` of every worktree out of git.
 const EXCLUDED: &str = "/.ideae/";
 

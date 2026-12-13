@@ -111,7 +111,7 @@ fn a_new_task_leaves_the_row_of_one_there(cx: &mut TestAppContext) {
         }
     });
     cx.update_window(handle.into(), |_, window, cx| {
-        workspace.update(cx, |w, cx| w.create_worktree_task(0, "DEV-7".into(), String::new(), vec![String::new()], Vec::new(), false, window, cx));
+        workspace.update(cx, |w, cx| w.create_worktree_task(0, "DEV-7".into(), String::new(), vec![String::new()], Vec::new(), false, Vec::new(), window, cx));
     })
     .unwrap();
     cx.run_until_parked();
@@ -119,7 +119,7 @@ fn a_new_task_leaves_the_row_of_one_there(cx: &mut TestAppContext) {
     // Its folder there already, of no task: git refuses, its row goes.
     std::fs::create_dir_all(crate::git::task_worktree_dir(&repo, "DEV-8")).unwrap();
     cx.update_window(handle.into(), |_, window, cx| {
-        workspace.update(cx, |w, cx| w.create_worktree_task(0, "DEV-8".into(), String::new(), vec![String::new()], Vec::new(), false, window, cx));
+        workspace.update(cx, |w, cx| w.create_worktree_task(0, "DEV-8".into(), String::new(), vec![String::new()], Vec::new(), false, Vec::new(), window, cx));
     })
     .unwrap();
     cx.run_until_parked();

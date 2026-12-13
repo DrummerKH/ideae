@@ -163,6 +163,7 @@ impl Workspace {
         prompt: String,
         agents: Vec<String>,
         given: bool,
+        files: crate::attach::Attached,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -220,7 +221,7 @@ impl Workspace {
                         this.task_made(&dir, window, cx);
                         if let Some(view) = this.entry_mut(&dir).and_then(|e| e.live.view.clone()) {
                             let send = crate::state::settings().send_new_prompt || given;
-                            view.update(cx, |t, cx| t.queue_prompt(prompt, send, window, cx));
+                            view.update(cx, |t, cx| t.queue_prompt_with(prompt, files, send, window, cx));
                         }
                     }
                     Err(e) => {

@@ -10,6 +10,7 @@ mod agents;
 mod archive;
 #[cfg(unix)]
 mod askpass;
+mod attach;
 mod browser;
 mod build_watch;
 mod commands;

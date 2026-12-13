@@ -84,6 +84,7 @@ src/task/          one task, a module: what is private to it is seen by all of i
   insights.rs      the project's Insights tab: what agents lost, cards (problem and cost, cause, the fix as applied, evidence folded), charts
   outline.rs       a file's structure: a query per language (`queries/outline/`, each with its case in `cases.txt`), regions, a `.sql` file's statements
 src/test_files.rs  which files are tests': built-in rules (folders, names by language) and a project's globs (layers' `tests`)
+src/attach.rs      files given an agent with a prompt (New task, a question): pasted, dropped, chosen; written into the worktree's `.ideae/in/`, named in the prompt
 src/copying.rs     text taken out of the app: selectable text, Copy items of menus, an error shown whole
 src/dialogs.rs     a question before an act (`confirm`, `Ask`): its words, its button, whether what it does is gone for good
 src/command_dialog.rs  the palette's, Search everywhere's and the finder's list over the window: opened, its list, its row of kinds

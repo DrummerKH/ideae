@@ -489,17 +489,19 @@ impl Workspace {
     /// A task in several variants: `notes` has what each agent alone is
     /// told. The prompt is sent, not left to finish: nobody visits four
     /// terminals to press Enter.
-    pub(super) fn create_variants(&mut self, project: usize, title: String, prompt: String, notes: Vec<String>, agents: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn create_variants(&mut self, project: usize, title: String, prompt: String, notes: Vec<String>, agents: Vec<String>, files: crate::attach::Attached, window: &mut Window, cx: &mut Context<Self>) {
         let Some(repo) = self.projects.get(project).map(|p| p.path.clone()) else { return };
         cx.spawn_in(window, async move |this, cx| {
             let job_repo = repo.clone();
             let taken = cx.background_spawn(async move { git::TakenNames::read(&job_repo) }).await;
-            let _ = this.update_in(cx, |this, window, cx| this.create_variants_named(repo, &taken, title, prompt, notes, agents, window, cx));
+            let _ = this.update_in(cx, |this, window, cx| this.create_variants_named(repo, &taken, title, prompt, notes, agents, files, window, cx));
         })
         .detach();
     }
 
-    fn create_variants_named(&mut self, repo: PathBuf, taken: &git::TakenNames, title: String, prompt: String, notes: Vec<String>, agents: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+    #[allow(clippy::too_many_arguments)]
+    fn create_variants_named(&mut self, repo: PathBuf, taken: &git::TakenNames, title: String, prompt: String, notes: Vec<String>, agents: Vec<String>, files: crate::attach::Attached, window: &mut Window, cx: &mut Context<Self>) {
         let Some(project) = self.project_at(&repo) else { return };
         // A name nothing has yet: a ticket's title gives the same branch each time.
         let wanted = naming::branch_name_as(&title, &self.projects[project].values().branch);
@@ -531,7 +533,7 @@ impl Workspace {
                     fresh: true,
                     ..Default::default()
                 },
-                live: TaskLive { busy: Some("creating…".into()), ..Default::default() },
+                live: TaskLive { busy: Some("creating…".into()), attached: files.clone(), ..Default::default() },
                 ..Default::default()
             });
         }
@@ -583,8 +585,9 @@ impl Workspace {
                             entry.live.busy = None;
                             entry.base = base.clone();
                             let text = full_prompt(&entry.prompt, &entry.note);
+                            let files = std::mem::take(&mut entry.live.attached);
                             if let Some(view) = this.load(&path, window, cx) {
-                                view.update(cx, |t, cx| t.queue_prompt(text, true, window, cx));
+                                view.update(cx, |t, cx| t.queue_prompt_with(text, files, true, window, cx));
                                 this.task_made(&path, window, cx);
                             }
                         }

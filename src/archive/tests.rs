@@ -165,6 +165,9 @@ fn a_task_goes_into_an_archive_and_comes_back() {
     std::fs::create_dir_all(task.join(".ideae/out/shots")).unwrap();
     std::fs::write(task.join(".ideae/out/report.md"), "# found").unwrap();
     std::fs::write(task.join(".ideae/out/shots/a.png"), b"\x89PNG").unwrap();
+    // What it was given, beside them.
+    std::fs::create_dir_all(task.join(".ideae/in")).unwrap();
+    std::fs::write(task.join(".ideae/in/image.png"), b"\x89PNG").unwrap();
 
     let base = git(&task, &["merge-base", "HEAD", "origin/main"]).unwrap().trim().to_string();
     let meta = Meta {
@@ -190,7 +193,7 @@ fn a_task_goes_into_an_archive_and_comes_back() {
     assert_eq!(written.uncommitted, ["f.txt", "new.bin"], "one marked assume-unchanged too");
     assert_eq!(written.commits.len(), 2);
     let names: Vec<String> = entries(&dest).unwrap().into_iter().map(|(n, _)| n).collect();
-    assert_eq!(names, ["task.json", "sessions/0/s-1.jsonl", "sessions/0/s-1/subagents/agent-a.jsonl", "out/report.md", "out/shots/a.png", "chat-children/acp-c1.jsonl", BUNDLE, PATCH, CHAT]);
+    assert_eq!(names, ["task.json", "sessions/0/s-1.jsonl", "sessions/0/s-1/subagents/agent-a.jsonl", "out/report.md", "out/shots/a.png", "in/image.png", "chat-children/acp-c1.jsonl", BUNDLE, PATCH, CHAT]);
     // Its sessions taken out for reading, and nothing else.
     let out = dir.join("extracted");
     assert_eq!(extract_sessions(&dest, &out).unwrap(), ["sessions/0/s-1.jsonl", "sessions/0/s-1/subagents/agent-a.jsonl", CHAT]);
@@ -241,6 +244,7 @@ fn a_task_goes_into_an_archive_and_comes_back() {
     let made = std::fs::metadata(at.join(".ideae/out/report.md")).unwrap().modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
     assert_eq!(made, written.archived, "as old as the archive: not taken for a result its agent just made");
     assert!(at.join(".ideae/out/shots/a.png").is_file());
+    assert_eq!(std::fs::read(at.join(".ideae/in/image.png")).unwrap(), b"\x89PNG", "what it was given back");
     assert!(git(at, &["status", "--porcelain"]).unwrap().lines().all(|l| !l.contains(".ideae")), "and out of git");
     let moved = config.join("projects").join(crate::agents::claude::project_dir(at));
     assert!(moved.join("s-1.jsonl").is_file() && moved.join("s-1/subagents/agent-a.jsonl").is_file(), "the session under the new folder, by its id");

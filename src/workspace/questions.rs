@@ -78,40 +78,46 @@ impl Workspace {
         use gpui_kit::component::input::{Textarea, TextareaState};
         let Some(p) = self.projects.get(pi) else { return };
         let name = p.name.clone();
-        let prompt = cx.new(|cx| TextareaState::new(window, cx).auto_grow(4, 14).placeholder("What do you want to know? It is answered beside the main thread's agent, which goes on with its work."));
+        let prompt = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(4, 14)
+                .placeholder("What do you want to know? It is answered beside the main thread's agent,\nwhich goes on with its work. A screenshot alone will do: paste or drop it here")
+        });
+        let tray = crate::attach::Tray::default();
         let agent = Rc::new(RefCell::new(self.project_agent(pi)));
         let sources = Rc::new(self.question_sources(pi));
         let source: Rc<RefCell<Option<QuestionSource>>> = Rc::default();
         let this = cx.weak_entity();
         let submit = {
-            let (prompt, agent, source, this) = (prompt.clone(), agent.clone(), source.clone(), this.clone());
+            let (prompt, agent, source, this, tray) = (prompt.clone(), agent.clone(), source.clone(), this.clone(), tray.clone());
             move |window: &mut Window, cx: &mut App| {
                 let text = prompt.read(cx).value().trim().to_string();
-                if text.is_empty() {
+                if text.is_empty() && tray.is_empty() {
                     return;
                 }
                 window.close_dialog(cx);
                 let (profile, source) = (agent.borrow().clone(), source.borrow().clone());
-                let _ = this.update(cx, |this, cx| this.ask(pi, text, profile, source, None, false, window, cx));
+                let _ = this.update(cx, |this, cx| this.ask_with_files(pi, text, tray.take(), profile, source, window, cx));
             }
         };
         // Runs inside this entity's update, so it cannot go through `submit`.
         let on_enter = {
-            let (agent, source) = (agent.clone(), source.clone());
+            let (agent, source, tray) = (agent.clone(), source.clone(), tray.clone());
             move |this: &mut Self, prompt: &Entity<TextareaState>, event: &InputEvent, window: &mut Window, cx: &mut Context<Self>| {
                 let InputEvent::PressEnter { secondary: true, .. } = event else { return };
                 let text = prompt.read(cx).value().trim().to_string();
-                if !text.is_empty() {
+                if !text.is_empty() || !tray.is_empty() {
                     window.close_dialog(cx);
                     let (profile, source) = (agent.borrow().clone(), source.borrow().clone());
-                    this.ask(pi, text, profile, source, None, false, window, cx);
+                    this.ask_with_files(pi, text, tray.take(), profile, source, window, cx);
                 }
             }
         };
         let listening = Rc::new(cx.subscribe_in(&prompt, window, on_enter));
         let focused = Rc::new(std::cell::Cell::new(false));
         window.open_dialog(cx, move |dialog, _, cx| {
-            let (prompt, submit, agent, focused, source, sources) = (prompt.clone(), submit.clone(), agent.clone(), focused.clone(), source.clone(), sources.clone());
+            let (prompt, submit, agent, focused, source, sources, tray) = (prompt.clone(), submit.clone(), agent.clone(), focused.clone(), source.clone(), sources.clone(), tray.clone());
+            let attach = tray.button("question-attach");
             let _ = &listening;
             let muted = cx.theme().muted_foreground;
             let several = state::with_settings(|s| s.several_agents());
@@ -123,10 +129,11 @@ impl Workspace {
                         let prompt = prompt.clone();
                         window.defer(cx, move |window, cx| prompt.read(cx).focus_handle(cx).focus(window, cx));
                     }
-                    content.child(
+                    content.child(tray.target(
                         v_flex()
                             .gap_2()
                             .child(Textarea::new(&prompt))
+                            .children(tray.row("question-file", cx))
                             .when(!sources.is_empty(), |form| {
                                 form.child(h_flex().gap_2().items_center().child(div().text_sm().child("Context")).child(context_picker(sources.clone(), source.clone())))
                             })
@@ -139,18 +146,52 @@ impl Workspace {
                                         .child(agents_ui::picker("question-agent", agent.clone())),
                                 )
                             }),
-                    )
+                        cx,
+                    ))
                 })
                 .footer({
                     let submit = submit.clone();
                     h_flex()
-                        .justify_end()
                         .items_center()
                         .gap_2()
+                        .child(attach)
+                        .child(div().flex_1())
                         .child(div().text_xs().text_color(muted).child(crate::keys::label("Ctrl+Enter")))
                         .child(Button::new("ask-question").primary().label("Ask").on_click(move |_, window, cx| submit(window, cx)))
                 })
         });
+    }
+
+    /// A question of the user's, with files: written into the project's
+    /// folder first, off the UI thread. Asked with them alone, it is named
+    /// after them.
+    #[allow(clippy::too_many_arguments)]
+    fn ask_with_files(&mut self, pi: usize, text: String, files: crate::attach::Attached, profile: String, source: Option<QuestionSource>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.projects.get(pi).map(|p| p.path.clone()).filter(|_| !files.is_empty()) else {
+            return self.ask(pi, text, profile, source, None, false, window, cx);
+        };
+        let named = text.is_empty().then(|| files.iter().map(|f| f.name.as_str()).collect::<Vec<_>>().join(", "));
+        cx.spawn_in(window, async move |this, cx| {
+            let (paths, failed) = cx.background_spawn(async move { crate::attach::write(&root, &files) }).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if !failed.is_empty() {
+                    window.push_notification(Notification::warning(failed.join("\n")).title("Not attached"), cx);
+                }
+                let told = crate::attach::told(&text, &paths);
+                if told.is_empty() {
+                    return;
+                }
+                let then = named.filter(|_| !paths.is_empty()).map(|title| -> AskedThen {
+                    Box::new(move |this, main, n, _, cx| {
+                        if let Some(n) = n {
+                            this.rename_question(main, n, title, cx);
+                        }
+                    })
+                });
+                this.ask(pi, told, profile, source, then, false, window, cx);
+            });
+        })
+        .detach();
     }
 
     /// A question asked by a task's agent (crew.rs), in the task's project,

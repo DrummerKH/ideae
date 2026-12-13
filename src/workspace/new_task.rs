@@ -30,11 +30,13 @@ impl Workspace {
             TextareaState::new(window, cx)
                 .auto_grow(4, 14)
                 .placeholder(if state::settings().send_new_prompt {
-                    "For the agent, optional: sent once it is up"
+                    "For the agent, optional: sent once it is up.\nScreenshots and files: paste or drop them here"
                 } else {
-                    "For the agent, optional: put into its prompt for you to finish and send"
+                    "For the agent, optional: put into its prompt for you to finish and send.\nScreenshots and files: paste or drop them here"
                 })
         });
+        // Files for the agent: written into the worktree once it is made.
+        let tray = crate::attach::Tray::default();
         // How many variants of the task, and what each one's agent alone is told.
         let count = Rc::new(std::cell::Cell::new(1usize));
         let notes: Vec<Entity<InputState>> = (1..=variants::MOST as u32)
@@ -52,14 +54,14 @@ impl Workspace {
         let agents: Vec<Rc<RefCell<String>>> = (0..variants::MOST).map(|_| Rc::new(RefCell::new(first_agent.clone()))).collect();
         // The title, the prompt, the variants' notes and agents, when it can be made.
         let filled_in = {
-            let (input, prompt, count, notes, agents) = (input.clone(), prompt.clone(), count.clone(), notes.clone(), agents.clone());
+            let (input, prompt, count, notes, agents, tray) = (input.clone(), prompt.clone(), count.clone(), notes.clone(), agents.clone(), tray.clone());
             move |cx: &App| {
                 let title = input.read(cx).value().trim().to_string();
                 let text = prompt.read(cx).value().trim().to_string();
                 let notes: Vec<String> = notes.iter().take(count.get()).map(|n| n.read(cx).value().trim().to_string()).collect();
                 let agents: Vec<String> = agents.iter().take(count.get()).map(|a| a.borrow().clone()).collect();
-                // Variants are sent their prompt: there has to be one.
-                (!title.is_empty() && (notes.len() < 2 || !text.is_empty())).then_some((title, text, notes, agents))
+                // Variants are sent their prompt: there has to be one, files at least.
+                (!title.is_empty() && (notes.len() < 2 || !text.is_empty() || !tray.is_empty())).then_some((title, text, notes, agents))
             }
         };
         let this = cx.weak_entity();
@@ -72,7 +74,7 @@ impl Workspace {
             move |text: &str| !text.is_empty() && text == filled.borrow().trim()
         };
         let submit = {
-            let (this, filled_in, as_filled) = (this.clone(), filled_in.clone(), as_filled.clone());
+            let (this, filled_in, as_filled, tray) = (this.clone(), filled_in.clone(), as_filled.clone(), tray.clone());
             move |window: &mut Window, cx: &mut App| {
                 let Some((title, text, notes, agents)) = filled_in(cx) else { return };
                 if let Some(why) = this.upgrade().and_then(|w| w.read(cx).title_in_the_way(project, &title)).filter(|_| notes.len() < 2) {
@@ -83,13 +85,14 @@ impl Workspace {
                 let send = as_filled(&text);
                 let _ = this.update(cx, |this, cx| {
                     this.send_next_prompt = send;
+                    this.next_files = tray.take();
                     this.create_task(project, title, text, notes, agents, window, cx)
                 });
             }
         };
         // The same, of no project: a chat, taken into one later.
         let as_chat = {
-            let (this, input, prompt, agents, as_filled) = (this.clone(), input.clone(), prompt.clone(), agents.clone(), as_filled.clone());
+            let (this, input, prompt, agents, as_filled, tray) = (this.clone(), input.clone(), prompt.clone(), agents.clone(), as_filled.clone(), tray.clone());
             Rc::new(move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
                 let title = input.read(cx).value().trim().to_string();
                 let text = prompt.read(cx).value().trim().to_string();
@@ -98,13 +101,14 @@ impl Workspace {
                 let send = as_filled(&text);
                 let _ = this.update(cx, |w, cx| {
                     w.send_next_prompt = send;
+                    w.next_files = tray.take();
                     w.new_chat(title, text, agent, window, cx);
                 });
             })
         };
         // Runs inside this entity's update, so it cannot go through `submit`.
         let on_enter = {
-            let filled_in = filled_in.clone();
+            let (filled_in, tray) = (filled_in.clone(), tray.clone());
             move |this: &mut Self, event: &InputEvent, window: &mut Window, cx: &mut Context<Self>| {
                 // Ctrl+Enter in the prompt; Enter in the title is the dialog's.
                 let InputEvent::PressEnter { secondary: true, .. } = event else { return };
@@ -115,6 +119,7 @@ impl Workspace {
                     }
                     window.close_dialog(cx);
                     this.send_next_prompt = as_filled(&text);
+                    this.next_files = tray.take();
                     this.create_task(project, title, text, notes, agents, window, cx);
                 }
             }
@@ -156,6 +161,8 @@ impl Workspace {
         // The same ticket's task, open or archived: one ticket, one task.
         let existing: Rc<RefCell<Option<Existing>>> = Rc::default();
         let read_texts: Rc<RefCell<std::collections::HashMap<String, String>>> = Rc::default();
+        // And its pictures, fetched once.
+        let read_pictures: Rc<RefCell<std::collections::HashMap<String, Vec<crate::attach::Attachment>>>> = Rc::default();
         let archived: Rc<RefCell<Vec<(String, crate::archive::Archived)>>> = Rc::default();
         {
             // Read once, off the UI thread, as the dialog opens: no network, the archives here.
@@ -183,12 +190,17 @@ impl Workspace {
         {
             let prompt = prompt.clone();
             let (existing, archived, integrations, read_texts) = (existing.clone(), archived.clone(), integrations.clone(), read_texts.clone());
+            let (tray, read_pictures) = (tray.clone(), read_pictures.clone());
             listening.push(cx.subscribe_in(&input, window, move |this, input, event: &InputEvent, window, cx| {
                 if !matches!(event, InputEvent::Change) {
                     return;
                 }
                 let title = input.read(cx).value().trim().to_string();
                 let key = crate::integrations::tickets::ticket_in(&title, &integrations).filter(|f| f.own_issue.is_none()).map(|f| f.ticket.key);
+                // A ticket's pictures go with its key in the title.
+                if tray.keep_ticket(key.as_deref()) {
+                    window.refresh();
+                }
                 *existing.borrow_mut() = key.and_then(|key| {
                     let open = this.projects.iter().flat_map(|p| &p.tasks).find(|t| {
                         !t.main && (t.links.iter().any(|l| l.is_ticket() && l.key == key) || crate::integrations::tickets::key_at_start(&t.title) == Some(key.as_str()))
@@ -231,19 +243,24 @@ impl Workspace {
                     // A ticket read already in this dialog: its words again, not asked twice.
                     let read_before = read_texts.borrow().get(&key).cloned();
                     set(read_before.clone().or(linked).unwrap_or_else(|| told_of(found.as_ref().expect("found"), keyed_history)), window, cx);
+                    if let Some(pictures) = read_pictures.borrow().get(&key).filter(|_| read_before.is_some()) {
+                        tray.set_ticket(&key, pictures);
+                    }
                     // Read with your token, once typing pauses: the ticket's title names the task and its
                     // branch at once, its words go into the prompt you see.
                     let reader = found.as_ref().and_then(|f| f.ticket.integration.clone()).and_then(|id| integrations.iter().find(|i| i.id == id && i.connected).cloned());
                     if let Some(reader) = reader.filter(|_| read_before.is_none()) {
                         let (input, prompt, filled, this, read_texts) = (input.clone(), prompt.clone(), filled.clone(), cx.weak_entity(), read_texts.clone());
+                        let (tray, read_pictures, integrations) = (tray.clone(), read_pictures.clone(), integrations.clone());
                         let task = window.spawn(cx, async move |cx| {
                             cx.background_executor().timer(std::time::Duration::from_millis(400)).await;
                             let Ok(read) = this.update_in(cx, |w, window, cx| w.read_ticket(reader.clone(), key.clone(), window, cx)) else { return };
                             let Ok(body) = read.await else { return };
-                            let _ = cx.update(|window, cx| {
+                            let told = cx.update(|window, cx| {
                                 let typed = input.read(cx).value().trim().to_string();
                                 let current = prompt.read(cx).value().to_string();
-                                if current.trim().is_empty() || current == *filled.borrow() {
+                                let told = current.trim().is_empty() || current == *filled.borrow();
+                                if told {
                                     let url = reader.tracker().map(|t| t.url_for(&body.key)).unwrap_or_default();
                                     let text = crate::integrations::read::told(&body, reader.kind, &url);
                                     read_texts.borrow_mut().insert(key.clone(), text.clone());
@@ -253,6 +270,23 @@ impl Workspace {
                                 }
                                 if typed == key && !body.title.is_empty() {
                                     input.update(cx, |i, cx| i.set_value(format!("{} {}", body.key, body.title), window, cx));
+                                }
+                                told
+                            });
+                            // Its pictures, a bug's screenshot, with the words it gave the prompt.
+                            if !told.unwrap_or(false) || body.pictures.is_empty() {
+                                return;
+                            }
+                            let Ok(fetched) = this.update(cx, |w, cx| w.ticket_pictures(reader.clone(), body.key.clone(), body.pictures.clone(), cx)) else { return };
+                            let pictures = fetched.await;
+                            read_pictures.borrow_mut().insert(key.clone(), pictures.clone());
+                            read_pictures.borrow_mut().insert(body.key.clone(), pictures.clone());
+                            let _ = cx.update(|window, cx| {
+                                // By the key the title names now: the ticket's own, or the one typed.
+                                let named = crate::integrations::tickets::ticket_in(input.read(cx).value().trim(), &integrations).map(|f| f.ticket.key);
+                                if let Some(named) = named.filter(|n| *n == key || *n == body.key) {
+                                    tray.set_ticket(&named, &pictures);
+                                    window.refresh();
                                 }
                             });
                         });
@@ -322,7 +356,8 @@ impl Workspace {
             let (same, go) = (existing.borrow().clone(), this_for_existing.clone());
             let (template, on_origin, snippets) = (template.clone(), on_origin.clone(), snippets.clone());
             let clipboard = from_clipboard.clone().filter(|_| input.read(cx).value().trim().is_empty());
-            let (count, notes, agents) = (count.clone(), notes.clone(), agents.clone());
+            let (count, notes, agents, tray) = (count.clone(), notes.clone(), agents.clone(), tray.clone());
+            let attach = tray.button("new-task-attach");
             let _ = &listening;
             let many = count.get();
             let several = state::with_settings(|s| s.several_agents());
@@ -343,7 +378,7 @@ impl Workspace {
                         let input = input.clone();
                         window.defer(cx, move |window, cx| input.read(cx).focus_handle(cx).focus(window, cx));
                     }
-                    content.child(
+                    content.child(tray.target(
                         v_flex()
                             .gap_2()
                             .child(Input::new(&input))
@@ -384,6 +419,7 @@ impl Workspace {
                                 )
                             })
                             .child(Textarea::new(&prompt))
+                            .children(tray.row("new-task-file", cx))
                             .when(!snippets.is_empty(), |form| {
                                 let (snippets, prompt) = (snippets.clone(), prompt.clone());
                                 form.child(
@@ -462,7 +498,7 @@ impl Workspace {
                                         })
                                     })),
                                 ).when(
-                                    prompt.read(cx).value().trim().is_empty(),
+                                    prompt.read(cx).value().trim().is_empty() && tray.is_empty(),
                                     |form| {
                                         form.child(
                                             div()
@@ -473,15 +509,16 @@ impl Workspace {
                                     },
                                 )
                             }),
-                    )
+                        cx,
+                    ))
                 })
                 .footer({
                     let submit = submit.clone();
                     let as_chat = as_chat.clone();
                     h_flex()
-                        .justify_end()
                         .items_center()
                         .gap_2()
+                        .child(attach)
                         .when(many == 1, |row| {
                             row.child(
                                 Button::new("create-chat")
@@ -490,8 +527,8 @@ impl Workspace {
                                     .tooltip("The same as a chat of no project, in a folder of its own: taken into a project later, its conversation with it")
                                     .on_click(move |e, window, cx| as_chat(e, window, cx)),
                             )
-                            .child(div().flex_1())
                         })
+                        .child(div().flex_1())
                         .child(div().text_xs().text_color(muted).child(crate::keys::label("Ctrl+Enter")))
                         .child(
                             Button::new("create-task")
@@ -513,6 +550,7 @@ impl Workspace {
     pub(super) fn create_task(&mut self, project: usize, title: String, prompt: String, notes: Vec<String>, agents: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
         // Taken now, for this task alone, whatever way it is made.
         let given = std::mem::take(&mut self.send_next_prompt);
+        let files = std::mem::take(&mut self.next_files);
         let Some(repo) = self.projects.get(project).map(|p| p.path.clone()) else { return };
         // A remote project's: made there as here, once its host is connected (git, its
         // files and its .ideae.toml are read and written there).
@@ -521,7 +559,7 @@ impl Workspace {
             return self.with_host(&repo, window, cx, Box::new(move |this, window, cx| {
                 // By its path: the list may have changed while its host was connected.
                 if let Some(project) = this.project_at(&key) {
-                    this.create_worktree_task(project, title, prompt, notes, agents, given, window, cx)
+                    this.create_worktree_task(project, title, prompt, notes, agents, given, files, window, cx)
                 }
             }));
         }
@@ -531,12 +569,12 @@ impl Workspace {
             let _ = this.update_in(cx, |this, window, cx| {
                 let Some(project) = this.project_at(&repo) else { return };
                 if has_commit {
-                    return this.create_worktree_task(project, title, prompt, notes, agents, given, window, cx);
+                    return this.create_worktree_task(project, title, prompt, notes, agents, given, files, window, cx);
                 }
                 this.open_main(project, window, cx);
                 let view = this.entry_mut(&repo).and_then(|entry| entry.live.view.clone());
-                if let (false, Some(view)) = (prompt.is_empty(), view) {
-                    view.update(cx, |t, cx| t.queue_prompt(prompt, given || state::settings().send_new_prompt, window, cx));
+                if let (false, Some(view)) = (prompt.is_empty() && files.is_empty(), view) {
+                    view.update(cx, |t, cx| t.queue_prompt_with(prompt, files, given || state::settings().send_new_prompt, window, cx));
                 }
                 let told = "Tasks get a worktree of their own from a git commit. There is none here yet, so this one works right in the folder.";
                 window.push_notification(Notification::info(told).title("Working in the folder"), cx);
@@ -675,3 +713,7 @@ mod in_the_way_tests;
 #[cfg(test)]
 #[path = "new_task/tests/ticket.rs"]
 mod ticket_tests;
+
+#[cfg(all(test, unix))]
+#[path = "new_task/tests/attached.rs"]
+mod attached_tests;

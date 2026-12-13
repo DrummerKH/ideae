@@ -150,12 +150,14 @@ impl Workspace {
     /// A chat of no project, in the space in the window. `title` empty: one
     /// is given after its agent's first turn.
     pub fn new_chat(&mut self, title: String, prompt: String, agent: String, window: &mut Window, cx: &mut Context<Self>) {
+        // Taken first: a chat not made leaves nothing to the next.
+        let given = std::mem::take(&mut self.send_next_prompt);
+        let files = std::mem::take(&mut self.next_files);
         if self.is_presenting() {
             return;
         }
         let root = root();
         let space = self.space.clone();
-        let given = std::mem::take(&mut self.send_next_prompt);
         cx.spawn_in(window, async move |this, cx| {
             let made = {
                 let root = root.clone();
@@ -179,7 +181,7 @@ impl Workspace {
                     branch = format!("chat-{now}-{n}");
                 }
                 let title = if title.trim().is_empty() { UNTITLED.to_string() } else { title };
-                this.create_task_on_branch(pi, branch.clone(), title, prompt, vec![agent], given, false, window, cx);
+                this.create_task_on_branch(pi, branch.clone(), title, prompt, vec![agent], given, false, files, window, cx);
                 if let Some(t) = this.projects[pi].tasks.iter_mut().find(|t| t.branch == branch) {
                     t.chat_space = space;
                 }
