@@ -187,12 +187,14 @@ impl Workspace {
             live: super::TaskLive { busy: Some(format!("fetching #{number}…").into()), ..Default::default() },
             ..Default::default()
         });
+        let stage = self.making(&placeholder, !self.made_aside, crate::state::settings().send_new_prompt || given, window, cx);
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let copy_env = crate::state::settings().copy_env;
             let (job, link) = (repo.clone(), url.clone());
             let made = cx
                 .background_spawn(crate::procs::on_thread(move || {
+                    stage.set("Reading the request, fetching its branch");
                     crate::integrations::request_is_of(&job, &link)?;
                     let host = crate::integrations::code_host(&job).map_err(|e| e.to_string())?;
                     let info = host.request_info(&job, number).map_err(|e| e.to_string())?;
@@ -217,17 +219,17 @@ impl Workspace {
                         t.prompt = prompt.clone();
                         t.live.pr = Some(info.pr.clone());
                         t.set_pr_link(&info.pr);
-                        this.switch(&dir, window, cx);
+                        this.made_at(&placeholder, &dir);
+                        let send = crate::state::settings().send_new_prompt || given;
+                        this.made(&dir, Some((prompt, send)), files, window, cx);
                         this.task_made(&dir, window, cx);
-                        if let Some(view) = this.entry_mut(&dir).and_then(|e| e.live.view.clone()) {
-                            let send = crate::state::settings().send_new_prompt || given;
-                            view.update(cx, |t, cx| t.queue_prompt_with(prompt, files, send, window, cx));
-                        }
                     }
                     Err(e) => {
-                        let Some((pi, ti)) = this.find(&placeholder) else { return };
-                        this.projects[pi].tasks.remove(ti);
-                        window.push_notification(Notification::error(e).title(format!("Could not open #{number}")), cx);
+                        if this.find(&placeholder).is_none() {
+                            return;
+                        }
+                        let draft = this.unmade(&placeholder, window, cx);
+                        window.push_notification(Notification::error(super::pending::with_draft(e, draft, cx)).title(format!("Could not open #{number}")), cx);
                     }
                 }
                 this.save_later(cx);

@@ -458,6 +458,7 @@ impl Workspace {
             live: TaskLive { busy: Some("creating…".into()), ..Default::default() },
             ..Default::default()
         });
+        let stage = self.making(&task, true, true, window, cx);
         self.save_later(cx);
         cx.notify();
         let (repo, from) = (repo.to_path_buf(), chat.to_path_buf());
@@ -466,16 +467,13 @@ impl Workspace {
             let (task_dir, from_dir, carried) = (task.clone(), from.clone(), session.clone());
             let made = cx
                 .background_spawn(async move {
+                    stage.set("Asking origin, making the worktree");
                     let copy = crate::project_config::resolve(&repo).config.task.copy;
                     let made = git::new_task_worktree(&repo, &branch, &base, copy_env && copy.is_none());
-                    if let (Ok((dir, _)), Some(copy)) = (&made, copy) {
-                        crate::project_config::copy_ignored(&repo, dir, &copy);
-                    }
-                    if let Ok((dir, _)) = &made {
-                        crate::project_config::clone_folders(&repo, &[dir]);
-                    }
+                    super::made_ready(&repo, &made, copy, &stage);
                     let copied = match &made {
                         Ok(_) => {
+                            stage.set("Carrying the conversation and its files over");
                             questions::carry_session(&profile, &from_dir, &task_dir, carried.as_deref(), None);
                             copy_files(&from_dir, &files, &files_dest(&task_dir, &chat_branch))
                         }
@@ -487,24 +485,18 @@ impl Workspace {
             let _ = this.update_in(cx, |this, window, cx| {
                 match made {
                     Ok((told, copied, chat_branch)) => {
-                        if let Some(entry) = this.entry_mut(&task) {
-                            entry.live.busy = None;
-                        }
                         if let Some(told) = told {
                             window.push_notification(Notification::info(told).title("On a branch there was already").autohide(false), cx);
                         }
-                        this.switch(&task, window, cx);
-                        this.task_made(&task, window, cx);
                         let there = format!("a task of its own, in a worktree made for it, {}, on branch {}; you may change files here", task.display(), this.entry_mut(&task).map(|e| e.branch.clone()).unwrap_or_default());
                         let told = told_moved(&from, &name, &there, &copied, &files_dest(&task, &chat_branch));
-                        if let Some(view) = this.entry_mut(&task).and_then(|e| e.live.view.clone()) {
-                            view.update(cx, |t, cx| t.queue_prompt(told, true, window, cx));
-                        }
+                        this.made(&task, Some((told, true)), Vec::new(), window, cx);
+                        this.task_made(&task, window, cx);
                         this.chat_gone(&from, format!("{name}: {title}"), window, cx);
                     }
                     Err(e) => {
-                        this.drop_unmade(&task);
-                        window.push_notification(Notification::error(e).title("Could not make the task"), cx);
+                        let draft = this.unmade(&task, window, cx);
+                        window.push_notification(Notification::error(pending::with_draft(e, draft, cx)).title("Could not make the task"), cx);
                     }
                 }
                 this.save_later(cx);

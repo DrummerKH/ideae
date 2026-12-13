@@ -156,8 +156,10 @@ impl Render for Workspace {
                 }
             }
         }
+        let pending = if self.active_group.is_none() { self.render_pending(cx) } else { None };
         let content = match (self.active_group.clone(), self.active_view()) {
             (Some(group), _) => self.render_group(&group, cx),
+            (None, _) if pending.is_some() => pending.expect("is some"),
             // A variant has its siblings above it.
             (None, Some(view)) => v_flex().size_full().children(self.render_variant_strip(cx)).child(div().flex_1().min_h_0().child(view)).into_any_element(),
             (None, None) => self.render_empty(cx).into_any_element(),

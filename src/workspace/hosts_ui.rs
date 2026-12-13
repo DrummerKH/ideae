@@ -297,16 +297,13 @@ impl Workspace {
     }
 
     /// Whether `path` is a task of a host not connected yet. It is then
-    /// being connected, and the task loads once it is; `show`: and comes
-    /// into view, unless another was shown meanwhile.
-    pub(super) fn waits_for_host(&mut self, path: &Path, show: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    /// being connected, and the task loads once it is: into view if it is
+    /// the one in view then (pending.rs).
+    pub(super) fn waits_for_host(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some((host, _)) = crate::hosts::split(path) else { return false };
         #[cfg(unix)]
         if crate::daemon::client::for_path(path).is_some() {
             return false;
-        }
-        if show {
-            self.hosts.host_shown = Some(path.to_path_buf());
         }
         if let Some(entry) = self.entry_mut(path) {
             entry.live.busy.get_or_insert_with(|| "connecting…".into());
@@ -333,6 +330,7 @@ impl Workspace {
             if let Some(entry) = self.entry_mut(&path) {
                 entry.live.busy = None;
             }
+            self.not_opened(&path, window, cx);
         }
         window.push_notification(Notification::error("Projects on other machines need ideae on Linux or macOS for now.").title(format!("{host} not reached")), cx);
     }
@@ -385,21 +383,20 @@ impl Workspace {
                         }
                         // Its worktrees, as made there by anyone.
                         this.sync_worktrees(window, cx);
-                        let shown = this.hosts.host_shown.take();
                         for then in then {
                             then(this, window, cx);
                         }
+                        // In view if still looked at (the one shown is the one in view), what was typed meanwhile to its agent.
                         for path in waiting {
-                            if shown.as_deref() == Some(path.as_path()) {
-                                this.switch(&path, window, cx);
-                            } else {
-                                this.load(&path, window, cx);
-                            }
+                            this.made(&path, None, Vec::new(), window, cx);
                         }
                     }
                     Err(e) => {
                         let why = crate::hosts::explain_ssh(&host, &e);
-                        window.push_notification(Notification::error(why.clone()).title(format!("{} not reached", crate::hosts::label(&host))), cx);
+                        let drafts: Vec<String> = waiting.iter().filter_map(|path| this.not_opened(path, window, cx)).collect();
+                        let draft = (!drafts.is_empty()).then(|| drafts.join("\n\n"));
+                        let told = super::pending::with_draft(why.clone(), draft, cx);
+                        window.push_notification(Notification::error(told).title(format!("{} not reached", crate::hosts::label(&host))), cx);
                         this.hosts.host_failed.insert(host.clone(), why);
                     }
                 }
@@ -511,7 +508,6 @@ pub(crate) struct Hosts {
     /// Hosts the last try to connect failed, and why (in words): told by
     /// their projects until tried again.
     pub(super) host_failed: std::collections::BTreeMap<String, String>,
-    pub(super) host_shown: Option<PathBuf>,
 }
 
 #[cfg(test)]

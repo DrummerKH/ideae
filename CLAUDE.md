@@ -14,6 +14,7 @@ src/workspace.rs   the window's projects and tasks: the struct, its lookups (fin
   persist.rs       the state written (snapshot, save, save_later) and read back
   hooks.rs         agents' reports: on_hook, the session learned; the parts of a feature in its file (children, steps_ui, side, tickets_ui)
   new_task.rs      the new task's dialog and create_task, what is in its way
+  pending.rs       a task being made (or its host connected) in view at once: its stage, a draft for its agent with the keyboard; made, in view only if still looked at, at a pause in typing
   tasks.rs projects.rs   a task opened, switched to, closed, renamed; projects added, removed, their worktrees followed
   quit.rs          the window's ×, Exit, a restart; debug_aids.rs the IDEAE_* variables read at the start
   settings.rs usage_ui.rs machine_ui.rs desktop_ui.rs updates_ui.rs asleep.rs   settings applied, agents' usage, awake and battery, the dash, updates, language servers asleep
@@ -220,6 +221,7 @@ scripts/           Xvfb driver for UI checks, ui-scale-traits.py (in check.sh), 
 - And questions asked aside (their agent, its reports apart from the task's, the main thread's session kept): `cargo test -- --ignored a_question_beside` after changing questions or how a task's agents are told apart.
 - And agents started by agents (a question, a task the user allows, waiting for their answers): `cargo test -- --ignored agents_start_agents` after changing crew.rs or the MCP server's tools.
 - And subagents (their rows, their tab, an agent waiting for those in the background): `cargo test -- --ignored agents_start_subagents` after changing children.rs, child.rs or the hooks of subagents.
+- And a task being made: `cargo test -- --ignored a_task_being_made` after changing pending.rs or how a task is made (in view at once, its draft, a pause in typing, not taken from the task you went to).
 - And a task made from a ticket's key alone, named after its agent's first turn (its title, not its branch): `cargo test -- --ignored a_ticket_task_is_named` after changing how a new task's title comes about.
 - Saving a file and following it on disk have one too: `cargo test -- --ignored an_open_file` after changing how an open file is written, reloaded or refreshed.
 - So has the start: `cargo test -- --ignored the_tasks_of_the_last_run` after changing how the tasks of the last run are restored.

@@ -6,7 +6,7 @@ impl Workspace {
     /// Starts a task: its terminals, agent and watchers.
     pub(super) fn load(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<TaskView>> {
         self.restoring.retain(|p| p != path);
-        if self.entry_mut(path).is_some_and(|e| e.live.view.is_none()) && self.waits_for_host(path, false, window, cx) {
+        if self.entry_mut(path).is_some_and(|e| e.live.view.is_none()) && self.waits_for_host(path, window, cx) {
             return None;
         }
         let socket = self.hook_socket.clone();
@@ -155,9 +155,27 @@ impl Workspace {
     }
 
     fn switch_as(&mut self, path: &Path, wake: bool, window: &mut Window, cx: &mut Context<Self>) {
-        // Another shown meanwhile: the one whose host is connecting stays out of view.
-        self.hosts.host_shown = None;
-        if self.entry_mut(path).is_some_and(|e| e.live.view.is_none()) && self.waits_for_host(path, true, window, cx) {
+        if self.entry_mut(path).is_some_and(|e| e.live.view.is_none()) && self.waits_for_host(path, window, cx) {
+            // Not reached at once (no remote projects here): nothing to wait for in view.
+            if self.entry(path).is_none_or(|e| e.live.busy.is_none()) {
+                return;
+            }
+            // In view while its host is connected: what is typed waits for its agent there.
+            if self.entry(path).is_some_and(|e| e.live.pending.is_none()) {
+                self.making(path, true, false, window, cx);
+            } else {
+                self.show_pending(path, window, cx);
+            }
+            return;
+        }
+        // Made, waiting for a pause in typing: now.
+        if let Some((prompt, files)) = self.entry_mut(path).and_then(|e| e.live.pending.as_mut()).and_then(|p| p.ready.take()) {
+            self.finish_made(path, prompt, files, window, cx);
+            return;
+        }
+        // Being made (or removed): in view as it is, not left for the task before.
+        if self.entry(path).is_some_and(|e| e.live.view.is_none() && e.live.busy.is_some()) {
+            self.show_pending(path, window, cx);
             return;
         }
         self.active_group = None;

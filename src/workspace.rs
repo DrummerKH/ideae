@@ -54,6 +54,7 @@ mod hooks;
 mod persist;
 mod model;
 mod new_task;
+mod pending;
 mod tasks;
 mod projects;
 mod asleep;
@@ -110,6 +111,8 @@ pub struct Workspace {
     send_next_prompt: bool,
     /// What the next task made gives its agent with its prompt: files of its dialog.
     next_files: crate::attach::Attached,
+    /// The next task made is made out of view: an agent's, the user allowed it (crew.rs).
+    made_aside: bool,
     /// Tasks named by a ticket's key alone, named once from their agent.
     naming_tasks: std::collections::HashSet<PathBuf>,
     asides: questions::Asides,
@@ -350,6 +353,9 @@ impl Workspace {
             live: TaskLive { busy: Some("creating…".into()), ..Default::default() },
             ..Default::default()
         });
+        // In view at once, unless an agent started it: what you look at stays.
+        let sends = state::settings().send_new_prompt || given || self.made_aside || std::env::var_os("IDEAE_NEW_TASK").is_some();
+        let stage = self.making(&path, !self.made_aside, sends && !prompt.is_empty(), window, cx);
         if let Some(link) = self.projects[project].tasks.last().and_then(|t| t.ticket().cloned()) {
             self.ask_for_integration(project, &link, window, cx);
         }
@@ -359,25 +365,18 @@ impl Workspace {
             let copy_env = state::settings().copy_env;
             let result = cx
                 .background_spawn(async move {
+                    stage.set("Asking origin, making the worktree");
                     let copy = crate::project_config::resolve(&repo).config.task.copy;
                     let copy_env = copy_env && copy.is_none();
                     // A review is of a branch there is, never a new one from the base.
                     let made = if review { git::review_worktree(&repo, &branch, copy_env) } else { git::new_task_worktree(&repo, &branch, &base, copy_env) };
-                    if let (Ok((dir, _)), Some(copy)) = (&made, copy) {
-                        crate::project_config::copy_ignored(&repo, dir, &copy);
-                    }
-                    if let Ok((dir, _)) = &made {
-                        crate::project_config::clone_folders(&repo, &[dir]);
-                    }
+                    made_ready(&repo, &made, copy, &stage);
                     made
                 })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 match result {
                     Ok((_, told)) => {
-                        if let Some(entry) = this.entry_mut(&path) {
-                            entry.live.busy = None;
-                        }
                         // Not from the base: on origin's branch of its name, or one here.
                         if let Some(told) = told {
                             window.push_notification(Notification::info(told).title("On a branch there was already").autohide(false), cx);
@@ -385,27 +384,17 @@ impl Workspace {
                         if let Some(news) = crate::project_config::clone_news(&project_root) {
                             window.push_notification(Notification::info(news).title("Built from scratch"), cx);
                         }
-                        // One an agent started runs out of view: what you look at stays.
                         let spawned = this.entry_mut(&path).is_some_and(|entry| entry.spawned_by.is_some());
-                        if spawned {
-                            this.load(&path, window, cx);
-                        } else {
-                            this.switch(&path, window, cx);
-                        }
+                        // Sent when Settings say so, and always when nobody is there to press Enter (IDEAE_NEW_TASK,
+                        // an agent's task) or there is nothing to finish (a prompt the dialog filled).
+                        let send = state::settings().send_new_prompt || spawned || given || std::env::var_os("IDEAE_NEW_TASK").is_some();
+                        this.made(&path, (!prompt.is_empty() || !files.is_empty()).then_some((prompt, send)), files, window, cx);
                         this.task_made(&path, window, cx);
                         this.check_ticket(&path, window, cx);
-                        // To its own agent: the task in view is another when the switch did not happen.
-                        let view = this.entry_mut(&path).and_then(|entry| entry.live.view.clone());
-                        if let (false, Some(view)) = (prompt.is_empty() && files.is_empty(), view) {
-                            // Sent when Settings say so, and always when nobody is there to press Enter (IDEAE_NEW_TASK,
-                            // an agent's task) or there is nothing to finish (a prompt the dialog filled).
-                            let send = state::settings().send_new_prompt || spawned || given || std::env::var_os("IDEAE_NEW_TASK").is_some();
-                            view.update(cx, |t, cx| t.queue_prompt_with(prompt, files, send, window, cx));
-                        }
                     }
                     Err(e) => {
-                        this.drop_unmade(&path);
-                        window.push_notification(Notification::error(e).title("Could not create the task"), cx);
+                        let draft = this.unmade(&path, window, cx);
+                        window.push_notification(Notification::error(pending::with_draft(e, draft, cx)).title("Could not create the task"), cx);
                     }
                 }
                 cx.notify();
@@ -493,4 +482,16 @@ mod paused_tests {
         assert_eq!(task(false).session.tabs[0].kind, "paused-agent");
         assert!(TaskSession::default().agent_runs(), "a new task's starts");
     }
+}
+
+/// A new worktree made ready for its task: the ignored files the project
+/// copies, its build folders cloned; `stage` told of each.
+pub(super) fn made_ready<T>(repo: &Path, made: &Result<(PathBuf, T), String>, copy: Option<Vec<String>>, stage: &pending::Stage) {
+    let Ok((dir, _)) = made else { return };
+    if let Some(copy) = copy {
+        stage.set("Copying the project's files");
+        crate::project_config::copy_ignored(repo, dir, &copy);
+    }
+    stage.set("Cloning build folders");
+    crate::project_config::clone_folders(repo, &[dir]);
 }

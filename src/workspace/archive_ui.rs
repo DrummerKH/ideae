@@ -854,6 +854,9 @@ impl Workspace {
             p.collapsed = false;
         }
         p.tasks.push(TaskEntry { rec: crate::state::TaskRecord { path: placeholder.clone(), branch: wanted.clone(), title: m.title.clone(), last_active: state::now(), created: state::now(), ..Default::default() }, live: TaskLive { busy: Some("restoring…".into()), ..Default::default() }, ..Default::default() });
+        // Asked for: in view at once. One coming back on its own stays out of it, and has no draft.
+        let told_first = !matches!(offer.conversation, Conversation::Summary { profile: None, .. });
+        let stage = if woke { super::pending::Stage::default() } else { self.making(&placeholder, true, told_first, window, cx) };
         cx.notify();
         let file = item.file.clone();
         let key = item.key();
@@ -862,6 +865,7 @@ impl Workspace {
         cx.spawn_in(window, async move |this, cx| {
             let result: Result<archive::Restored, String> = cx
                 .background_spawn(async move {
+                    stage.set("Making its worktree, putting its work back");
                     let branch = if matches!(start, Start::Origin) { git::free_branch_name(&repo, &wanted) } else { wanted };
                     let plan = archive::Plan { start, branch, commits: choice.commits, changes: choice.changes, profiles, copy_env };
                     let restored = archive::restore(&repo, &file, &job_meta, &plan)?;
@@ -876,16 +880,14 @@ impl Workspace {
                 let restored = match result {
                     Ok(restored) => restored,
                     Err(e) => {
-                        if let Some((pi, ti)) = this.find(&placeholder) {
-                            this.projects[pi].tasks.remove(ti);
-                        }
+                        let draft = this.unmade(&placeholder, window, cx);
                         if woke {
                             this.waking.waking.remove(&item.file);
                             this.waking.wake_failed.insert(item.file.clone());
                             let told = format!("\"{}\" stays deferred: {e}\nRestore it from the archived tasks when that is mended.", m.title);
                             window.push_notification(Notification::error(told).title("A deferred task could not come back"), cx);
                         } else {
-                            window.push_notification(Notification::error(e).title("Could not restore the task"), cx);
+                            window.push_notification(Notification::error(super::pending::with_draft(e, draft, cx)).title("Could not restore the task"), cx);
                         }
                         return cx.notify();
                     }
@@ -924,15 +926,18 @@ impl Workspace {
                     Conversation::Summary { profile: None, .. } => None,
                 };
                 let mut problems = Vec::new();
+                // Looked at while it came back: in view where it is now.
+                this.made_at(&placeholder, &path);
                 if woke {
-                    entry.woke = Some(text.unwrap_or_default());
-                } else {
-                    this.switch(&path, window, cx);
-                    this.task_made(&path, window, cx);
-                    let view = this.entry_mut(&path).and_then(|entry| entry.live.view.clone());
-                    if let (Some(text), Some(view)) = (text, view) {
-                        view.update(cx, |t, cx| t.queue_prompt(text, true, window, cx));
+                    if let Some(entry) = this.entry_mut(&path) {
+                        entry.woke = Some(text.unwrap_or_default());
                     }
+                    if this.active.as_deref() == Some(path.as_path()) {
+                        this.switch(&path, window, cx);
+                    }
+                } else {
+                    this.made(&path, text.map(|text| (text, true)), Vec::new(), window, cx);
+                    this.task_made(&path, window, cx);
                 }
                 for (what, applied) in [("The commits on no remote", &restored.commits), ("The uncommitted changes", &restored.changes)] {
                     if let Applied::Failed { why, kept } = applied {

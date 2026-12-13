@@ -340,11 +340,24 @@ fn a_question_beside_the_main_thread(cx: &mut gpui_kit::TestAppContext) {
         w.on_hook(wrote, window, cx);
     });
     workspace.update(cx, |w, _| assert_eq!(main_entry(w).questions.iter().find(|q| q.id == 2).unwrap().wrote, ["plan.md"]));
-    step(cx, &mut |w, window, cx| w.question_to_task(&repo, 2, window, cx));
+    // In view at once, the keyboard with it: what is typed meanwhile goes to its agent, not the main thread's.
+    let mut typed_in_time = false;
+    step(cx, &mut |w, window, cx| {
+        w.question_to_task(&repo, 2, window, cx);
+        let made = w.projects[0].tasks.iter().find(|t| !t.main).map(|t| t.path.clone()).expect("a task made of it");
+        assert_eq!(w.active.as_deref(), Some(made.as_path()), "in view while it is made");
+        typed_in_time = w.pending_has_keys(&made, window, cx);
+        w.type_in_pending(&made, "And add tests.", false, window, cx);
+    });
+    assert!(typed_in_time, "the keyboard not left with the main thread");
     let task = workspace.update(cx, |w, _| {
         assert!(main_entry(w).questions.iter().all(|q| q.id != 2), "no longer a question of the main thread");
         w.projects[0].tasks.iter().find(|t| !t.main).map(|t| t.path.clone()).expect("a task made of it")
     });
+    wait(cx, "the task in view", &mut |cx| workspace.update(cx, |w, _| w.entry(&task).is_some_and(|e| e.live.pending.is_none() && e.live.view.is_some())));
+    let queued = workspace.update(cx, |w, cx| w.view_of(&task).and_then(|v| v.read(cx).queued_for_agent()));
+    assert!(queued.as_ref().is_some_and(|(text, send)| *send && text.contains("plan.md") && text.ends_with("And add tests.")), "told where it is, and what was typed: {queued:?}");
+    workspace.update(cx, |w, _| assert_eq!(w.active.as_deref(), Some(task.as_path())));
     wait(cx, "the task's agent", &mut |_| task.join(".args-").is_file());
     let resumed = std::fs::read_to_string(task.join(".args-")).unwrap();
     assert!(resumed.contains(&format!("--resume {second}")) && !resumed.contains("--append-system-prompt"), "its session, free to change files: {resumed}");

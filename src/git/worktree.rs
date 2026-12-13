@@ -312,6 +312,10 @@ pub(super) fn base_start(repo: &Path, base: &str, now: Option<&Heads>) -> String
 /// what was fetched last; not at all when origin has none.
 pub(super) fn fetch_if_moved(repo: &Path, branch: &str, now: &Heads) {
     let Some(theirs) = now.get(branch) else { return };
+    // One at a time in a repository: a task made while `ready_origin` fetches finds it fetched, not a ref locked.
+    static FETCHING: std::sync::Mutex<Option<std::collections::HashMap<PathBuf, Arc<std::sync::Mutex<()>>>>> = std::sync::Mutex::new(None);
+    let lock = FETCHING.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_default().entry(repo.to_path_buf()).or_default().clone();
+    let _one = lock.lock().unwrap_or_else(|e| e.into_inner());
     let ours = git(repo, &["rev-parse", "--verify", "-q", &format!("refs/remotes/origin/{branch}")]).map(|s| s.trim().to_string());
     if ours.as_deref() != Some(theirs.as_str()) {
         let _ = git_ok(repo, &["fetch", "--quiet", "--no-auto-maintenance", "origin", &format!("+refs/heads/{branch}:refs/remotes/origin/{branch}")]);
@@ -368,14 +372,14 @@ pub(super) const ORIGIN_STANDS: std::time::Duration = std::time::Duration::from_
 /// Asks origin for all its branches on a thread of its own, unless it was
 /// a moment ago or is being asked: as New Task opens, so that Create finds
 /// the answer there and waits on no network.
-pub fn ask_origin(repo: &Path) {
+pub fn ask_origin(repo: &Path) -> bool {
     let asked = {
         let mut all = ASKED.lock().unwrap_or_else(|e| e.into_inner());
         let all = all.get_or_insert_default();
         // Kept no longer than they stand: one per repository asked lately.
         all.retain(|_, a| a.at.elapsed() < ORIGIN_STANDS);
         if all.contains_key(repo) {
-            return;
+            return false;
         }
         let asked = Asked::new(None);
         all.insert(repo.to_path_buf(), asked.clone());
@@ -394,6 +398,22 @@ pub fn ask_origin(repo: &Path) {
             }
         }
         asked.set(heads);
+    });
+    true
+}
+
+/// Ahead of a task likely made soon (a question answered, its To task
+/// pointed at): origin asked and the base fetched where it moved, so that
+/// making it waits on no network. Once while origin's answer stands.
+pub fn ready_origin(repo: &Path, base: &str) {
+    if !ask_origin(repo) {
+        return;
+    }
+    let (repo, base) = (repo.to_path_buf(), base.to_string());
+    std::thread::spawn(move || {
+        if let (Some(now), Some(name)) = (origin_now(&repo, &[]), base_name(&repo, &base)) {
+            fetch_if_moved(&repo, &name, &now);
+        }
     });
 }
 

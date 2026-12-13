@@ -151,22 +151,32 @@ impl TaskView {
                 // How far behind, and the action on it, as one group.
                 this.child(group().child(div().pl(px(6.)).text_color(muted).child(format!("{base} ↓{behind}"))).child(rebase))
             })
+            // The branch's last commit, its text alone a way to it in History; the room after it is the line's.
             .child(
-                div()
-                    .id("branch-last-commit")
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_color(cx.theme().muted_foreground)
-                    .cursor_pointer()
-                    .when(!b.last_hash.is_empty(), |line| line.child(format!("· {} {}", b.last_hash, b.last_subject)))
-                    .context_menu({
-                        let (head, hash, subject) = (b.head.clone(), b.last_hash.clone(), b.last_subject.clone());
-                        move |menu, _, _| {
-                            menu.when(!hash.is_empty(), |menu| menu.item(crate::copying::item("Copy hash", hash.clone())).item(crate::copying::item("Copy subject", subject.clone())))
-                                .item(crate::copying::item("Copy branch name", head.clone()))
-                        }
-                    }),
+                h_flex().flex_1().min_w_0().child(
+                    div()
+                        .id("branch-last-commit")
+                        .min_w_0()
+                        .truncate()
+                        .text_color(cx.theme().muted_foreground)
+                        .when(!b.last_hash.is_empty(), |line| {
+                            line.cursor_pointer()
+                                .hover(|s| s.text_color(crate::theme::signals(cx).accent))
+                                .child(format!("· {} {}", b.last_hash, b.last_subject))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    let hash = this.branch_info.last_hash.clone();
+                                    this.show_commit(&hash, window, cx)
+                                }))
+                        })
+                        .context_menu({
+                            let (head, hash, subject) = (b.head.clone(), b.last_hash.clone(), b.last_subject.clone());
+                            move |menu, _, _| {
+                                menu.when(!hash.is_empty(), |menu| menu.item(crate::copying::item("Copy hash", hash.clone())).item(crate::copying::item("Copy subject", subject.clone())))
+                                    .item(crate::copying::item("Copy branch name", head.clone()))
+                            }
+                        }),
+                ),
             )
             .when(!b.last_hash.is_empty(), |bar| {
                 bar.child(
@@ -184,11 +194,16 @@ impl TaskView {
             .children(self.render_auto_badges(cx))
             .children(self.render_pr_feedback(cx).map(|feedback| group().child(feedback)))
             // Air: the task's views are its first tabs; Changes and History are offered here once they are closed.
-            .when(look.tab_heads && !b.plain && !self.has_tab(|k| matches!(k, TabKind::Changes)), |bar| {
-                bar.child(self.view_button("changes-again", "Changes", "What is not committed, and the branch against its base", "changes", |k| matches!(k, TabKind::Changes), cx))
-            })
-            .when(!b.plain && !(look.tab_heads && self.has_tab(|k| matches!(k, TabKind::History))), |bar| {
-                bar.child(self.view_button("log", "History", "The branch's history", "history", |k| matches!(k, TabKind::History), cx))
+            // On a ground of their own, as the line's other buttons are.
+            .map(|bar| {
+                let changes = (look.tab_heads && !b.plain && !self.has_tab(|k| matches!(k, TabKind::Changes)))
+                    .then(|| self.view_button("changes-again", "Changes", "What is not committed, and the branch against its base", "changes", |k| matches!(k, TabKind::Changes), cx));
+                let history = (!b.plain && !(look.tab_heads && self.has_tab(|k| matches!(k, TabKind::History))))
+                    .then(|| self.view_button("log", "History", "The branch's history", "history", |k| matches!(k, TabKind::History), cx));
+                match (changes, history) {
+                    (None, None) => bar,
+                    (changes, history) => bar.child(group().children(changes).children(history)),
+                }
             })
             // A colleague pushed to the branch under review: what came, reviewed again.
             .when(self.review && b.behind > 0, |bar| {
@@ -237,12 +252,7 @@ impl TaskView {
                             crate::learn::used("pull", window, cx);
                         }));
                 bar.child(group().child(fetch).child(pull))
-            })
-            // The branch's last commit, in History.
-            .on_click(cx.listener(|this, _, window, cx| {
-                let hash = this.branch_info.last_hash.clone();
-                this.show_commit(&hash, window, cx)
-            }));
+            });
         match look.plates {
             true => {
                 let (left, right) = self.region_insets();

@@ -61,6 +61,8 @@ pub struct TaskLive {
     /// ideae's update_plan called by a subagent (its hook came first): the
     /// calls' prints, not taken for the task's plan when they come.
     pub child_plans: Vec<(String, std::time::Instant)>,
+    /// Being made, or its host connected: what its view shows meanwhile (pending.rs).
+    pub pending: Option<pending::Pending>,
 }
 
 impl TaskEntry {

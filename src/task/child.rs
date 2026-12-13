@@ -201,6 +201,18 @@ impl TaskView {
         })
     }
 
+    /// What its agent is to be given once it is up, for the tests.
+    #[cfg(test)]
+    pub fn queued_for_agent(&self) -> Option<(String, bool)> {
+        self.agent_of(Who::Main).and_then(|a| a.pending_prompt.clone())
+    }
+
+    /// Whether the first subagent tab has the keyboard (its keys scroll it), for the tests.
+    #[cfg(test)]
+    pub fn child_has_keys(&self, window: &Window, cx: &App) -> bool {
+        self.tabs.iter().any(|t| matches!(&t.kind, TabKind::Child(view) if view.read(cx).focus_handle(cx).is_focused(window)))
+    }
+
     /// The subagents its tabs show, as they show them, for the tests.
     #[cfg(test)]
     pub fn child_rows(&self, cx: &App) -> Vec<ChildRow> {

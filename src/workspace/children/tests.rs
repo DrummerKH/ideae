@@ -137,6 +137,9 @@ fn agents_start_subagents(cx: &mut gpui_kit::TestAppContext) {
         })
     };
     wait(cx, "its transcript in its tab", &mut |cx| entries(cx) == Some(2));
+    // Its keys (PgUp, PgDn, Home, End) scroll it: the keyboard is with it, not left with the task.
+    let keys = cx.update_window(handle.into(), |_, window, cx| workspace.read(cx).projects[0].tasks[0].live.view.as_ref().unwrap().read(cx).child_has_keys(window, cx)).unwrap();
+    assert!(keys, "the transcript has the keyboard");
     assert_eq!(workspace.update(cx, |w, cx| w.projects[0].tasks[0].live.view.as_ref().unwrap().read(cx).front_row(cx)), crate::task::FrontRow::Child(crate::task::child_key("c1")));
     // It grows: read on.
     let more = serde_json::json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"one"}]}});

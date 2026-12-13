@@ -219,6 +219,7 @@ impl Workspace {
             hosts: Default::default(),
             send_next_prompt: false,
             next_files: Vec::new(),
+            made_aside: false,
             naming_tasks: Default::default(),
             asides: Default::default(),
             _subscriptions: subscriptions,

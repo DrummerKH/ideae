@@ -528,7 +528,8 @@ fn marked_by(files: Vec<DiffFile>, tests: &crate::test_files::TestFiles) -> Vec<
 
 /// A test file's mark beside its name: a flask.
 pub(super) fn test_mark(color: Hsla) -> impl IntoElement {
-    div().id("test-mark").test_support().flex_none().child(svg().path("side-icons/flask-conical.svg").size(px(12.)).text_color(color))
+    // Down a little: beside a name in small letters, as high as they are, not as capitals.
+    div().id("test-mark").test_support().flex_none().pt(px(2.)).child(svg().path("side-icons/flask-conical.svg").size(px(11.)).text_color(color))
 }
 
 /// The heading of the tests' files in a list of changes, with Tests apart.

@@ -498,6 +498,40 @@ impl ChatView {
         }
     }
 
+    /// Keys that move through the conversation: PgUp and PgDn from the
+    /// prompt too; in a transcript only read, also Home, End, ↑, ↓ and Space.
+    fn scroll_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let (key, m) = (event.keystroke.key.as_str(), &event.keystroke.modifiers);
+        if m.control || m.alt || m.platform || m.function {
+            return;
+        }
+        // Read only, the keys with it or with text selected in it (not its search's field).
+        let reading = self.readonly.as_ref().is_some_and(|focus| focus.is_focused(window) || (self.search.is_none() && focus.contains_focused(window, cx)));
+        let page = self.list.viewport_bounds().size.height * 0.9;
+        let line = px(40.);
+        let by = match (key, m.shift) {
+            ("pageup", _) => -page,
+            ("pagedown", _) => page,
+            ("up", false) if reading => -line,
+            ("down", false) if reading => line,
+            ("space", false) if reading => page,
+            ("space", true) if reading => -page,
+            ("home", false) if reading => {
+                self.list.pause_following_tail();
+                self.list.scroll_to(ListOffset::default());
+                px(0.)
+            }
+            ("end", false) if reading => {
+                self.list.scroll_to_end();
+                px(0.)
+            }
+            _ => return,
+        };
+        self.list.scroll_by(by);
+        cx.stop_propagation();
+        cx.notify();
+    }
+
     /// Esc closes the search, else stops the agent's turn.
     fn escape(&mut self, _: &gpui_kit::component::input::Escape, window: &mut Window, cx: &mut Context<Self>) {
         // Captured: the prompt's own handling is passed over only when done here.
@@ -1667,6 +1701,17 @@ impl Render for ChatView {
                 .size_full()
                 .bg(bg)
                 .track_focus(focus)
+                .on_key_down(cx.listener(Self::scroll_key))
+                // A click in it gives it the keys that scroll it.
+                .on_mouse_down(MouseButton::Left, {
+                    let focus = focus.clone();
+                    // Not over what a row focused itself (text selected in it).
+                    move |_, window, cx| {
+                        if !focus.contains_focused(window, cx) {
+                            focus.focus(window, cx)
+                        }
+                    }
+                })
                 .capture_action(cx.listener(Self::escape))
                 .capture_action(cx.listener(Self::search_action))
                 .children(search)
@@ -1680,6 +1725,7 @@ impl Render for ChatView {
             .bg(bg)
             .capture_action(cx.listener(Self::paste))
             .capture_key_down(cx.listener(Self::key))
+            .capture_key_down(cx.listener(Self::scroll_key))
             .capture_action(cx.listener(Self::escape))
             .capture_action(cx.listener(Self::up))
             .capture_action(cx.listener(Self::tab))

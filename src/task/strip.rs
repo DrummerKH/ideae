@@ -450,7 +450,27 @@ impl TaskView {
                     .tooltip("How the changed files are listed")
                     .dropdown_menu(move |menu, _, _| {
                         let task = task.clone();
-                        menu.item(gpui_kit::component::menu::PopupMenuItem::new("Tests apart, at the end").checked(apart).on_click(move |_, _, cx| {
+                        // A switch: its box is there off too, not only its check mark when on.
+                        let item = gpui_kit::component::menu::PopupMenuItem::element(move |_, cx| {
+                            let theme = cx.theme();
+                            let (fg, border, primary) = (theme.foreground, theme.border, theme.primary);
+                            h_flex()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .size(px(14.))
+                                        .flex_none()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded(px(3.))
+                                        .border_1()
+                                        .border_color(if apart { primary } else { border })
+                                        .when(apart, |b| b.bg(primary).child(svg().path("side-icons/check.svg").size(px(11.)).text_color(theme.primary_foreground))),
+                                )
+                                .child(div().text_color(fg).child("Tests apart, at the end"))
+                        });
+                        menu.item(item.on_click(move |_, _, cx| {
                             let mut settings = crate::state::settings();
                             settings.changes_tests_apart = !apart;
                             crate::state::set_settings(settings);

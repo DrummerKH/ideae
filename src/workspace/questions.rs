@@ -640,6 +640,8 @@ impl Workspace {
             live: TaskLive { busy: Some("creating…".into()), ..Default::default() },
             ..Default::default()
         });
+        // In view at once, the keyboard with it: nothing typed goes to the main thread meanwhile.
+        let stage = self.making(&task, true, true, window, cx);
         self.save_later(cx);
         cx.notify();
         let from = path.to_path_buf();
@@ -649,15 +651,12 @@ impl Workspace {
             let (task_dir, from_dir, session, tag) = (task.clone(), from.clone(), q.session.clone(), Who::Question(n).tag());
             let made = cx
                 .background_spawn(async move {
+                    stage.set("Asking origin, making the worktree");
                     let copy = crate::project_config::resolve(&repo).config.task.copy;
                     let made = git::new_task_worktree(&repo, &branch, &base, copy_env && copy.is_none());
-                    if let (Ok((dir, _)), Some(copy)) = (&made, copy) {
-                        crate::project_config::copy_ignored(&repo, dir, &copy);
-                    }
-                    if let Ok((dir, _)) = &made {
-                        crate::project_config::clone_folders(&repo, &[dir]);
-                    }
+                    super::made_ready(&repo, &made, copy, &stage);
                     if made.is_ok() {
+                        stage.set("Carrying its conversation over");
                         carry_session(&profile, &from_dir, &task_dir, session.as_deref(), tag.as_deref());
                     }
                     made
@@ -666,26 +665,33 @@ impl Workspace {
             let _ = this.update_in(cx, |this, window, cx| {
                 match made {
                     Ok((_, told)) => {
-                        if let Some(entry) = this.entry_mut(&task) {
-                            entry.live.busy = None;
-                        }
                         if let Some(told) = told {
                             window.push_notification(Notification::info(told).title("On a branch there was already").autohide(false), cx);
                         }
-                        this.switch(&task, window, cx);
-                        this.task_made(&task, window, cx);
                         let told = moved_here(&q, &from, &from_branch, &task, &new_branch);
-                        if let Some(view) = this.entry_mut(&task).and_then(|e| e.live.view.clone()) {
-                            view.update(cx, |t, cx| t.queue_prompt(told, true, window, cx));
-                        }
+                        this.made(&task, Some((told, true)), Vec::new(), window, cx);
+                        this.task_made(&task, window, cx);
                     }
                     Err(e) => {
-                        this.drop_unmade(&task);
-                        // Not lost: back among the main thread's closed questions.
-                        if let Some(entry) = this.entry_mut(&from) {
-                            entry.questions.push(state::QuestionState { closed: state::now(), ..q.clone() });
+                        let looked = this.active.as_deref() == Some(task.as_path());
+                        let draft = this.unmade(&task, window, cx);
+                        // Not lost: looked at, the question is open again where it was, with what was typed for it.
+                        if looked && this.entry(&from).is_some() {
+                            if let Some(entry) = this.entry_mut(&from) {
+                                entry.questions.push(state::QuestionState { closed: state::now(), ..q.clone() });
+                            }
+                            this.reopen_question(&from, n, window, cx);
+                            if let (Some(draft), Some(view)) = (draft, this.view_of(&from)) {
+                                view.update(cx, |t, cx| t.queue_prompt_to(Who::Question(n), draft, false, window, cx));
+                            }
+                            window.push_notification(Notification::error(e).title("Could not make the task"), cx);
+                        } else {
+                            // Back among the main thread's closed questions.
+                            if let Some(entry) = this.entry_mut(&from) {
+                                entry.questions.push(state::QuestionState { closed: state::now(), ..q.clone() });
+                            }
+                            window.push_notification(Notification::error(pending::with_draft(e, draft, cx)).title("Could not make the task"), cx);
                         }
-                        window.push_notification(Notification::error(e).title("Could not make the task"), cx);
                     }
                 }
                 this.save_later(cx);
@@ -702,6 +708,10 @@ impl Workspace {
             Asked::ToTask(n) => self.question_to_task(&root, *n, window, cx),
             Asked::Renamed(n) => self.rename_question_dialog(&root, *n, window, cx),
             Asked::Seen(n) => {
+                // Read: Make a task may come next, and wait on no network.
+                if let Some((pi, _)) = self.find(&root) {
+                    self.ready_origin(pi, cx);
+                }
                 if let Some(q) = self.entry_mut(&root).and_then(|e| e.questions.iter_mut().find(|q| q.id == *n)) {
                     q.unread = false;
                     q.opened = state::now();
@@ -807,6 +817,9 @@ impl Workspace {
             crate::desktop::notify_with(&label, &body, move || {
                 let _ = tx.send_blocking((path, Some(n)));
             });
+        }
+        if turn_over && event.replayed.is_none() && !for_agent {
+            self.ready_origin(pi, cx);
         }
         if turn_over && event.replayed.is_none() {
             let said = view.read(cx).agent_of(who).and_then(|a| a.shown_said().map(|said| said.whole.to_string()));

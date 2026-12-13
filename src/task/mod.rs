@@ -1603,6 +1603,11 @@ impl TaskView {
                 }
             }
             Some(TabKind::Browser(view)) => view.focus_handle(cx).focus(window, cx),
+            // A subagent's transcript: its keys scroll it.
+            Some(TabKind::Child(view)) => {
+                let handle = view.read(cx).focus_handle(cx);
+                handle.focus(window, cx)
+            }
             // Its keys (J, K, N, V…) are the diff's.
             Some(TabKind::Changes) => self.changes.read(cx).diff.read(cx).focus_handle(cx).focus(window, cx),
             _ => self.focus.focus(window, cx),
