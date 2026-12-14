@@ -11,7 +11,8 @@
 //! is read at most every 30 s, or each sample while the tooltip is open:
 //! smaps_rollup walks a process's page tables under its mmap lock, which a
 //! language server or Chrome of gigabytes feels. In between, a process's
-//! PSS follows its resident size, which comes with the process list.
+//! PSS follows its resident size, which comes with the process list, by the
+//! share of it PSS was.
 
 use std::{collections::HashMap, rc::Rc, time::{Duration, Instant}};
 
@@ -583,7 +584,7 @@ impl Sampler {
                     _ => (os::pss(pid).unwrap_or(mem), mem, now),
                 };
                 pss_seen.insert(at, (pss, rss, read));
-                (pss + mem).saturating_sub(rss)
+                pss_now(pss, rss, mem)
             };
             let prev = self.ticks.get(&pid).copied();
             ticks.insert(pid, spent);
@@ -965,8 +966,31 @@ impl Render for SysTooltip {
     }
 }
 
+/// A process's PSS between its reads: the share of its resident size it was
+/// at the last read (`pss` of `rss`), of its resident size now. Not that
+/// PSS less what it gave back: a process that freed more than it shares
+/// would be at nothing.
+#[cfg(any(target_os = "linux", test))]
+fn pss_now(pss: u64, rss: u64, now: u64) -> u64 {
+    match rss {
+        0 => now,
+        rss => (pss as u128 * now as u128 / rss as u128) as u64,
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    /// PSS between its reads follows the resident size by its share: a
+    /// process that gave back most of its memory still has some.
+    #[test]
+    fn pss_follows_the_resident_size_by_its_share() {
+        let mb = 1024 * 1024;
+        assert_eq!(super::pss_now(300 * mb, 400 * mb, 100 * mb), 75 * mb, "a quarter of it shared, then most of it freed");
+        assert_eq!(super::pss_now(300 * mb, 400 * mb, 800 * mb), 600 * mb, "grown");
+        assert_eq!(super::pss_now(300 * mb, 400 * mb, 400 * mb), 300 * mb, "as it was");
+        assert_eq!(super::pss_now(0, 0, 5 * mb), 5 * mb, "nothing known: its resident size");
+    }
+
     #[test]
     fn a_chrome_is_a_browser_by_whatever_name_the_system_gives_it() {
         for name in ["chromium", "chrome.exe", "Google Chrome", "Google Chrome Helper (Renderer)", "Microsoft Edge", "msedge.exe", "Brave Browser Helper (GPU)"] {
