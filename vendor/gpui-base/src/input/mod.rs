@@ -32,6 +32,8 @@ mod element;
 #[path = "base/gutter.rs"]
 mod gutter;
 pub use gutter::{GutterEvent, GutterNote, GutterNotes};
+// ideae patch (hierarchy-marks)
+pub use gutter::HierarchyMark;
 #[path = "editor/highlighting.rs"]
 mod highlighting;
 #[path = "editor/indent.rs"]

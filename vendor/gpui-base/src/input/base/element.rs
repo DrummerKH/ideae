@@ -1,3 +1,5 @@
+// ideae patch (hierarchy-marks): a mark's target found by its id in tests.
+use crate::TestSupportExt as _;
 use crate::input::{
     DiagnosticColors, DiagnosticEntry, DiagnosticSeverity, DiagnosticTag, DisplayMap,
     EditorLineNumberRenderer, FoldRange, InputExtras as _, InputModeKind, OverviewRulerLane,
@@ -111,6 +113,12 @@ pub(super) const FOLD_ICON_WIDTH: Pixels = px(14.);
 pub(super) const FOLD_ICON_HITBOX_WIDTH: Pixels = px(18.);
 /// The side of a line decoration's gutter icon, as a fraction of the line height.
 const GUTTER_ICON_SIZE: f32 = 0.6;
+/// ideae patch (hierarchy-marks): the icons' column while a declaration's kin is marked, and the icon's width in
+/// it, in line heights; the rest is room toward the line numbers. The icon is that wide and as high as the icons'
+/// viewBox (13.6 by 11.6) has it.
+const HIERARCHY_ICON_SLOT: f32 = 1.0;
+const HIERARCHY_ICON_WIDTH: f32 = 0.85;
+const HIERARCHY_ICON_HEIGHT: f32 = HIERARCHY_ICON_WIDTH * 11.6 / 13.6;
 /// Space between a gutter icon and the line numbers, as a fraction of the line height.
 const GUTTER_ICON_GAP: f32 = 0.2;
 /// Space between the gutter decoration strip and the line numbers.
@@ -2075,8 +2083,11 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
     /// gap, while line numbers are shown and a line decoration provider has
     /// gutter icons.
     fn gutter_icon_width(state: &InputBaseState<M>, line_height: Pixels) -> Pixels {
-        if state.mode.line_number() && state.extras.has_gutter_icons() {
-            line_height * (GUTTER_ICON_SIZE + GUTTER_ICON_GAP)
+        // ideae patch (hierarchy-marks): also while a declaration's kin is marked, and wider then,
+        // its icon an arrow beside a ring.
+        let kin = !state.gutter.hierarchy.is_empty();
+        if state.mode.line_number() && (state.extras.has_gutter_icons() || kin) {
+            line_height * if kin { HIERARCHY_ICON_SLOT } else { GUTTER_ICON_SIZE + GUTTER_ICON_GAP }
         } else {
             px(0.)
         }
@@ -2670,6 +2681,62 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                     cx,
                 );
                 target
+            })
+            .collect()
+    }
+
+    /// ideae patch (hierarchy-marks): each declaration's mark of its kin on the rows in view:
+    /// its icon in its own colors (the light theme's where the text is dark),
+    /// a hand, and a click told as [`GutterEvent::Hierarchy`] with the row the
+    /// mark was given at.
+    fn layout_hierarchy_targets(
+        &self,
+        origin_x: Pixels,
+        bounds: &Bounds<Pixels>,
+        last_layout: &LastLayout,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Vec<AnyElement> {
+        let (Some(&first), Some(&last)) = (last_layout.visible_buffer_lines.first(), last_layout.visible_buffer_lines.last()) else {
+            return Vec::new();
+        };
+        let line_height = last_layout.line_height;
+        let (side, high) = (line_height * HIERARCHY_ICON_WIDTH, line_height * HIERARCHY_ICON_HEIGHT);
+        let (marks, listener, icon_x) = {
+            let state = self.state.read(cx);
+            let Some(listener) = state.gutter.listener.clone().filter(|_| last_layout.gutter_icon_width > px(0.)) else { return Vec::new() };
+            let light = state.editor_style.foreground.l < 0.5;
+            let marks: Vec<(usize, usize, SharedString)> = state
+                .hierarchy_on(first..last + 1)
+                .map(|(row, given, mark)| (row, given, if light { mark.light_icon.clone() } else { mark.icon.clone() }))
+                .collect();
+            if marks.is_empty() {
+                return Vec::new();
+            }
+            (marks, listener, gutter_icon_x(last_layout, state.mode.is_folding(), side))
+        };
+        let rows: Vec<_> = last_layout.row_extents().collect();
+        marks
+            .into_iter()
+            .filter_map(|(row, given, icon)| {
+                let ix = last_layout.visible_buffer_lines.binary_search(&row).ok()?;
+                let &(top, height) = rows.get(ix)?;
+                let listener = listener.clone();
+                let mut target = gpui::div()
+                    .id(("hierarchy-mark", row))
+                    .w(side)
+                    .h(height)
+                    .cursor_pointer()
+                    .child(gpui::img(icon).mt((line_height - high).half()).w(side).h(high))
+                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                        cx.stop_propagation();
+                        let listener = listener.clone();
+                        window.defer(cx, move |window, cx| listener(&crate::input::GutterEvent::Hierarchy(given), window, cx));
+                    })
+                    .test_support()
+                    .into_any_element();
+                target.prepaint_as_root(point(origin_x + icon_x, bounds.origin.y + top), size(side, height).into(), window, cx);
+                Some(target)
             })
             .collect()
     }
@@ -4818,7 +4885,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
         let line_decoration_layout =
             self.layout_line_decorations(original_x, &bounds, &last_layout, cx);
         // ideae patch (change-marks)
-        let change_targets = self.layout_change_targets(
+        let mut change_targets = self.layout_change_targets(
             original_x + gutter_decorations_x,
             &bounds,
             &last_layout,
@@ -4826,6 +4893,8 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             window,
             cx,
         );
+        // ideae patch (hierarchy-marks)
+        change_targets.extend(self.layout_hierarchy_targets(original_x, &bounds, &last_layout, window, cx));
         let hitbox = window.insert_hitbox(input_bounds, HitboxBehavior::Normal);
         self.request_reveal(
             input_bounds,

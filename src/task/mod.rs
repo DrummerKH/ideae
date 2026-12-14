@@ -50,6 +50,7 @@ mod structure;
 use structure::*;
 use tabs::*;
 pub(crate) use tabs::{FrontTab, TabsState};
+mod hierarchy;
 /// What a test outside the task looks at and does.
 #[cfg(all(test, unix))]
 impl TaskView {
@@ -1989,6 +1990,10 @@ pub fn ticket_env(links: &[crate::state::TaskLink]) -> Vec<(String, String)> {
 #[cfg(all(test, unix))]
 #[path = "tests/review_push.rs"]
 mod review_push_tests;
+
+#[cfg(all(test, unix))]
+#[path = "tests/hierarchy.rs"]
+mod hierarchy_tests;
 
 /// The variable a long command is typed from.
 const RUN_ENV: &str = "IDEAE_RUN";

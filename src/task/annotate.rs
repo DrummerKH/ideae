@@ -137,6 +137,14 @@ impl FileView {
                 cx.notify();
             }
             GutterEvent::Change(row) => self.show_change(*row, cx),
+            // A declaration's mark of its kin: where it leads, once this file is no longer being updated.
+            GutterEvent::Hierarchy(row) => {
+                let Some(kin) = self.kin.get(&(*row as u32)).cloned() else { return };
+                let task = self.task.clone();
+                window.defer(cx, move |window, cx| {
+                    let _ = task.update(cx, |t, cx| t.show_kin(kin, window, cx));
+                });
+            }
             GutterEvent::Click(row) => {
                 let Some(line) = self.blame.get(*row).cloned().flatten().filter(|l| !l.uncommitted()) else { return };
                 // Once this file is no longer being updated: the task reads it.

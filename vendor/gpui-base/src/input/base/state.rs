@@ -5124,7 +5124,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             self.text.replace(range.clone(), new_text);
 
             M::adjust_annotations(self, range, new_text.len());
-            self.move_bookmarks(range, new_text.len()); // ideae patch
+            self.move_bookmarks(range, new_text.len(), Some(&old_text)); // ideae patch
             recorded |= self.push_history(
                 &old_text,
                 range,
@@ -5612,7 +5612,7 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
         } else {
             M::adjust_annotations(self, &range, new_text.len());
         }
-        self.move_bookmarks(&range, new_text.len()); // ideae patch
+        self.move_bookmarks(&range, new_text.len(), Some(&old_text)); // ideae patch
         if mask_changed {
             // A segment-based history entry no longer matches the masked
             // document, record a whole-document change instead, so that
@@ -5772,7 +5772,7 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
             self.ime_original_text = Some(old_text.clone());
         }
         M::adjust_annotations(self, &range, new_text.len());
-        self.move_bookmarks(&range, new_text.len()); // ideae patch
+        self.move_bookmarks(&range, new_text.len(), Some(&old_text)); // ideae patch
         if let Some(diagnostics) = self.mode.diagnostics_mut() {
             diagnostics.reset(&self.text)
         }

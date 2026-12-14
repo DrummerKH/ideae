@@ -7,6 +7,7 @@ use gpui_kit::component::Rope;
 
 use super::editing::{plain_parent, toggle_comment_lines};
 use super::places::{markdown_link_at, text_before};
+use super::hierarchy;
 use super::outline::outline;
 use crate::{db, digest, edit, naming, said};
 
@@ -237,6 +238,28 @@ fn a_language_server_s_log_cuts_long_lines_at_a_character() {
         log.add(&line);
         for kept in log.since(0).lines {
             assert!(kept.chars().count() < line.chars().count() + 16);
+        }
+    }
+}
+
+#[test]
+fn a_type_s_head_and_its_name() {
+    // A head read from every column of every line, of any script.
+    let lines: Vec<&str> = TEXT.lines().collect();
+    for (line, text) in lines.iter().enumerate() {
+        for col in 0..=text.chars().count() as u32 + 1 {
+            for python in [false, true] {
+                let _ = hierarchy::parent_names(&lines, (line as u32, col), lines.len() as u32, python, true);
+            }
+        }
+    }
+    let head = ["class Ёж🎉 extends Базовый implements 名前, \\Пр\\Имя {"];
+    let names = hierarchy::parent_names(&head, (0, 8), 0, false, true);
+    assert_eq!(names, [("Базовый".into(), 0, 18), ("名前".into(), 0, 37), ("\\Пр\\Имя".into(), 0, 45)]);
+    for word in ["мир", "🎉", "e\u{301}", "世界", "Привет", "ещё", "конец"] {
+        if let Some(col) = hierarchy::column_of_word(TEXT, word) {
+            let there: String = TEXT.chars().skip(col as usize).take(word.chars().count()).collect();
+            assert_eq!(there, word, "the column is the word's, in characters");
         }
     }
 }

@@ -574,6 +574,23 @@ all: what is removed stays under `refs/ideae/variants` for two weeks.
   `*.spec.ts`, `test_*.py`, `.feature`…). A project adds its own globs from
   its root: Settings → Git → Test files, a space's or a project's page, or
   the team's `.ideae.toml` (`[project] tests = ["qa/**", "**/*.t"]`).
+- A declaration's place in its hierarchy, by its line number: a red arrow
+  up on a class that extends or implements another and on a method that
+  overrides or implements one of theirs; an arrow down on a class or
+  interface something extends or implements and on a method overridden or
+  implemented there; both arrows for both. The arrow's ring is an I (green)
+  where it is about implementing: an interface, a trait or an abstract
+  method, and what implements them; else a circle (blue), an abstract class
+  too. A click goes to the one place, or lists them as usages are listed
+  (those in tests under their own heading). The types below come from the
+  language server, else a search; those above from the names after
+  `extends`, `implements` or `:` (Python's parentheses), found where the
+  server says, else by name in files of the same language; methods are
+  matched by name, constructors left out. A struct or an enum has nothing
+  below it (Rust's `impl` blocks are not read as kin either). Read again
+  after a save or a change from outside that changed a declaration, once
+  more when a language server that was reading the project is done; a task
+  out of view reads them when it comes back.
 - Language servers: gopls (Go), rust-analyzer, typescript-language-server
   (TypeScript, JavaScript), intelephense or phpactor (PHP), kotlin-lsp, basedpyright
   (Python), clangd (C, C++), jdtls (Java), csharp-ls (C#), LuaLS, zls (Zig),
