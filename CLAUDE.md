@@ -58,6 +58,7 @@ src/task/          one task, a module: what is private to it is seen by all of i
   side_tabs.rs     tabs in the side: the Tabs panel listing them by pane, a pane's label in place of its row of tabs
   nav.rs           back and forward
   lookups.rs       outline, usages and places, installing a language server
+  hierarchy.rs     a declaration's kin: what it overrides or implements, what overrides or implements it (the language server, else a search), its icon by the line numbers
   resources.rs     the Processes tab: the load readout's all, every process the app started, followed while drawn, text selected across rows
   file.rs          an open file: editor, save and reload, blame, the language server's bridge
   minimap.rs       a map of the whole file beside its text: strokes read after a pause in typing, a click or drag to go
@@ -207,7 +208,7 @@ core/src/clone/    build folders cloned copy-on-write into a new worktree (APFS 
                    cargo.rs: target/'s profile, sources given the source's times, build scripts that watched the source's paths run again
 vendor/            patched gpui-component, gpui-base, gpui-cn, gpui-fast-linux, gpui-fast-macos, xkbcommon (libxkbcommon-x11 loaded, not linked); changes marked `ideae patch`;
                    cn-pty: gpui-cn's pty, shell setup and process table without a window (gpui-cn re-exports it), for the daemon
-assets/side-icons/ the marks of the side's strip (Lucide's drawings, served by `task::Assets` over the kit's)
+assets/side-icons/ the marks of the side's strip (Lucide's drawings) and the gutter's of a declaration's kin (`hierarchy-*`, in their own colors), served by `task::Assets` over the kit's
 assets/icon/       the app icon: ideae.svg, and the .icns and .ico made from it by scripts/icons.py
 scripts/           Xvfb driver for UI checks, ui-scale-traits.py (in check.sh), wayland.sh (the same in a headless GNOME Shell), check.sh (the tests to run before a push), sweep-target.py (cargo's builds of before out of target/), prune-target.py and vendor-times.py (what CI's cache keeps, vendor/'s builds taken from it), remote-live.sh (projects on another machine against real sshd, in Docker), icons.py, macos-app.sh (a .app around a binary)
 ```

@@ -238,7 +238,7 @@ impl TextCache {
 }
 
 /// How much of a place's line the list keeps, in characters.
-const PLACE_CHARS: usize = 300;
+pub(super) const PLACE_CHARS: usize = 300;
 
 /// A place's line as the list keeps it (trimmed, cut at [`PLACE_CHARS`]) and
 /// where in that text the place is, in bytes: `columns` count characters of

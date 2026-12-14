@@ -221,6 +221,9 @@ gpui-cn = { path = "vendor/gpui-cn" }
 # gpui-base 0.13.0
 #   gutter-notes: notes left of the numbers (blame) with hover and click, bookmarked lines
 #     that follow edits, drawn as 0.13's gutter icons (input/base/gutter.rs, state.rs, element.rs).
+#   hierarchy-marks: a declaration's place among its kin, an icon in its own colors in the gutter
+#     icons' column (wider while there are any), following edits, a hand, a click told as
+#     GutterEvent::Hierarchy (input/base/gutter.rs, element.rs, input/mod.rs).
 #   change-marks: 0.13's gutter decorations (what changed since the commit) take the pointer:
 #     a hand, a tooltip, a click told as GutterEvent::Change (input/base/element.rs).
 #   jump-to-position: a jump lands a third down unless already in view (reveal_at).

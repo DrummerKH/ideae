@@ -183,6 +183,33 @@ impl TaskView {
         }
     }
 
+    /// A declaration's mark of its kin clicked: the one place it leads to,
+    /// or a list of them, what it overrides or implements and what
+    /// overrides or implements it.
+    pub(super) fn show_kin(&mut self, kin: super::hierarchy::Kin, window: &mut Window, cx: &mut Context<Self>) {
+        let super::hierarchy::Kin { name, of_type, mut up, mut down, .. } = kin;
+        if up.len() + down.len() == 1 {
+            let Some(hit) = up.into_iter().chain(down).next() else { return };
+            self.open_file_at(self.root.join(&hit.path), hit.line.saturating_sub(1), 0, window, cx);
+            return;
+        }
+        crate::finder::light_word(&mut up, &name);
+        crate::finder::light_word(&mut down, &name);
+        // The places in tests under headings of their own, as usages are.
+        let tests = crate::test_files::of_root(&self.root);
+        let (up_tests, up): (Vec<_>, Vec<_>) = up.into_iter().partition(|h| tests.is_test(&h.path));
+        let (down_tests, down): (Vec<_>, Vec<_>) = down.into_iter().partition(|h| tests.is_test(&h.path));
+        use crate::finder::Section;
+        let (above, below) = if of_type { ("Extends or implements", "Extended or implemented by") } else { ("Overrides or implements", "Overridden or implemented in") };
+        let sections = vec![
+            Section::code(above.into(), up),
+            Section::tests(format!("{above}, in tests"), up_tests),
+            Section::code(below.into(), down),
+            Section::tests(format!("{below}, in tests"), down_tests),
+        ];
+        crate::finder::Finder::open_places(self.root.clone(), format!("Hierarchy of {name}…"), sections, cx.weak_entity(), window, cx);
+    }
+
     /// "Install…" next to "kotlin-lsp not installed": asks first, as it
     /// downloads or builds; a copy another task installed is just used.
     pub(super) fn confirm_lsp_install(&mut self, program: &'static str, window: &mut Window, cx: &mut Context<Self>) {

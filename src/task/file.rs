@@ -41,6 +41,10 @@ impl EditorLook {
     }
 }
 
+/// How long after a save or a change from outside a file's kin are read
+/// again: an agent writes in bursts.
+const KIN_PAUSE: Duration = Duration::from_millis(1500);
+
 pub struct FileView {
     /// When it was last drawn, or seen shown: one unseen a while lets go of
     /// its syntax tree ([`TaskView::rest_unseen_files`]).
@@ -88,6 +92,24 @@ pub struct FileView {
     pub(super) annotations: Option<Rc<gpui_kit::base::input::GutterNotes>>,
     /// The line whose annotation the pointer is on, and where it is.
     pub(super) blame_hover: Option<(usize, Point<Pixels>)>,
+    /// Its declarations' kin (`hierarchy`), by 0-based line, for the gutter's marks.
+    pub(super) kin: std::collections::HashMap<u32, super::hierarchy::Kin>,
+    /// The task's files, for kin found by a search without a language server.
+    pub(super) kin_files: Arc<std::sync::RwLock<Arc<Vec<String>>>>,
+    /// Held by the task's read of kin under way: its files' reads wait their turn rather than all search at once.
+    pub(super) kin_turn: Arc<std::sync::Mutex<()>>,
+    /// The lines of its declarations at the last read (`hierarchy::Found`), which places in this file follow.
+    pub(super) kin_declarations: Vec<u32>,
+    pub(super) _kin: Task<()>,
+    /// Ends the read of kin under way when the next takes its place, or the file closes.
+    pub(super) kin_stop: crate::search::StopOnDrop,
+    /// Its task out of view: its kin are read when it comes back, as blame is.
+    pub(super) kin_due: bool,
+    /// The shape of its declarations at the last whole read (`hierarchy::Found`): a save that changed none reads
+    /// none. None: the next reads whole.
+    pub(super) kin_shape: Option<u64>,
+    /// The last read was while its language server was still reading the project: read again when it is done.
+    pub(super) kin_partial: bool,
     /// Selections Ctrl+W grew from, for Ctrl+Shift+W to step back through.
     pub(super) expand_stack: Vec<std::ops::Range<usize>>,
     pub(super) last_expanded: Option<std::ops::Range<usize>>,
@@ -424,6 +446,85 @@ impl FileView {
         }
     }
 
+    /// Its declarations' kin read again off the UI thread (one question to
+    /// its language server a type, else a search), then marked on the gutter;
+    /// after `pause`, in which one asked later takes its place. Unless
+    /// `again`, not when its declarations are as they were at the last read.
+    pub(super) fn read_kin(&mut self, pause: Duration, again: bool, cx: &mut Context<Self>) {
+        // Whatever reads next reads whole, should this read be replaced or dropped.
+        if again {
+            self.kin_shape = None;
+        }
+        if self.blame_held {
+            self.kin_due = true;
+            return;
+        }
+        self.kin_due = false;
+        let (files, turn) = (self.kin_files.clone(), self.kin_turn.clone());
+        self.kin_stop = crate::search::StopOnDrop::default();
+        let stop = self.kin_stop.flag();
+        let timer = cx.background_executor().clone();
+        self._kin = cx.spawn(async move |this, cx| {
+            if !pause.is_zero() {
+                timer.timer(pause).await;
+            }
+            let Ok((root, path, text, version, client, known)) = this.read_with(cx, |f, cx| {
+                let client = f.lsp_client.clone().filter(|_| f.lsp_ok == Some(true));
+                // Its declarations as they were, and marked as they were (an edit takes a mark away with its line).
+                let marked = f.editor.read(cx).hierarchy_marks() == f.kin.len();
+                (f.root.clone(), f.path.clone(), f.editor.read(cx).text().clone(), f.edit_version, client, f.kin_shape.filter(|_| marked))
+            }) else {
+                return;
+            };
+            // A server still reading the project tells of only some kin: read whole once it is done (`_poll`).
+            let partial = client.as_ref().is_some_and(|c| c.reading(&path));
+            let own = path.strip_prefix(&root).unwrap_or(&path).display().to_string();
+            let found = cx
+                .background_spawn(crate::procs::on_thread(move || {
+                    let _turn = turn.lock().unwrap_or_else(|e| e.into_inner());
+                    let files = files.read().unwrap().clone();
+                    super::hierarchy::find(&root, &path, &text.to_string(), client.as_deref(), &files, &stop, known)
+                }))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                // Typed into meanwhile: its lines are not where they were read; a save reads them again, whole.
+                if this.edit_version != version {
+                    this.kin_shape = None;
+                    return;
+                }
+                match found.kin {
+                    Some(kin) => {
+                        // Places in this file follow its declarations; one elsewhere in it (a Rust `impl`) is read again at each save.
+                        let unfollowed = kin
+                            .values()
+                            .flat_map(|k| k.up.iter().chain(&k.down))
+                            .any(|hit| hit.path == own && !found.declarations.contains(&hit.line.saturating_sub(1)));
+                        this.kin_shape = (!partial && !unfollowed).then_some(found.shape);
+                        this.kin_partial = partial;
+                        this.kin = kin;
+                    }
+                    // The same declarations, maybe moved: so are its places in this file, and its marks with them.
+                    None => this.kin = super::hierarchy::follow(std::mem::take(&mut this.kin), &own, &this.kin_declarations, &found.declarations),
+                }
+                this.kin_declarations = found.declarations;
+                this.mark_kin(cx);
+            });
+        });
+    }
+
+    /// Its declarations' kin marked on the gutter, each by its icons for a dark theme and a light.
+    pub(super) fn mark_kin(&mut self, cx: &mut Context<Self>) {
+        let marks: Vec<(usize, gpui_kit::base::input::HierarchyMark)> = self
+            .kin
+            .iter()
+            .map(|(line, kin)| {
+                let (icon, light_icon) = super::hierarchy::icons(kin);
+                (*line as usize, gpui_kit::base::input::HierarchyMark { icon, light_icon })
+            })
+            .collect();
+        self.editor.update(cx, |e, cx| e.set_hierarchy_marks(&marks, cx));
+    }
+
     /// Writes off the UI thread; the file counts as saved once it is written.
     pub(super) fn save(&mut self, cx: &mut Context<Self>) {
         self.draft = false;
@@ -438,6 +539,8 @@ impl FileView {
                 if seq == this.save_seq {
                     this.saving = None;
                     this.written(text, written, cx);
+                    // What it declares may have other kin now.
+                    this.read_kin(KIN_PAUSE, false, cx);
                 }
             });
         });
@@ -586,6 +689,7 @@ impl FileView {
         self.load_blame(cx);
         self.show_pr_threads(cx);
         self.read_scopes(Duration::ZERO, cx);
+        self.read_kin(KIN_PAUSE, false, cx);
         // A change from outside tells no Change, and an agent writes in bursts.
         self.refresh_preview(true, cx);
         if let Some(client) = self.lsp_client.clone() {
@@ -653,6 +757,9 @@ impl FileView {
         self.blame_held = held;
         if !held && self.blame_due {
             self.load_blame(cx);
+        }
+        if !held && self.kin_due {
+            self.read_kin(Duration::ZERO, false, cx);
         }
     }
 

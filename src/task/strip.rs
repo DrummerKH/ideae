@@ -29,7 +29,7 @@ impl SideLayout {
     }
 }
 
-/// The app's own drawings, over the kit's: the marks of the side's strip.
+/// The app's own drawings, over the kit's: the marks of the side's strip, and the gutter's of a declaration's kin.
 pub struct Assets;
 
 impl AssetSource for Assets {
@@ -53,6 +53,8 @@ impl AssetSource for Assets {
             "git-pull-request", "git-pull-request-draft", "git-pull-request-closed", "git-merge", "message-square", "git-branch",
             "maximize-2", "minimize-2", "panel-right-close", "panel-bottom-close", "panel-right", "chevrons-up-down", "check-check",
             "sliders-horizontal", "list-checks", "flask-conical", "paperclip",
+            "hierarchy-o-up", "hierarchy-o-down", "hierarchy-o-both", "hierarchy-i-up", "hierarchy-i-down", "hierarchy-i-both",
+            "hierarchy-o-down-light", "hierarchy-o-both-light", "hierarchy-i-down-light", "hierarchy-i-both-light",
         );
         Ok(Some(ours.into()))
     }

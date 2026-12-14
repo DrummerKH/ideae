@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="13.6" height="11.6" viewBox="1.2 2.2 13.6 11.6">
+  <!-- A quarter quieter than drawn, beside the code. -->
+  <g opacity="0.75">
+    <circle cx="6" cy="8" r="4.05" fill="none" stroke="#54C47A" stroke-width="1.02"/>
+    <path d="M4.7 5.7h2.6M6 5.7v4.6m-1.3 0h2.6" fill="none" stroke="#54C47A" stroke-width="0.98" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M12 8V3.2m-2 2 2-2 2 2" fill="none" stroke="#E06464" stroke-width="1.02" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M12 8v4.8m-2-2 2 2 2-2" fill="none" stroke="#FFFFFF" stroke-width="1.02" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+</svg>

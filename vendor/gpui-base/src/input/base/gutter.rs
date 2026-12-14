@@ -6,7 +6,7 @@ use std::{ops::Range, rc::Rc};
 
 use gpui::{AnyView, App, Context, Hsla, Pixels, Point, SharedString, Window, px};
 
-use super::{InputBaseState, RopeExt as _, kind::InputModeKind};
+use super::{InputBaseState, Rope, RopeExt as _, kind::InputModeKind};
 
 /// Room between the notes and the line numbers.
 pub(super) const NOTE_GAP: Pixels = px(10.);
@@ -36,6 +36,17 @@ pub enum GutterEvent {
     Hover(Option<(usize, Point<Pixels>)>),
     Click(usize),
     Change(usize),
+    /// ideae patch (hierarchy-marks): a click on a declaration's mark of its hierarchy: the
+    /// row it was given at, which edits since may have moved.
+    Hierarchy(usize),
+}
+
+/// ideae patch (hierarchy-marks): a declaration's place among its kin, as an
+/// image drawn in its own colors: one for a dark theme, one for a light.
+#[derive(Clone, Debug)]
+pub struct HierarchyMark {
+    pub icon: SharedString,
+    pub light_icon: SharedString,
 }
 
 pub(super) type GutterListener = Rc<dyn Fn(&GutterEvent, &mut Window, &mut App)>;
@@ -56,6 +67,14 @@ pub(super) struct Gutter {
     pub(super) bookmark_icons: Option<(Rc<BookmarkIcons>, crate::input::LineDecorationCollection)>,
     /// Shown over a change's mark.
     pub(super) change_tooltip: Option<ChangeTooltip>,
+    /// ideae patch (hierarchy-marks): declarations' marks of their kin, by the offset of their
+    /// line's start, which edits move, with the row each was given at. In the
+    /// gutter icons' column, drawn with their click targets (element.rs), not
+    /// as line decorations, which take one color.
+    pub(super) hierarchy: Vec<(usize, HierarchyMark, usize)>,
+    /// ideae patch (hierarchy-marks): where they are drawn, as edits and bookmarks left them:
+    /// (row, the row given, the mark's place in `hierarchy`), by row.
+    pub(super) hierarchy_rows: Vec<(usize, usize, usize)>,
 }
 
 /// The bookmarked rows as line decorations: an icon in the gutter's icons column.
@@ -134,13 +153,62 @@ impl<M: InputModeKind> InputBaseState<M> {
         rows
     }
 
-    pub(super) fn move_bookmarks(&mut self, range: &Range<usize>, new_len: usize) {
+    pub(super) fn move_bookmarks(&mut self, range: &Range<usize>, new_len: usize, old: Option<&Rope>) {
         if let Some(offsets) = self.gutter.bookmarks.as_mut() {
             for offset in offsets.iter_mut() {
                 *offset = moved_offset(*offset, range, new_len);
             }
             self.bookmark_icons_follow();
         }
+        // ideae patch (hierarchy-marks): so do the marks of declarations' kin; one whose line was
+        // taken away whole (in `old`, the text before: from its start or the line above, to its end
+        // or past it) goes with it rather than onto the next line. One whose line's start was only
+        // retyped (an indent) stays.
+        if !self.gutter.hierarchy.is_empty() {
+            let line_gone = |offset: usize| {
+                old.is_some_and(|old| {
+                    let end = old.line_end_offset(old.offset_to_point(offset.min(old.len())).row);
+                    range.start <= offset && range.end >= end && (range.start < offset || range.end > end)
+                })
+            };
+            self.gutter.hierarchy.retain(|(offset, _, _)| !line_gone(*offset));
+            for (offset, _, _) in self.gutter.hierarchy.iter_mut() {
+                *offset = moved_offset(*offset, range, new_len);
+            }
+            self.hierarchy_follow();
+        }
+    }
+
+    /// ideae patch (hierarchy-marks): the rows the marks of declarations' kin are drawn at, from
+    /// where edits left them: one a row, the row given first; none where a
+    /// bookmark is, which is drawn there instead.
+    pub(super) fn hierarchy_follow(&mut self) {
+        let len = self.text.len();
+        let bookmarked = self.bookmark_rows();
+        let mut rows: Vec<(usize, usize, usize)> = self
+            .gutter
+            .hierarchy
+            .iter()
+            .enumerate()
+            .map(|(ix, (offset, _, given))| (self.text.offset_to_point((*offset).min(len)).row, *given, ix))
+            .filter(|(row, _, _)| bookmarked.binary_search(row).is_err())
+            .collect();
+        rows.sort_unstable();
+        rows.dedup_by_key(|(row, _, _)| *row);
+        self.gutter.hierarchy_rows = rows;
+    }
+
+    /// ideae patch (hierarchy-marks): how many declarations are marked, edits having taken none
+    /// away when as many as were set.
+    pub fn hierarchy_marks(&self) -> usize {
+        self.gutter.hierarchy.len()
+    }
+
+    /// ideae patch (hierarchy-marks): the marks drawn on `rows`: (row, the row given, the mark).
+    pub(super) fn hierarchy_on(&self, rows: Range<usize>) -> impl Iterator<Item = (usize, usize, &HierarchyMark)> {
+        let shown = &self.gutter.hierarchy_rows;
+        let from = shown.partition_point(|(row, _, _)| *row < rows.start);
+        shown[from..].iter().take_while(move |(row, _, _)| *row < rows.end).map(|&(row, given, ix)| (row, given, &self.gutter.hierarchy[ix].1))
     }
 
     /// The icons' rows, from where the bookmarks are now.
@@ -224,6 +292,17 @@ impl crate::input::EditorState {
             self.gutter.bookmark_icons = Some((icons, collection));
         }
         self.bookmark_icons_follow();
+        // ideae patch (hierarchy-marks): a bookmark is drawn in a mark's place.
+        self.hierarchy_follow();
+        cx.notify();
+    }
+
+    /// ideae patch (hierarchy-marks): marks these rows' declarations with their place among
+    /// their kin, in the gutter's icons column; none takes the column away.
+    pub fn set_hierarchy_marks(&mut self, marks: &[(usize, HierarchyMark)], cx: &mut Context<Self>) {
+        let lines = self.text.lines_len();
+        self.gutter.hierarchy = marks.iter().filter(|(row, _)| *row < lines).map(|(row, mark)| (self.text.line_start_offset(*row), mark.clone(), *row)).collect();
+        self.hierarchy_follow();
         cx.notify();
     }
 

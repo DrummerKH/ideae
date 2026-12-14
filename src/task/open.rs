@@ -268,6 +268,15 @@ impl TaskView {
             look,
             minimap: Default::default(),
             blame_hover: None,
+            kin: Default::default(),
+            kin_files: self.files_tree.shared_files.clone(),
+            kin_turn: self.files_tree.kin_turn.clone(),
+            kin_declarations: Vec::new(),
+            _kin: Task::ready(()),
+            kin_stop: Default::default(),
+            kin_due: false,
+            kin_shape: None,
+            kin_partial: false,
             lsp_status: SharedString::default(),
             lsp_ok: Some(false),
             lsp_client: None,
@@ -309,6 +318,11 @@ impl TaskView {
                         let hidden = f.task.upgrade().is_some_and(|t| !t.read(cx).visible);
                         if hidden && ticks % 8 != 0 {
                             return None;
+                        }
+                        // Kin read while it was reading the project: read whole once it is done.
+                        if f.kin_partial && f.lsp_client.as_ref().is_some_and(|c| !c.reading(&f.path)) {
+                            f.kin_partial = false;
+                            f.read_kin(Duration::ZERO, true, cx);
                         }
                         f.show_problems(cx);
                         Some(f.lsp_client.as_ref().map(|c| (c.busy_for(&f.path), c.problem())))
@@ -572,6 +586,11 @@ impl TaskView {
                 match found {
                     Err(reason) if reason == crate::lsp_share::STOPPED => {}
                     Err(reason) => file.update(cx, |f, cx| {
+                        // Its kin by a search, the server's to tell it being none;
+                        // one asleep tells them when it wakes.
+                        if reason != ASLEEP {
+                            f.read_kin(Duration::ZERO, true, cx);
+                        }
                         f.lsp_ok = Some(false);
                         f.lsp_status = reason.into();
                         cx.notify();
@@ -614,6 +633,8 @@ impl TaskView {
                 f.lsp_ok = Some(ok);
                 f.lsp_unlicensed = unlicensed;
                 f.lsp_status = status.into();
+                // The server open on it: its kin, which it tells.
+                f.read_kin(Duration::ZERO, true, cx);
                 cx.notify();
             });
         })

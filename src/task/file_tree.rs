@@ -911,6 +911,8 @@ pub(super) struct Tree {
     pub(super) tree_stale: bool,
     /// The same list for definition lookups running off the UI thread.
     pub(super) shared_files: Arc<std::sync::RwLock<Arc<Vec<String>>>>,
+    /// One read of its open files' kin at a time (`FileView::read_kin`).
+    pub(super) kin_turn: Arc<std::sync::Mutex<()>>,
     pub(super) expanded: HashSet<SharedString>,
     /// The tree's colors: what git says of each changed file and folder.
     pub(super) tree_marks: Rc<HashMap<String, Mark>>,
