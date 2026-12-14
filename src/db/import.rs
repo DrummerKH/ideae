@@ -128,6 +128,9 @@ fn connections(sources: HashMap<String, Source>, hops: &HashMap<String, SshHop>)
                 tls: Default::default(),
                 color: None,
                 production: false,
+                agents: false,
+                mask: None,
+                masked_columns: None,
             })
         })
         .collect();

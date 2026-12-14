@@ -152,6 +152,23 @@ pub struct Connection {
     /// Production: nothing runs on it until unlocked (`guard`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub production: bool,
+    /// Agents may ask to run a statement that reads on it, each shown to the user first (`for_agents`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub agents: bool,
+    /// Its personal data masked in what agents are told of it (`mask`): as the user said, or as its profile has
+    /// it ([`Connection::masks`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mask: Option<bool>,
+    /// The columns masked whole, where not those of `mask::PERSONAL`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub masked_columns: Option<Vec<String>>,
+}
+
+impl Connection {
+    /// Whether agents are told its personal data masked: on production unless the user said otherwise.
+    pub fn masks(&self) -> bool {
+        self.mask.unwrap_or(self.production)
+    }
 }
 
 /// The marks a connection can have: name and hue.
@@ -433,6 +450,9 @@ mod tests {
                 tls: Tls { mode: TlsMode::Verify, ca: Some("/keys/ca.pem".into()) },
                 color: Some(0),
                 production: false,
+                agents: false,
+                mask: None,
+                masked_columns: None,
             }],
             bastions: vec![Bastion { id: "b1".into(), name: "Main".into(), hop: SshHop { host: "bastion.example".into(), port: 22, user: "me".into(), key: Some("/keys/id".into()) } }],
             files: vec![FileChoice { path: "/work/a.sql".into(), connection: "a1".into(), database: Some("app".into()) }],

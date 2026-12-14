@@ -185,7 +185,7 @@ opt-level = 1
 #   input-color: a field's text is not muted with its row (input/input.rs).
 #   re-exports: gpui-base's patched APIs, re-exported (input/mod.rs, lib.rs).
 #   root: dialogs_watch (a dialog up, told while an action dispatches), WindowFontFeatures for
-#     the whole window (root.rs, lib.rs).
+#     the whole window, has_dialog (one dialog still up, by its id) (root.rs, window_ext.rs, lib.rs).
 #   app-menu-bar: menus asked of a source as each opens, behind a ☰ while collapsed, not
 #     refocusing away from a dialog, a window without the root (menu/app_menu_bar.rs, menu/mod.rs).
 #   context-menu-open: any_open, whether a context menu is up, counted by each menu's set_open

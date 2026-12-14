@@ -34,10 +34,7 @@ pub fn production_gate(then: Then, window: &mut Window, cx: &mut App) {
             .footer(h_flex().justify_end().gap_2().child(Button::new("prod-unlock-cancel").primary().label("Cancel").on_click(|_, window, cx| window.close_dialog(cx))).child(
                 Button::new("prod-unlock").danger().label("Unlock production").on_click(move |_, window, cx| {
                     window.close_dialog(cx);
-                    guard::unlock();
-                    relock_later(cx);
-                    super::reload_locked(cx);
-                    cx.refresh_windows();
+                    unlock_production(cx);
                     // After the question is gone: what runs may ask its own.
                     let (then, handle) = (then.clone(), window.window_handle());
                     cx.defer(move |cx| {
@@ -46,6 +43,14 @@ pub fn production_gate(then: Then, window: &mut Window, cx: &mut App) {
                 }),
             ))
     });
+}
+
+/// Production unlocked now, as its question's Unlock does: for its minutes, every window told.
+pub fn unlock_production(cx: &mut App) {
+    guard::unlock();
+    relock_later(cx);
+    super::reload_locked(cx);
+    cx.refresh_windows();
 }
 
 /// When the unlocked time is up, every window shows production locked. The

@@ -96,8 +96,112 @@ runs. A production connection is changed, made a development one, overwritten by
 import or removed only while unlocked.
 
 It keeps a statement from going to production by mistake, yours or of a file left
-open; an agent has no way to run a statement through the app or to answer the
-question. It is no secret: the connection's password is in the keyring like any other.
+open; an agent cannot unlock it nor answer its question (it can only ask you to run a
+statement, below). It is no secret: the connection's password is in the keyring like
+any other.
+
+## Agents
+
+A connection's **Agents** is **Not allowed** (as it comes) or **May ask**. Then a task's
+agent, through ideae's MCP server, sees the connections that may be asked for
+(`databases`: name, kind, default database, whether production, whether masked; no address, no login)
+and asks you to run one statement on one of them, or on several at once — tenants, as
+connections or databases of one (`run_sql`, at most 20): a statement that reads
+(SELECT, WITH, SHOW, EXPLAIN, DESCRIBE), one at a time. Refused before you are asked: one
+that changes data or writes somewhere, at any depth (a `DELETE` in a `WITH`, `FOR UPDATE`,
+`EXPLAIN ANALYZE` of a write, `SELECT … INTO`); one that calls a function that does more
+than read (ends sessions, reaches another server or the server's files, takes a lock that
+outlives it: `dblink`, `pg_terminate_backend`, `pg_read_file`, `lo_import`, `LOAD_FILE`,
+`GET_LOCK`…, by name and by family: `pg_ls_…`, `pg_logical_…`, `lo_…`); a locking read
+(`FOR SHARE`); and whatever a server could read as more than one statement or otherwise than
+ideae reads it — a `;` anywhere but at its end, a backslash before a quote, a `\r` alone, a
+control or invisible character, MySQL's and MariaDB's `/*! … */` and `/*M! … */`, Postgres's
+`$$ … $$` and `U&"…"` (write `chr(59)` for a `;` in a string). No list of functions is whole,
+and on MySQL a statement of another kind commits before it runs: the wall is the connection's
+login, which for agents had best only read (on Postgres a role with `pg_read_all_data`, on
+MySQL a user with `SELECT` alone). The
+question comes up when the task is in view, with where it is to run — its connection as it
+is now, its server's address too — and the statement exactly as it runs, **Run** or
+**Decline**; of several, each has a box to leave it out (**Run on 3 of 4**). Until then the
+task waits in Needs you, and you are told (while presenting, at its end); the same query
+asked again takes its waiting place, another is refused until it is answered. Run, it
+goes to each in turn on a connection of its own in a read-only transaction rolled back
+after, stopped after two minutes, and the agent gets the first 200 rows of each, a line
+each, long values cut, in a block per target with its error if it failed — an error on the
+way there without its addresses and logins. On a locked production, Run unlocks production
+first, as Unlock production does, for its minutes, then runs. Pausing or closing the task
+answers a waiting question so and closes it, and stops its running queries where they are
+(the server's own limit of two minutes stands too: MySQL's and MariaDB's, Postgres's). The tools are listed
+to every agent: one at work sees a connection as soon as it is opened to agents (one started
+before ideae had these tools, once restarted). Names are told apart by the agent as written,
+so two connections open to agents under one name are refused until one is renamed. Redis is
+not open to agents: its form has no Agents.
+
+What an agent is told goes on to its model's servers. So a connection open to agents has
+**Personal data**: **Masked** (production's own, unless you say otherwise) or **As it is**
+(the others'). Masking keeps a person's data from going there by the way, in queries as
+they are written; it is no wall against an agent set on getting round it (a function over a
+column, an encoding), which you see in the statement before you run it.
+
+Masked, a column of a person's data is told whole as `MASKED:` and a token, by the table's
+column it reads or the name the query gives it (an alias does not hide it). **Masked
+columns** lists them: names or patterns with `*`, case and `_` aside (`first_name`,
+`firstName`), at first names of people and parties, emails, phones, birth dates,
+addresses, documents, IBANs, cards' numbers, IP addresses, passwords and tokens, and ISO
+20022's elements of a party (`Nm`, `PstlAdr`, `CtctDtls`, `PrvtId`, `DbtrAcct`,
+`CdtrAcct`…); and its server's own tables that hold values of others or passwords: on
+Postgres `pg_stats`' values, on MySQL `COLUMN_STATISTICS`' histograms and `mysql.user`'s
+`authentication_string`. Left as it comes, the list is its kind's, and follows the
+connection made another kind; once changed it is yours. A server's lists of its own
+sessions (`client_addr`, `Host`) are its clients' machines, no person's, and told as they
+are. A name that ends as a key, a time, a flag or a kind
+(`address_id`, `email_verified_at`, `phone_verified`, `token_type`) is not masked by a
+pattern that does not end so too (a word of the name: `email_account` is masked).
+`table.column` is one table's, of any schema or database; `schema.table.column` one schema's
+(Postgres) or database's (MySQL) — Postgres tells no schema of a table in its search path, so
+there it masks one of any schema, and leaves one out (`!`) only where the schema is told;
+`!table.column` leaves one out (`!currencies.name`). A column of an expression is masked
+whole where its own item of the list names a person's column (`first_name || ' ' ||
+last_name AS client`, `payload->>'firstName'`, `phone::bigint`), unless it counts or
+measures as a whole (`count(email)`, not `substr(iban, 1, length(iban) - 4)`, nor `sum` or
+`avg`, which of one row are its value) or is a flag (`email IS NULL`); a status or a time of
+a query that only filters by an email is told as it is. Where its item is not its own — the
+list has a `*`, or the column comes through a CTE, a subquery or another branch of a `UNION`
+— and the statement names a person's column, it is masked unless it is no person's: a status
+(a word in capitals with `_` or a digit, or a common one: `COMPLETED`, `PENDING`…; a word in
+capitals alone could be a name), a time of a day (midnight is a date's), an amount, a uuid, a
+count of up to six digits (a date alone and longer digits are masked). A
+plan (EXPLAIN) is told as it is, and so is SHOW but for another session's statement; a
+table's row whole (`SELECT c FROM clients c`) is masked; other numbers as they are (an id is
+no card); bytes whole. A view's column reads as the view's own, on Postgres
+even a column it only renames: name it in the list if it holds a person's data.
+
+The same names mask, in any text: what is under such a key in JSON (escaped in a string of
+other JSON too, a Python dict, a Ruby hash), the text of such an element in XML and of all
+within it (escaped as `&lt;Nm&gt;` or `\u003cNm\u003e` too), and the value after it in
+`key=value` or `key: value` (a form's body, a query string, a log's line to its end or its
+next key, `c.name = 'O''Brien'`). JSON and XML are read as they come, inside other text and
+cut short too, and XML in JSON with its slashes escaped (`<\/Nm>`). Anywhere, an email (`%40`
+too, any script), an IBAN (mod 97 checked), a card's number (Luhn checked) and a phone
+written with its `+` are masked. Another session's statement (`pg_stat_activity.query`,
+`SHOW PROCESSLIST`'s `Info`, read through `left(query, 200)` or a CTE too) keeps its words
+and Postgres's quoted names, its quoted values masked but for a status, a uuid, a long hex,
+an amount and a time of a day, as above — a date alone could be a birth; a
+server's error keeps the names it quotes, the value it quotes masked, and names no login or
+machine.
+
+A token is a keyed hash of the value, the same for the same value (an email's case aside):
+rows can still be told apart and matched, but the key stays on this machine (`mask.key`
+next to the state; one that cannot be read is never replaced, and nothing masked runs until
+it can), so a guess hashed elsewhere matches nothing. An agent can still have a
+value of its own told as a token (`SELECT 'Ann' AS first_name`) and so learn what a token of
+few values (a name, a birth date) stands for. An IBAN keeps its country and check digits
+(`LT12-MASKED:…`), a card its first six and last four digits. A token cannot be used in a
+statement: an agent filters and joins by ids. A query waiting for you runs with its
+connection as it is when you press Run (masked if it was when the agent asked; not at all if
+it was made another kind since), and the question shows it so. Changing masking on production, as any change of
+production, asks to unlock first. Masking an answer of 200 rows takes a millisecond; one of
+200 payloads of 90 KB a fraction of a second, off the window's thread.
 
 A connection is direct, or goes through a **bastion**, set up once and chosen for
 as many connections as go through it. A bastion is reached with your own `ssh`: its

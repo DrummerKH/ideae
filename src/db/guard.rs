@@ -124,6 +124,9 @@ mod tests {
             tls: Default::default(),
             color: None,
             production,
+            agents: false,
+            mask: None,
+            masked_columns: None,
         };
         lock();
         assert_eq!(may_run(&connection(true)), Err(LOCKED.into()));

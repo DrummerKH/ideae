@@ -102,6 +102,12 @@ fn statements_and_names() {
         db::statement::with_parameters(head, db::config::Driver::MySql, |_| Some("значение 🎉".into()));
         db::schema::suggest(&schema, head, TEXT);
         let _ = db::schema::name_at(Some(&schema), TEXT, end);
+        // What an agent asks to run, and a value told to it, of any script, cut anywhere.
+        let _ = db::for_agents::reading_statement(head, db::config::Driver::Postgres);
+        let _ = db::for_agents::cell_text(head);
+        let _ = (db::for_agents::reading_statement(head, db::config::Driver::MySql), db::for_agents::select_items(head), db::for_agents::counts(head));
+        let _ = (db::for_agents::whole_word_replaced(head, "é1", "…"), db::for_agents::ipv4_replaced(&format!("{head}10.0.0.1")));
+        let _ = db::mask::Masker::new(b"k", &[]).text(&format!("name:{head}"));
     }
     let statements = db::statement::split(TEXT);
     for at in all {
@@ -402,6 +408,26 @@ fn a_place_s_range_counted_in_utf16() {
                 for range in &ranges {
                     whole(&text, range);
                 }
+            }
+        }
+    }
+}
+
+#[test]
+fn personal_data_masked_in_any_text() {
+    let m = db::mask::Masker::new(b"k", &db::mask::columns_of(db::config::Driver::Postgres, None));
+    let _ = (m.whole(TEXT), m.text(TEXT), m.masks_column(TEXT, Some(&db::backend::ColumnSource { database: None, table: TEXT.into(), column: "имя_e\u{301}".into() })), m.names_a_person(TEXT), m.statement(TEXT, db::config::Driver::MySql), m.error(TEXT));
+    for at in places(TEXT) {
+        let (before, after) = (TEXT.get(..at).unwrap_or(""), TEXT.get(at..).unwrap_or(""));
+        for shape in ["ann@example.com", "LT12 1000 0111 0100 1000", "4111 1111 1111 1111", "@", "LT12 ", "4111-", "{\"email\": ", "\"name\":\"Ann", "<Nm>Ann", "</Nm>", "<", "name=Ann", "name = '"] {
+            let told = m.text(&format!("{before}{shape}{after}"));
+            if shape.contains('.') {
+                assert!(!told.contains("ann@example.com"), "{told}");
+            }
+            // A key is whole after a space, outside a string of the text (after a letter `name=` is another key).
+            let apart = before.is_empty() || (before.ends_with([' ', '\n']) && before.matches('"').count() % 2 == 0);
+            if shape.contains("Ann") && (shape.starts_with('<') || apart) {
+                assert!(!told.contains("Ann"), "{shape}: {told}");
             }
         }
     }

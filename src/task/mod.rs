@@ -117,6 +117,7 @@ mod session;
 mod change_tree;
 mod services;
 mod db_panel;
+mod db_ask;
 mod auto;
 mod pr;
 mod replace;
@@ -156,8 +157,9 @@ pub use preview::{CycleLook, PREVIEW_CONTEXT};
 pub use http::{HTTP_INPUT_CONTEXT, RunAllRequests, RunRequest};
 pub use sql::{RunFile, RunStatement, SQL_INPUT_CONTEXT, SqlDefinition, StopStatement};
 pub use sql_dialog::{bastion_dialog, connection_dialog, import_dialog};
-pub use sql_guard::{lock_now, production_gate};
+pub use sql_guard::{lock_now, production_gate, unlock_production};
 pub use db_panel::{forget_in_panel, reload_locked};
+pub use db_ask::DbAsk;
 pub use git_ui::GitCommand;
 pub use bookmarks::{NextBookmark, PrevBookmark, ShowBookmarks, ToggleBookmark};
 use change_tree::*;
@@ -619,6 +621,10 @@ pub struct TaskView {
     /// What the task is called in the list, told by the workspace as it draws the task: the agent's head says
     /// that, not what the agent's terminal calls itself.
     pub list_title: std::cell::RefCell<SharedString>,
+    /// A query its agent asks to have run, waiting for the user (`db_ask.rs`).
+    db_ask: Option<DbAsk>,
+    /// The queries it runs for its agents, each stopped where it is by its flag: the task ends (`db_ask.rs`).
+    db_stops: Vec<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     /// Wakes the refresh loop: file events, actions, the fallback tick.
     refresh_tx: async_channel::Sender<()>,
     /// The branch "Branch vs …" compares with, when picked by hand; shared
@@ -846,6 +852,8 @@ impl TaskView {
             commit_input,
             context_fill: 0.,
             list_title: Default::default(),
+            db_ask: None,
+            db_stops: Vec::new(),
             narrow: false,
             side_over: false,
             tabs_placed: false,
@@ -1831,6 +1839,8 @@ impl TaskView {
 
 impl Render for TaskView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // In view: a query its agent asks for is put to the user now.
+        self.show_db_ask(window, cx);
         self.side_has_focus.set(self.side_focus.is_focused(window) || self.peek_focus.is_focused(window));
         self.settle_side(cx);
         if !std::mem::replace(&mut self.tabs_placed, true) {

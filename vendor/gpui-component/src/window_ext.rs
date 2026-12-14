@@ -108,6 +108,9 @@ pub trait WindowExt: Sized {
     /// accepts no input and will unmount when the transition finishes.
     fn has_active_dialog(&mut self, cx: &mut App) -> bool;
 
+    /// ideae patch (root): whether the Dialog `id` is still up (not closing), whatever opened or closed others since.
+    fn has_dialog(&mut self, id: DialogId, cx: &mut App) -> bool;
+
     /// Closes the last active Dialog.
     fn close_dialog(&mut self, cx: &mut App);
 
@@ -203,6 +206,11 @@ impl WindowExt for Window {
             .active_dialogs
             .iter()
             .any(|dialog| !dialog.closing)
+    }
+
+    #[inline]
+    fn has_dialog(&mut self, id: DialogId, cx: &mut App) -> bool {
+        WindowState::read(self, cx).has_dialog(id)
     }
 
     #[inline]

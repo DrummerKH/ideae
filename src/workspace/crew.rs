@@ -253,16 +253,28 @@ impl Workspace {
     /// declined when you get to it; nothing comes over what you do.
     fn propose_task(&mut self, parent: &Path, title: &str, window: &mut Window, cx: &mut Context<Self>) {
         let by = self.entry(parent).map(|t| t.label()).unwrap_or_default();
-        let told = format!("The agent of {by} asks to start a task: {title}. It waits in Needs you.");
+        self.tell_waiting(parent, "A task proposed", format!("The agent of {by} asks to start a task: {title}. It waits in Needs you."), false, window, cx);
+    }
+
+    /// Told that what a task's agent asks waits in Needs you: in the window by a notice (none where the task is in
+    /// view and `shows_itself` there), out of it by the system's; nothing while presenting without the task, all of
+    /// that at the end.
+    pub(super) fn tell_waiting(&mut self, root: &Path, title: &'static str, told: String, shows_itself: bool, window: &mut Window, cx: &mut Context<Self>) {
+        cx.notify();
+        if self.find(root).is_some_and(|(pi, ti)| !self.shows(pi, ti)) {
+            self.hold_notice(root);
+            return;
+        }
         if window.is_window_active() {
-            window.push_notification(Notification::info(told).title("A task proposed"), cx);
+            if !(shows_itself && self.active.as_deref() == Some(root)) {
+                window.push_notification(Notification::info(told).title(title), cx);
+            }
         } else if state::settings().notifications {
-            let (tx, path) = (self.open_task_tx.clone(), parent.to_path_buf());
-            crate::desktop::notify_with("A task proposed", &told, move || {
+            let (tx, path) = (self.open_task_tx.clone(), root.to_path_buf());
+            crate::desktop::notify_with(title, &told, move || {
                 let _ = tx.send_blocking((path, None));
             });
         }
-        cx.notify();
     }
 
     /// Tasks proposed by agents, waiting for an answer: id, whose agent,
