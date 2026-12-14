@@ -8,18 +8,20 @@ set -e
 cd "$(dirname "$0")/.."
 target=aarch64-apple-darwin
 dir=target/mac
+log=$(mktemp)
+trap 'rm -f "$log"' EXIT
 for attempt in 1 2 3; do
-  if cargo-zigbuild check --target "$target" --target-dir "$dir" "$@"; then
+  if cargo-zigbuild check --target "$target" --target-dir "$dir" "$@" 2>&1 | tee "$log"; [ "${PIPESTATUS[0]}" = 0 ]; then
     exit 0
   fi
-  # A fresh target dir has no out dirs yet: the first run makes them.
-  created=0
-  for out in "$dir/$target"/debug/build/gpui-*-apple-*/out; do
-    [ -d "$out" ] || continue
-    [ -f "$out/stitched_shaders.metal" ] && continue
-    touch "$out/stitched_shaders.metal"
-    created=1
-  done
-  [ "$created" = 1 ] || exit 1
+  # The placeholders the compiler could not read, wherever cargo lays out
+  # its build scripts' out dirs: a fresh target dir has none yet, the first
+  # run makes them.
+  missing=$(grep -o "couldn't read \`[^\`]*\.metal\`" "$log" | cut -d'`' -f2 | sort -u)
+  [ -n "$missing" ] || exit 1
+  while IFS= read -r file; do
+    mkdir -p "$(dirname "$file")"
+    touch "$file"
+  done <<< "$missing"
 done
 exit 1

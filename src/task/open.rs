@@ -270,6 +270,8 @@ impl TaskView {
             blame_hover: None,
             kin: Default::default(),
             kin_files: self.files_tree.shared_files.clone(),
+            kin_turn: self.files_tree.kin_turn.clone(),
+            kin_declarations: Vec::new(),
             _kin: Task::ready(()),
             kin_stop: Default::default(),
             kin_due: false,

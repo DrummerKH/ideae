@@ -101,6 +101,7 @@ struct Entry {
     line: u32,
     end: u32,
     private: bool,
+    is_abstract: bool,
 }
 
 /// What is declared in a file, nested as in the source, with its regions.
@@ -114,6 +115,7 @@ pub(super) fn outline(path: &std::path::Path, text: &str) -> Vec<OutlineItem> {
         line: region.line as u32,
         end: region.end_line as u32,
         private: false,
+        is_abstract: false,
     }));
     nest(entries)
 }
@@ -156,7 +158,7 @@ fn nest(mut entries: Vec<Entry>) -> Vec<OutlineItem> {
             }
             let depth = open.len();
             open.push(entry.bytes.clone());
-            OutlineItem { depth, kind: entry.kind, name: entry.name, line: entry.line, end: entry.end, private: entry.private }
+            OutlineItem { depth, kind: entry.kind, name: entry.name, line: entry.line, end: entry.end, private: entry.private, is_abstract: entry.is_abstract }
         })
         .collect()
 }
@@ -192,6 +194,7 @@ fn declarations(language: &'static str, text: &str) -> Vec<Entry> {
         }
         let entry = Entry {
             private: is_private(language, node, &name, text),
+            is_abstract: is_abstract(node, first.start_byte(), text),
             kind,
             name,
             bytes: node.byte_range(),
@@ -232,7 +235,7 @@ fn sql_statements(text: &str) -> Vec<Entry> {
             counted = range.start;
             let sql = text.get(range.clone())?;
             let (kind, name) = sql_label(sql)?;
-            Some(Entry { kind, name, line, end: line + sql.matches('\n').count() as u32, bytes: range, private: false })
+            Some(Entry { kind, name, line, end: line + sql.matches('\n').count() as u32, bytes: range, private: false, is_abstract: false })
         })
         .collect()
 }
@@ -304,6 +307,32 @@ fn is_private(language: &str, node: Node, name: &str, text: &str) -> bool {
         "elixir" => text.get(node.byte_range()).is_some_and(|code| code.starts_with("defp")),
         _ => says("private") || name.starts_with('#'),
     }
+}
+
+/// Whether a declaration says it is abstract, read from the syntax tree: the
+/// keyword `abstract` before its name (a modifier, whatever the grammar calls
+/// it), C++'s `= 0`, or Python's `@abstractmethod`. Not a word of its line:
+/// a comment, a string or a parameter (`$abstract`) is no keyword.
+fn is_abstract(node: Node, name_at: usize, text: &str) -> bool {
+    fn says(node: Node, before: usize) -> bool {
+        let mut cursor = node.walk();
+        node.children(&mut cursor)
+            .take_while(|child| child.start_byte() < before)
+            .any(|child| child.kind() == "abstract" || (child.child_count() > 0 && says(child, before)))
+    }
+    let mut cursor = node.walk();
+    // C++'s `= 0`: a clause of its own after a method's definition, a value of its declaration.
+    let pure_virtual = node.children(&mut cursor).any(|child| child.kind() == "pure_virtual_clause")
+        || (node.child_by_field_name("declarator").is_some_and(|d| d.kind() == "function_declarator")
+            && node.child_by_field_name("default_value").and_then(|v| text.get(v.byte_range())) == Some("0"));
+    let decorated = node.parent().filter(|up| up.kind() == "decorated_definition").is_some_and(|up| {
+        let mut cursor = up.walk();
+        up.children(&mut cursor)
+            .filter(|child| child.kind() == "decorator")
+            .filter_map(|decorator| text.get(decorator.byte_range()))
+            .any(|decorator| decorator.trim_end().rsplit(['.', '@', ' ']).next() == Some("abstractmethod"))
+    });
+    says(node, name_at) || pure_virtual || decorated
 }
 
 #[cfg(test)]

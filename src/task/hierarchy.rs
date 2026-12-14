@@ -33,9 +33,11 @@ pub(super) struct Kin {
 }
 
 /// What a read of a file's kin gives: the shape of its declarations (their kinds, names, heads and members, not
-/// where they are), and their kin unless that shape is the one already read.
+/// where they are), the lines of those declarations in the shape's order, and their kin unless that shape is the
+/// one already read: then the places in the file itself follow its declarations from the lines read before to these.
 pub(super) struct Found {
     pub shape: u64,
+    pub declarations: Vec<u32>,
     pub kin: Option<HashMap<u32, Kin>>,
 }
 
@@ -48,14 +50,6 @@ fn is_abstract_type(kind: &str) -> bool {
 /// `impl` blocks) are no kin.
 fn is_extended(kind: &str) -> bool {
     matches!(kind, "class" | "interface" | "trait" | "protocol")
-}
-
-/// Whether the declaration at `line` says it is abstract: `abstract` on its line, or Python's `@abstractmethod`
-/// above it.
-fn abstract_at(lines: &[impl AsRef<str>], line: u32) -> bool {
-    let says = |line: usize, word: &str| lines.get(line).is_some_and(|l| l.as_ref().split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| w == word));
-    let line = line as usize;
-    says(line, "abstract") || line.checked_sub(1).is_some_and(|above| says(above, "abstractmethod"))
 }
 
 /// The gutter's icons of a declaration's kin, for a dark theme and a light one: a ring (`o`), or an I (`i`) where
@@ -140,29 +134,34 @@ pub(super) fn find(root: &Path, path: &Path, text: &str, client: Option<&lsp::Ls
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or_default();
     // An enum's `:` is its values' type in these languages, not a parent.
     let enum_colon_is_type = matches!(ext, "php" | "cs" | "c" | "cc" | "cpp" | "cxx" | "h" | "hh" | "hpp" | "hxx");
-    let heads: Vec<(usize, Option<(u32, u32)>, Vec<(String, u32, u32)>)> = items
+    // The types whose name is found in their head: those that can have kin.
+    let heads: Vec<(usize, (u32, u32), Vec<(String, u32, u32)>)> = items
         .iter()
         .enumerate()
         .filter(|(_, item)| is_type(&item.kind))
-        .map(|(ix, ty)| {
-            let at = name_at(&lines, ty);
+        .filter_map(|(ix, ty)| {
+            let (line, col) = name_at(&lines, ty)?;
             let colon = ty.kind != "enum" || !enum_colon_is_type;
-            let parents = at.map_or_else(Vec::new, |(line, col)| parent_names(&lines, (line, col + ty.name.chars().count() as u32), ty.end, python, colon));
-            (ix, at, parents)
+            Some((ix, (line, col), parent_names(&lines, (line, col + ty.name.chars().count() as u32), ty.end, python, colon)))
         })
         .collect();
+    let mut declarations = Vec::new();
     let shape = {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         for (ix, _, parents) in &heads {
             let ty = &items[*ix];
             (&ty.kind, &ty.name).hash(&mut hasher);
+            declarations.push(ty.line);
             parents.iter().map(|(name, _, _)| name).for_each(|name| name.hash(&mut hasher));
-            members_of(&items, *ix, python).iter().for_each(|m| (&m.kind, &m.name, abstract_at(&lines, m.line)).hash(&mut hasher));
+            for member in members_of(&items, *ix, python) {
+                (&member.kind, &member.name, member.is_abstract).hash(&mut hasher);
+                declarations.push(member.line);
+            }
         }
         hasher.finish()
     };
     if known == Some(shape) {
-        return Found { shape, kin: None };
+        return Found { shape, declarations, kin: None };
     }
     let uri = lsp::path_to_uri(path);
     let asks = |provider: &str| client.filter(|c| c.supports(provider));
@@ -172,35 +171,69 @@ pub(super) fn find(root: &Path, path: &Path, text: &str, client: Option<&lsp::Ls
         let exts: Vec<&str> = globs.split(',').filter_map(|g| g.strip_prefix("*.")).collect();
         files.iter().map(String::as_str).filter(|f| Path::new(f).extension().and_then(|e| e.to_str()).is_some_and(|e| exts.contains(&e))).collect()
     };
+    // Below each type: what extends or implements it; the server's answer, else (none, or an error) one search for
+    // all the types it did not answer.
+    let mut below: HashMap<usize, Vec<(PathBuf, u32)>> = HashMap::new();
+    let mut unanswered = Vec::new();
+    for (ix, (line, col), _) in &heads {
+        if stop.load(Ordering::Relaxed) {
+            break;
+        }
+        if !is_extended(&items[*ix].kind) {
+            continue;
+        }
+        let at_name = lsp_types::Position { line: *line, character: *col };
+        match asks("implementationProvider").and_then(|client| client.implementation(&uri, at_name).ok()) {
+            Some(places) => {
+                below.insert(*ix, places.into_iter().filter_map(|l| Some((lsp::uri_to_path(l.uri.as_str())?, l.range.start.line))).collect());
+            }
+            None => unanswered.push(*ix),
+        }
+    }
+    let searched = implementing_by_search(root, &unanswered.iter().map(|ix| items[*ix].name.as_str()).collect::<Vec<_>>(), language.clone(), stop);
+    for ix in unanswered {
+        below.insert(ix, searched.get(&items[ix].name).cloned().unwrap_or_default());
+    }
+    // Above: the names its head gives, where they are declared; where the server does not say, a type of this file,
+    // a file of that name (its type of that name, else its first), else one search for the declarations of all those
+    // left.
+    let mut above: HashMap<usize, Vec<(PathBuf, u32, Option<String>)>> = HashMap::new();
+    let mut unfound: Vec<(usize, &str)> = Vec::new();
+    for (ix, _, parents) in &heads {
+        for (parent, line, col) in parents {
+            if stop.load(Ordering::Relaxed) {
+                break;
+            }
+            let name = short(parent);
+            // Declared in this file, another type than the one it is a parent of.
+            let here = || heads.iter().map(|(other, _, _)| &items[*other]).find(|other| other.name == name && other.line != items[*ix].line);
+            match asks("definitionProvider").and_then(|c| c.definition(&uri, lsp_types::Position { line: *line, character: *col }).ok()) {
+                Some(places) => above.entry(*ix).or_default().extend(places.into_iter().filter_map(|l| Some((lsp::uri_to_path(l.target_uri.as_str())?, l.target_selection_range.start.line, None)))),
+                None => match (here(), named_file(root, path, &of_language, name)) {
+                    (Some(other), _) => above.entry(*ix).or_default().push((path.to_path_buf(), other.line, Some(name.to_string()))),
+                    (None, Some(file)) => above.entry(*ix).or_default().push((file, 0, Some(name.to_string()))),
+                    (None, None) => unfound.push((*ix, name)),
+                },
+            }
+        }
+    }
+    let declared = declared(root, path, &unfound.iter().map(|(_, name)| *name).collect::<Vec<_>>(), language, stop);
+    for (ix, name) in unfound {
+        if let Some((at, line)) = declared.get(name) {
+            above.entry(ix).or_default().push((at.clone(), *line, Some(name.to_string())));
+        }
+    }
+    // This file as it is here, not as it was saved: its places' lines are those of its declarations above.
     let mut read: HashMap<PathBuf, Option<Outlined>> = HashMap::new();
+    read.insert(path.to_path_buf(), Some(Outlined { lines: lines.iter().map(|l| l.to_string()).collect(), items: items.clone() }));
     let mut found: HashMap<u32, Kin> = HashMap::new();
-    for (ix, at_name, parents) in heads {
+    for (ix, _, _) in heads {
         if stop.load(Ordering::Relaxed) {
             break;
         }
         let ty = &items[ix];
-        let Some((name_line, name_col)) = at_name else { continue };
-        let at_name = lsp_types::Position { line: name_line, character: name_col };
-        // Below: what extends or implements it; the server's answer, else (none, or an error) a search.
-        let below: Vec<(PathBuf, u32)> = match is_extended(&ty.kind) {
-            false => Vec::new(),
-            true => match asks("implementationProvider").and_then(|client| client.implementation(&uri, at_name).ok()) {
-                Some(places) => places.into_iter().filter_map(|l| Some((lsp::uri_to_path(l.uri.as_str())?, l.range.start.line))).collect(),
-                None => implementing_by_search(root, &ty.name, language.clone(), stop),
-            },
-        };
-        // Above: the names its head gives, where they are declared; by name, a file of that name (its type of that
-        // name, else its first) or a declaration found.
-        let mut above: Vec<(PathBuf, u32, Option<&str>)> = Vec::new();
-        for (parent, line, col) in &parents {
-            if stop.load(Ordering::Relaxed) {
-                break;
-            }
-            match asks("definitionProvider").and_then(|c| c.definition(&uri, lsp_types::Position { line: *line, character: *col }).ok()) {
-                Some(places) => above.extend(places.into_iter().filter_map(|l| Some((lsp::uri_to_path(l.target_uri.as_str())?, l.target_selection_range.start.line, None)))),
-                None => above.extend(declared(root, path, &of_language, short(parent), language.clone(), stop).into_iter().map(|(at, line)| (at, line, Some(short(parent))))),
-            }
-        }
+        let below = below.remove(&ix).unwrap_or_default();
+        let above = above.remove(&ix).unwrap_or_default();
         let hit = |read: &mut HashMap<PathBuf, Option<Outlined>>, at: &Path, line: u32| -> Option<Hit> {
             let file = read.entry(at.to_path_buf()).or_insert_with(|| read_file(at)).as_ref()?;
             let (text, _) = super::places::place_in_line(file.lines.get(line as usize)?, 0..0);
@@ -212,9 +245,10 @@ pub(super) fn find(root: &Path, path: &Path, text: &str, client: Option<&lsp::Ls
             let python = at.extension().is_some_and(|e| e == "py" || e == "pyi");
             let ty = &file.items[ix];
             Some(TypeThere {
-                line: if ty.line <= line { line } else { ty.line },
+                // In this file the type's own line: one of its declarations, which an edit of the same shape moves.
+                line: if ty.line <= line && at != path { line } else { ty.line },
                 type_line: ty.line,
-                members: members_of(&file.items, ix, python).into_iter().map(|m| (m.name.clone(), m.line, abstract_at(&file.lines, m.line))).collect(),
+                members: members_of(&file.items, ix, python).into_iter().map(|m| (m.name.clone(), m.line, m.is_abstract)).collect(),
                 abstract_type: is_abstract_type(&ty.kind),
             })
         };
@@ -247,7 +281,7 @@ pub(super) fn find(root: &Path, path: &Path, text: &str, client: Option<&lsp::Ls
         let mut up_members: HashMap<String, Vec<(Hit, bool)>> = HashMap::new();
         let mut up_abstract = Vec::new();
         for (at, line, by_name) in &above {
-            let Some(there) = type_there(&mut read, at, *line, *by_name) else { continue };
+            let Some(there) = type_there(&mut read, at, *line, by_name.as_deref()) else { continue };
             if !seen.insert((at.clone(), there.type_line)) {
                 continue;
             }
@@ -267,7 +301,7 @@ pub(super) fn find(root: &Path, path: &Path, text: &str, client: Option<&lsp::Ls
             let up: Vec<Hit> = above.into_iter().map(|(hit, _)| hit).collect();
             let down = down_members.get(&member.name).cloned().unwrap_or_default();
             if !up.is_empty() || !down.is_empty() {
-                let implemented = is_abstract_type(&ty.kind) || abstract_at(&lines, member.line);
+                let implemented = is_abstract_type(&ty.kind) || member.is_abstract;
                 found.insert(member.line, Kin { name: member.name.clone(), of_type: false, up, down, implements, implemented });
             }
         }
@@ -275,7 +309,27 @@ pub(super) fn find(root: &Path, path: &Path, text: &str, client: Option<&lsp::Ls
             found.insert(ty.line, kin);
         }
     }
-    Found { shape, kin: Some(found) }
+    Found { shape, declarations, kin: Some(found) }
+}
+
+/// A file's kin after an edit that kept the shape of its declarations: each
+/// mark, and each place in the file itself (`own`), moved from the line of
+/// its declaration at the last read (`was`) to where that declaration is
+/// now (`now`, in the same order).
+pub(super) fn follow(kin: HashMap<u32, Kin>, own: &str, was: &[u32], now: &[u32]) -> HashMap<u32, Kin> {
+    let moved: HashMap<u32, u32> = was.iter().copied().zip(now.iter().copied()).filter(|(was, is)| was != is).collect();
+    if moved.is_empty() {
+        return kin;
+    }
+    let at = |line: u32| moved.get(&line).copied().unwrap_or(line);
+    kin.into_iter()
+        .map(|(line, mut kin)| {
+            for hit in kin.up.iter_mut().chain(kin.down.iter_mut()).filter(|hit| hit.path == own) {
+                hit.line = at(hit.line.saturating_sub(1)) + 1;
+            }
+            (at(line), kin)
+        })
+        .collect()
 }
 
 /// A type's own methods: one level in, within its lines, none private (a
@@ -416,37 +470,58 @@ fn is_word(name: &str) -> bool {
 }
 
 /// Without a language server: the declarations that extend or implement
-/// `name`, by a text search of the project's files of `language`.
-fn implementing_by_search(root: &Path, name: &str, language: Option<ignore::overrides::Override>, stop: &AtomicBool) -> Vec<(PathBuf, u32)> {
-    if !is_word(name) {
-        return Vec::new();
-    }
-    let Some(matcher) = crate::search::regexes(&super::places::implementing_declarations(name)) else { return Vec::new() };
-    crate::search::search_in(root, &matcher, language, 20, super::places::PLACE_CHARS, BELOW_MOST, stop)
-        .into_iter()
-        .map(|m| (root.join(&m.path), (m.line as u32).saturating_sub(1)))
-        .collect()
+/// each of `names`, by one text search of the project's files of `language`
+/// for them all.
+fn implementing_by_search(root: &Path, names: &[&str], language: Option<ignore::overrides::Override>, stop: &AtomicBool) -> HashMap<String, Vec<(PathBuf, u32)>> {
+    searched(root, names, super::places::implementing_declarations, language, BELOW_MOST, stop)
 }
 
-/// Without a language server: where type `name` is declared, among the
-/// project's files of its language (`files`, `language`) other than `own`
-/// (a parent of its own type's name is another's): a file of that name,
-/// else a declaration found.
-fn declared(root: &Path, own: &Path, files: &[&str], name: &str, language: Option<ignore::overrides::Override>, stop: &AtomicBool) -> Vec<(PathBuf, u32)> {
+/// Without a language server: a file named as type `name` among the
+/// project's files of its language (`files`) other than `own` (a parent of
+/// its own type's name is another's).
+fn named_file(root: &Path, own: &Path, files: &[&str], name: &str) -> Option<PathBuf> {
     if !is_word(name) {
-        return Vec::new();
+        return None;
     }
-    let stem = |f: &str| Path::new(f).file_stem().is_some_and(|s| s == name);
-    if let Some(file) = files.iter().map(|f| root.join(f)).find(|f| f != own && stem(&f.to_string_lossy())) {
-        return vec![(file, 0)];
+    files.iter().map(|f| root.join(f)).find(|f| f != own && f.file_stem().is_some_and(|s| s == name))
+}
+
+/// Without a language server: where each type of `names` is declared outside
+/// `own`, by one search of the project's files of `language` for them all.
+fn declared(root: &Path, own: &Path, names: &[&str], language: Option<ignore::overrides::Override>, stop: &AtomicBool) -> HashMap<String, (PathBuf, u32)> {
+    let mut found = searched(root, names, super::places::type_declarations, language, 4, stop);
+    found.retain(|_, places| {
+        places.retain(|(at, _)| at != own);
+        !places.is_empty()
+    });
+    found.into_iter().map(|(name, mut places)| (name, places.swap_remove(0))).collect()
+}
+
+/// The lines `patterns` find for each of `names` (plain words), at most
+/// `each` a name: one search for them all, each line then told whose it is
+/// by each name's own patterns.
+fn searched(root: &Path, names: &[&str], patterns: fn(&str) -> Vec<String>, language: Option<ignore::overrides::Override>, each: usize, stop: &AtomicBool) -> HashMap<String, Vec<(PathBuf, u32)>> {
+    use grep_matcher::Matcher as _;
+    let mut names: Vec<&str> = names.iter().copied().filter(|name| is_word(name)).collect();
+    names.sort_unstable();
+    names.dedup();
+    let mut found: HashMap<String, Vec<(PathBuf, u32)>> = HashMap::new();
+    if names.is_empty() {
+        return found;
     }
-    let Some(matcher) = crate::search::regexes(&super::places::type_declarations(name)) else { return Vec::new() };
-    crate::search::search_in(root, &matcher, language, 1, super::places::PLACE_CHARS, 2, stop)
-        .into_iter()
-        .map(|m| (root.join(&m.path), (m.line as u32).saturating_sub(1)))
-        .filter(|(at, _)| at != own)
-        .take(1)
-        .collect()
+    let any = crate::search::regexes(&patterns(&format!("(?:{})", names.join("|"))));
+    let own: Option<Vec<_>> = names.iter().map(|name| crate::search::regexes(&patterns(name)).map(|m| (*name, m))).collect();
+    let (Some(any), Some(own)) = (any, own) else { return found };
+    for line in crate::search::search_in(root, &any, language, 20, super::places::PLACE_CHARS, each * names.len(), stop) {
+        for (name, matcher) in &own {
+            let places = found.entry(name.to_string()).or_default();
+            if places.len() < each && matcher.is_match(line.text.as_bytes()).unwrap_or(false) {
+                places.push((root.join(&line.path), (line.line as u32).saturating_sub(1)));
+            }
+        }
+    }
+    found.retain(|_, places| !places.is_empty());
+    found
 }
 
 fn read_file(path: &Path) -> Option<Outlined> {

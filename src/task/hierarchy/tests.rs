@@ -1,6 +1,6 @@
 use std::sync::atomic::AtomicBool;
 
-use super::{find, icons, parent_names};
+use super::{find, follow, icons, parent_names};
 
 /// Kin found by name, without a language server, in a project of `files`
 /// (name and text), for the file `of`.
@@ -187,4 +187,72 @@ fn a_head_s_parents_are_read_with_where_they_are() {
     assert_eq!(names(&qualified, (0, 10), false), [("testing::Test".into(), 0, 29)]);
     let rust = ["pub trait Shown: std::fmt::Debug {"];
     assert_eq!(names(&rust, (0, 15), false), [("std::fmt::Debug".into(), 0, 27)]);
+}
+
+/// What says a member is abstract is the syntax tree's: a keyword before its
+/// name, C++'s `= 0`, Python's decorator; not a word of a comment, a
+/// parameter or a string on its line.
+#[test]
+fn abstract_is_the_syntax_s_not_a_word_of_the_line() {
+    crate::grammars::register();
+    let abstract_of = |file: &str, text: &str| -> Vec<(String, bool)> {
+        super::super::outline::outline(std::path::Path::new(file), text).into_iter().filter(|i| super::is_member(&i.kind)).map(|i| (i.name, i.is_abstract)).collect()
+    };
+    let php = "<?php\nabstract class Base\n{\n    abstract public function size(): int;\n    public function bind($abstract, $concrete = null) {}\n    public function run(): void {} // abstract once\n    #[Note('abstract')]\n    public function noted(): void {}\n}\n";
+    assert_eq!(abstract_of("Base.php", php), [("size".into(), true), ("bind".into(), false), ("run".into(), false), ("noted".into(), false)]);
+    let java = "abstract class Shape {\n    abstract double area();\n    /* abstract */ double scale(double abstractness) { return 1; }\n}\n";
+    assert_eq!(abstract_of("Shape.java", java), [("area".into(), true), ("scale".into(), false)]);
+    let kotlin = "abstract class Shape {\n    abstract fun area(): Double\n    open fun name(): String = \"abstract\"\n}\n";
+    assert_eq!(abstract_of("Shape.kt", kotlin), [("area".into(), true), ("name".into(), false)]);
+    let ts = "abstract class Shape {\n  abstract area(): number;\n  name(): string { return 'abstract'; }\n}\n";
+    assert_eq!(abstract_of("shape.ts", ts), [("area".into(), true), ("name".into(), false)]);
+    let cpp = "class Shape {\npublic:\n    virtual double area() const = 0;\n    virtual double scale(int abstract_ = 0) const;\n};\n";
+    assert_eq!(abstract_of("shape.hpp", cpp), [("area".into(), true), ("scale".into(), false)]);
+    let python = "import abc\n\nclass Shape(abc.ABC):\n    @abc.abstractmethod\n    def area(self):\n        ...\n\n    # abstractmethod no more\n    def name(self):\n        return 'abstract'\n";
+    assert_eq!(abstract_of("shape.py", python), [("area".into(), true), ("name".into(), false)]);
+}
+
+/// Without a language server, a file's types are looked for in one search:
+/// each finds its own, a line of both is both's.
+#[test]
+fn a_file_s_types_are_found_in_one_search() {
+    crate::grammars::register();
+    let shapes = "<?php\ninterface Round\n{\n    public function radius(): float;\n}\n\ninterface Square\n{\n    public function side(): float;\n}\n";
+    let circle = "<?php\nclass Circle implements Round\n{\n    public function radius(): float { return 1; }\n}\n";
+    let both = "<?php\nclass Odd implements Round, Square\n{\n    public function radius(): float { return 1; }\n    public function side(): float { return 1; }\n}\n";
+    let found = kin_of(&[("shapes.php", shapes), ("Circle.php", circle), ("Odd.php", both)], "shapes.php");
+    let below = |line: u32| -> Vec<String> {
+        let mut paths: Vec<String> = found.get(&line).map(|k| k.down.iter().map(|h| h.path.clone()).collect()).unwrap_or_default();
+        paths.sort();
+        paths
+    };
+    assert_eq!((below(1), below(3)), (vec!["Circle.php".to_string(), "Odd.php".to_string()], vec!["Circle.php".to_string(), "Odd.php".to_string()]), "Round and its radius()");
+    assert_eq!((below(6), below(8)), (vec!["Odd.php".to_string()], vec!["Odd.php".to_string()]), "Square and its side()");
+}
+
+/// A file whose kin are in the file itself is read once for a shape: a line
+/// typed above its declarations reads nothing, and its places and marks
+/// follow them there.
+#[test]
+fn kin_in_the_file_itself_follow_its_declarations() {
+    crate::grammars::register();
+    let dir = std::env::temp_dir().join(format!("ideae-kin-own-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let text = "class Base:\n    def run(self):\n        pass\n\n\nclass Leaf(Base):\n    def run(self):\n        pass\n";
+    std::fs::write(dir.join("shapes.py"), text).unwrap();
+    let names = vec!["shapes.py".to_string()];
+    let read = |text: &str, known: Option<u64>| find(&dir, &dir.join("shapes.py"), text, None, &names, &AtomicBool::new(false), known);
+    let first = read(text, None);
+    let kin = first.kin.expect("read whole");
+    assert_eq!(kin[&5].up.iter().map(|h| h.line).collect::<Vec<_>>(), [1], "Leaf extends Base, line 1");
+    let moved = format!("import os\n\n{text}");
+    let again = read(&moved, Some(first.shape));
+    assert!(again.kin.is_none(), "the same declarations: nothing read");
+    let kin = follow(kin, "shapes.py", &first.declarations, &again.declarations);
+    let mut lines: Vec<u32> = kin.keys().copied().collect();
+    lines.sort();
+    assert_eq!(lines, [2, 3, 7, 8], "Base, its run(), Leaf, its run(): two lines down");
+    assert_eq!((kin[&7].up[0].line, kin[&2].down[0].line, kin[&8].up[0].line), (3, 8, 4), "their places two lines down as well");
+    let _ = std::fs::remove_dir_all(&dir);
 }

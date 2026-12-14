@@ -3,7 +3,7 @@ use crate::finder::OutlineItem;
 
 #[test]
 fn an_outline_by_name_keeps_what_is_declared_in_each() {
-    let item = |depth: usize, name: &str, line: u32| OutlineItem { depth, kind: "fn".into(), name: name.into(), line, end: line, private: false };
+    let item = |depth: usize, name: &str, line: u32| OutlineItem { depth, kind: "fn".into(), name: name.into(), line, end: line, private: false, is_abstract: false };
     let file = vec![item(0, "Zeta", 0), item(1, "run", 1), item(1, "Add", 2), item(0, "alpha", 3), item(0, "Beta", 4), item(1, "x", 5)];
     let shown = sorted_by_name(file);
     let names: Vec<(usize, &str)> = shown.iter().map(|i| (i.depth, i.name.as_str())).collect();

@@ -47,6 +47,8 @@ pub struct OutlineItem {
     pub end: u32,
     /// Not for use from outside where it is declared, as far as its words tell.
     pub private: bool,
+    /// Says it is abstract (`abstract`, C++'s `= 0`, `@abstractmethod`): what is below it implements it.
+    pub is_abstract: bool,
 }
 
 #[derive(Clone)]

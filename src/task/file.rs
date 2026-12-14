@@ -96,6 +96,10 @@ pub struct FileView {
     pub(super) kin: std::collections::HashMap<u32, super::hierarchy::Kin>,
     /// The task's files, for kin found by a search without a language server.
     pub(super) kin_files: Arc<std::sync::RwLock<Arc<Vec<String>>>>,
+    /// Held by the task's read of kin under way: its files' reads wait their turn rather than all search at once.
+    pub(super) kin_turn: Arc<std::sync::Mutex<()>>,
+    /// The lines of its declarations at the last read (`hierarchy::Found`), which places in this file follow.
+    pub(super) kin_declarations: Vec<u32>,
     pub(super) _kin: Task<()>,
     /// Ends the read of kin under way when the next takes its place, or the file closes.
     pub(super) kin_stop: crate::search::StopOnDrop,
@@ -456,7 +460,7 @@ impl FileView {
             return;
         }
         self.kin_due = false;
-        let files = self.kin_files.clone();
+        let (files, turn) = (self.kin_files.clone(), self.kin_turn.clone());
         self.kin_stop = crate::search::StopOnDrop::default();
         let stop = self.kin_stop.flag();
         let timer = cx.background_executor().clone();
@@ -477,6 +481,7 @@ impl FileView {
             let own = path.strip_prefix(&root).unwrap_or(&path).display().to_string();
             let found = cx
                 .background_spawn(crate::procs::on_thread(move || {
+                    let _turn = turn.lock().unwrap_or_else(|e| e.into_inner());
                     let files = files.read().unwrap().clone();
                     super::hierarchy::find(&root, &path, &text.to_string(), client.as_deref(), &files, &stop, known)
                 }))
@@ -487,14 +492,22 @@ impl FileView {
                     this.kin_shape = None;
                     return;
                 }
-                if let Some(kin) = found.kin {
-                    // Places in this file move with its lines: those are read again at each save.
-                    let here = kin.values().flat_map(|k| k.up.iter().chain(&k.down)).any(|hit| hit.path == own);
-                    this.kin_shape = (!partial && !here).then_some(found.shape);
-                    this.kin_partial = partial;
-                    this.kin = kin;
-                    this.mark_kin(cx);
+                match found.kin {
+                    Some(kin) => {
+                        // Places in this file follow its declarations; one elsewhere in it (a Rust `impl`) is read again at each save.
+                        let unfollowed = kin
+                            .values()
+                            .flat_map(|k| k.up.iter().chain(&k.down))
+                            .any(|hit| hit.path == own && !found.declarations.contains(&hit.line.saturating_sub(1)));
+                        this.kin_shape = (!partial && !unfollowed).then_some(found.shape);
+                        this.kin_partial = partial;
+                        this.kin = kin;
+                    }
+                    // The same declarations, maybe moved: so are its places in this file, and its marks with them.
+                    None => this.kin = super::hierarchy::follow(std::mem::take(&mut this.kin), &own, &this.kin_declarations, &found.declarations),
                 }
+                this.kin_declarations = found.declarations;
+                this.mark_kin(cx);
             });
         });
     }
