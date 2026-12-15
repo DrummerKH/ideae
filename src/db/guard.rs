@@ -91,6 +91,44 @@ pub fn unlock() {
 
 pub fn lock() {
     *OPEN.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    LOCKS.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+}
+
+/// Times production was locked by hand: an [`Unlock`] of before such a lock is over.
+static LOCKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Production unlocked for one task's agent queries alone (`task/db_ask.rs`), each still shown first: for the time
+/// production's unlock lasts, until the task locks it or ends, or production is locked by hand. The rest of the app
+/// stays locked.
+#[derive(Clone, Copy, Debug)]
+pub struct Unlock {
+    until: Option<(Instant, SystemTime)>,
+    locks: u64,
+}
+
+impl Unlock {
+    pub fn now() -> Self {
+        let minutes = config::production_minutes();
+        let lasts = (minutes != MANUAL).then(|| Duration::from_secs(u64::from(minutes) * 60));
+        Self { until: lasts.map(|lasts| (Instant::now() + lasts, SystemTime::now() + lasts)), locks: LOCKS.load(std::sync::atomic::Ordering::Acquire) }
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.locks == LOCKS.load(std::sync::atomic::Ordering::Acquire) && !self.until.is_some_and(|(until, clock)| Instant::now() >= until || SystemTime::now() >= clock)
+    }
+
+    /// How long until it locks by itself; none when it lasts until locked.
+    pub fn left(&self) -> Option<Duration> {
+        self.until.map(|(until, clock)| until.saturating_duration_since(Instant::now()).min(clock.duration_since(SystemTime::now()).unwrap_or_default()))
+    }
+
+    /// "until 14:30", or "until you lock it".
+    pub fn until(&self) -> String {
+        match self.until {
+            Some((_, clock)) => format!("until {}", crate::local_time::hour_minute(clock)),
+            None => "until you lock it".into(),
+        }
+    }
 }
 
 /// Whether statements may go to this connection now. Its profile as it is
@@ -124,6 +162,9 @@ mod tests {
             tls: Default::default(),
             color: None,
             production,
+            agents: false,
+            mask: None,
+            masked_columns: None,
         };
         lock();
         assert_eq!(may_run(&connection(true)), Err(LOCKED.into()));
@@ -139,5 +180,18 @@ mod tests {
         lock();
         assert_eq!(may_run(&connection(true)), Err(LOCKED.into()));
         assert_eq!((lasts_label(5), lasts_label(60), lasts_label(120), lasts_label(MANUAL)), ("5 min".into(), "1 h".into(), "2 h".into(), "Manual".into()));
+    }
+
+    /// A task's unlock for its agent queries opens nothing else, and ends with its time or a lock by hand.
+    #[test]
+    fn a_task_s_unlock_is_its_own() {
+        let _one = TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        lock();
+        let unlock = Unlock::now();
+        assert!(unlock.is_open() && !is_open(), "production stays locked for the rest");
+        let over = Unlock { until: Some((Instant::now(), SystemTime::now())), ..unlock };
+        assert!(!over.is_open(), "its time is up");
+        lock();
+        assert!(!unlock.is_open(), "locked by hand: every task's too");
     }
 }

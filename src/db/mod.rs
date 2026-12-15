@@ -9,12 +9,14 @@ pub mod csv;
 pub mod export;
 #[cfg(all(test, unix))]
 mod fake;
+pub mod for_agents;
 pub mod format;
 pub mod guard;
 pub mod history;
 pub mod import;
 #[cfg(all(test, unix))]
 mod live;
+pub mod mask;
 pub mod mysql_backend;
 pub mod password;
 pub mod postgres_backend;

@@ -513,6 +513,10 @@ impl TaskView {
         if let Some(glyph) = tab.agent.and_then(|who| self.agent_of(who)).and_then(|a| status_sign(&a.status)) {
             label = format!("{glyph} {label}").into();
         }
+        // A question holds it (`over_tab.rs`).
+        if tab.agent.is_some_and(|who| self.tab_asks.iter().any(|ask| ask.who == who)) {
+            label = format!("? {label}").into();
+        }
         if matches!(tab.kind, TabKind::Browser(_)) && !tab.shown.is_empty() && tab.shown != "about:blank" {
             // Its start: a page's title is no path, and its end is mostly the site's name.
             label = ideae_core::text::ellipsized(tab.shown.trim(), 28).into_owned().into();

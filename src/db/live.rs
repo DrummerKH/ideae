@@ -31,6 +31,9 @@ fn connection(driver: Driver, host: &str, user: &str, database: Option<&str>) ->
         tls: Default::default(),
         color: None,
         production: false,
+        agents: false,
+        mask: None,
+        masked_columns: None,
     })
 }
 
@@ -262,6 +265,9 @@ fn direct(driver: Driver, port_env: &str, user: &str, database: Option<&str>, mo
         tls: Tls { mode, ca },
         color: None,
         production: false,
+        agents: false,
+        mask: None,
+        masked_columns: None,
     })
 }
 

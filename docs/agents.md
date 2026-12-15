@@ -184,8 +184,10 @@ own task alone: `open_files` (the files open in
 the editor, the one in front with its cursor and selection, those not
 saved), `diagnostics` (what the language servers report for a file of
 the worktree or for the open ones), `run_check` (the project's check,
-run as after a turn, the user's trust of a `.ideae.toml` asked first), and
-questions for the task's language servers: `definition`, `references`,
+run as after a turn, the user's trust of a `.ideae.toml` asked first),
+`databases` and `run_sql` (the connections the user opened to agents, and a
+statement that reads run on one once the user has seen it and said Run; see
+[databases](databases.md#agents)), and questions for the task's language servers: `definition`, `references`,
 `hover` (a file, a line and the name on it) and `symbols` (names the
 project declares), and `present_files`. Those start the task's server when it sleeps, keep it
 from sleeping while the agent asks, and wait out its indexing rather

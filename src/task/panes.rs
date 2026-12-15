@@ -382,8 +382,10 @@ impl TaskView {
     /// pane's card over it (with no row of tabs, a card of its own here); a terminal, a file or a picture on a plate
     /// of its own, framed as a changed file is.
     fn render_shown(&self, pane: Pane, ix: Option<usize>, rowless: bool, cx: &mut Context<Self>) -> AnyElement {
-        let looping = ix.and_then(|ix| self.render_loop_bar(ix, cx).or_else(|| self.render_cut_bar(ix, cx)).or_else(|| self.render_repeat_bar(ix, cx)).or_else(|| self.render_plan_bar(ix, cx)));
+        // All its bars, in the order they came; a question of its agent's over its content alone.
+        let looping = ix.map(|ix| self.bars_of(ix, cx)).unwrap_or_default();
         let content = self.tab_content(ix, cx);
+        let content = self.held_content(pane, ix, content, cx);
         if !crate::style::look().tab_heads {
             // A file's header and Changes' toolbar are their own.
             let head = ix.filter(|&ix| !matches!(self.tabs[ix].kind, TabKind::File(_) | TabKind::Changes)).and_then(|ix| self.head_of(ix, cx));

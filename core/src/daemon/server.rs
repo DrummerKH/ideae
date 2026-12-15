@@ -946,7 +946,7 @@ fn serve_mcp(taken: Option<std::net::TcpListener>) {
         key.as_deref().is_some_and(|key| crate::mcp::token_ok_with(key, root, token))
     };
     let window = crate::mcp::window_socket().display().to_string();
-    let ask = move |request: crate::mcp::Request| crate::mcp::ask(&window, &request);
+    let ask = move |request: crate::mcp::Request, waits: &dyn Fn() -> bool| crate::mcp::ask(&window, &request, waits);
     if let Err(e) = crate::mcp::http::serve(listener, Arc::new(verify), Arc::new(ask)) {
         eprintln!("ideae daemon: MCP over HTTP: {e}");
     }

@@ -2,13 +2,20 @@
 
 use std::cell::RefCell;
 
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::PopupMenuItem;
 
 use super::*;
 use crate::db::config::{self, Bastion, Connection, Driver, SshHop, Tls, TlsMode};
+use crate::db::mask;
 
 pub type Saved = Rc<dyn Fn(String, &mut Window, &mut App)>;
+
+/// The masked columns as typed, none where that is a server's own list: kept so, it follows the connection's kind.
+fn own_columns(typed: &str) -> Option<Vec<String>> {
+    let own = mask::parse_columns(typed);
+    Driver::ALL.iter().all(|driver| own != mask::columns_of(*driver, None)).then_some(own)
+}
 
 #[derive(Clone)]
 struct Fields {
@@ -25,6 +32,11 @@ struct Fields {
     ca: Entity<InputState>,
     color: Rc<std::cell::Cell<Option<u8>>>,
     production: Rc<std::cell::Cell<bool>>,
+    agents: Rc<std::cell::Cell<bool>>,
+    /// Agents told its personal data masked: as the user said, or (none) as its profile has it.
+    mask: Rc<std::cell::Cell<Option<bool>>>,
+    /// The columns masked whole, a comma or a line apart: its server's list (`mask::columns_of`) until changed.
+    masked_columns: Entity<TextareaState>,
     said: Rc<RefCell<Option<(bool, String)>>>,
     /// Whether a password is kept for it, once the keyring has said.
     kept: Rc<RefCell<Option<crate::db::password::Kept>>>,
@@ -70,6 +82,9 @@ impl Fields {
             tls: Tls { mode: self.tls.get(), ca: (!ca.is_empty()).then(|| PathBuf::from(ca)) },
             color: self.color.get(),
             production: self.production.get(),
+            agents: self.agents.get(),
+            mask: self.mask.get(),
+            masked_columns: own_columns(&self.masked_columns.read(cx).value()),
         })
     }
 }
@@ -96,6 +111,14 @@ pub fn connection_dialog(id: Option<String>, saved: Option<Saved>, window: &mut 
         ca: input(e.and_then(|c| c.tls.ca.as_ref()).map(|p| p.display().to_string()).unwrap_or_default(), "Optional: else the public authorities", window, cx),
         color: Rc::new(std::cell::Cell::new(e.and_then(|c| c.color))),
         production: Rc::new(std::cell::Cell::new(e.is_some_and(|c| c.production))),
+        agents: Rc::new(std::cell::Cell::new(e.is_some_and(|c| c.agents))),
+        mask: Rc::new(std::cell::Cell::new(e.and_then(|c| c.mask))),
+        masked_columns: {
+            let state = cx.new(|cx| TextareaState::new(window, cx).auto_grow(2, 6).placeholder("Names or patterns with *; table.column for one table's, !table.column to leave one out"));
+            let columns = mask::columns_of(e.map_or(Driver::MySql, |c| c.driver), e.and_then(|c| c.masked_columns.as_deref())).join(", ");
+            state.update(cx, |i, cx| i.set_value(columns, window, cx));
+            state
+        },
         said: Rc::default(),
         kept: Rc::default(),
     };
@@ -158,11 +181,14 @@ pub fn connection_dialog(id: Option<String>, saved: Option<Saved>, window: &mut 
                     .detach();
             })
         };
-        // A production connection is changed, or made a development one, only unlocked.
+        // A production connection is changed, or made a development one, only unlocked; whether agents may ask is
+        // not a change of it (each query of theirs is the user's to run).
         let save: Rc<dyn Fn(&mut Window, &mut App)> = {
-            let store = store.clone();
+            let (store, fields, the_id) = (store.clone(), fields.clone(), the_id.clone());
             Rc::new(move |window: &mut Window, cx: &mut App| {
-                if was_production {
+                let agents_alone = fields.password.read(cx).value().is_empty()
+                    && fields.read(the_id.clone(), cx).ok().zip(config::find(&the_id)).is_some_and(|(now, was)| Connection { agents: was.agents, ..now } == was);
+                if was_production && !agents_alone {
                     let store = store.clone();
                     super::sql_guard::production_gate(Rc::new(move |window, cx| store(window, cx)), window, cx);
                 } else {
@@ -237,12 +263,16 @@ pub fn connection_dialog(id: Option<String>, saved: Option<Saved>, window: &mut 
                     v_flex()
                         .gap_2()
                         .child(h_flex().gap_1().items_center().child(label("Server")).children(Driver::ALL.into_iter().enumerate().map(|(ix, driver)| {
-                            let (chosen, port) = (f.driver.clone(), f.port.clone());
+                            let (chosen, port, columns) = (f.driver.clone(), f.port.clone(), f.masked_columns.clone());
                             Button::new(("sql-driver", ix)).xsmall().ghost().label(driver.name()).selected(chosen.get() == driver).on_click(move |_, window, cx| {
                                 let before = chosen.replace(driver);
-                                // A port that was the old server's own follows the new one.
+                                // A port that was the old server's own follows the new one; so do masked columns.
                                 if port.read(cx).value().trim() == before.default_port().to_string() {
                                     port.update(cx, |i, cx| i.set_value(driver.default_port().to_string(), window, cx));
+                                }
+                                if own_columns(&columns.read(cx).value()).is_none() {
+                                    let list = mask::columns_of(driver, None).join(", ");
+                                    columns.update(cx, |i, cx| i.set_value(list, window, cx));
                                 }
                                 window.refresh();
                             })
@@ -279,10 +309,49 @@ pub fn connection_dialog(id: Option<String>, saved: Option<Saved>, window: &mut 
                                 })
                         })))
                         .when(f.production.get(), |this| {
-                            this.child(h_flex().gap_2().child(div().w(px(96.)).flex_none()).child(div().flex_1().text_xs().text_color(muted).child(format!(
+                            this.child(h_flex().gap_2().child(div().w(px(96.)).flex_none()).child(div().flex_1().min_w_0().text_xs().text_color(muted).child(format!(
                                 "Locked: nothing runs on it until you unlock production, which asks first; then {}.",
                                 crate::db::guard::lasts()
                             ))))
+                        })
+                        // Redis takes no statements: nothing for agents to ask.
+                        .when(f.driver.get() != Driver::Redis, |this| this.child(h_flex().gap_1().items_center().child(label("Agents")).children([(false, "Not allowed"), (true, "May ask")].into_iter().map(|(on, name)| {
+                            let agents = f.agents.clone();
+                            Button::new(SharedString::from(format!("sql-agents-{on}")))
+                                .xsmall()
+                                .ghost()
+                                .label(name)
+                                .selected(agents.get() == on)
+                                .on_click(move |_, window, _| {
+                                    agents.set(on);
+                                    window.refresh();
+                                })
+                        }))))
+                        .when(f.agents.get() && f.driver.get() != Driver::Redis, |this| {
+                            let hint = |text: &'static str| h_flex().gap_2().child(div().w(px(96.)).flex_none()).child(div().flex_1().min_w_0().text_xs().text_color(muted).child(text));
+                            let masks = f.mask.get().unwrap_or(f.production.get());
+                            this.child(hint(
+                                "A task's agent may ask to run a statement that reads on it: each one is shown to you to run or decline, and runs read-only. Agents at work see it at once.",
+                            ))
+                            .child(h_flex().gap_1().items_center().child(label("Personal data")).children([(true, "Masked"), (false, "As it is")].into_iter().map(|(on, name)| {
+                                let (mask, production) = (f.mask.clone(), f.production.clone());
+                                Button::new(SharedString::from(format!("sql-mask-{on}")))
+                                    .xsmall()
+                                    .ghost()
+                                    .label(name)
+                                    .selected(masks == on)
+                                    .on_click(move |_, window, _| {
+                                        // As its profile has it, it follows the profile.
+                                        mask.set((on != production.get()).then_some(on));
+                                        window.refresh();
+                                    })
+                            })))
+                            .child(hint(if masks {
+                                "What agents are told goes on to their model's servers: these columns as MASKED: tokens (one value, one token), and so what is under these names in JSON, XML and key=value; emails, IBANs, card numbers and phones anywhere. Production masks unless you say otherwise."
+                            } else {
+                                "What agents are told goes on to their model's servers: its rows as they are."
+                            }))
+                            .when(masks, |this| this.child(h_flex().gap_2().items_start().child(label("Masked columns")).child(div().flex_1().child(Textarea::new(&f.masked_columns)))))
                         })
                         .child(h_flex().gap_1().items_center().child(label("Color")).child({
                             let color = f.color.clone();
@@ -577,6 +646,9 @@ pub fn import_dialog(window: &mut Window, cx: &mut App) {
                                     let mut connection = item.connection.clone();
                                     if let Some(here) = config::find(&connection.id) {
                                         connection.production = here.production;
+                                        connection.agents = here.agents;
+                                        connection.mask = here.mask;
+                                        connection.masked_columns = here.masked_columns.clone();
                                         connection.color = here.color;
                                         connection.tls = here.tls;
                                     }

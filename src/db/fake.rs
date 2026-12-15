@@ -3,8 +3,8 @@
 //! that forwards a port to it.
 //!
 //! What the server does goes by the statement: `SELECT rows N` sends N rows,
-//! `SELECT sleep` waits to be killed, `UPDATE…` changes three rows, and what
-//! it does not know is a syntax error.
+//! `SELECT sleep` waits to be killed, `UPDATE…` changes three rows, a
+//! transaction begins and ends, and what it does not know is a syntax error.
 
 use std::{
     collections::HashSet,
@@ -27,22 +27,31 @@ const ARGS_ENV: &str = "IDEAE_FAKE_SSH_ARGS";
 const PID_ENV: &str = "IDEAE_FAKE_SSH_PID";
 
 type Killed = Arc<Mutex<HashSet<u32>>>;
+/// The statements the server was sent, in order.
+type Heard = Arc<Mutex<Vec<String>>>;
 
 /// Starts the server; gives its port.
 fn serve() -> u16 {
+    serve_hearing().0
+}
+
+/// And what it is sent.
+fn serve_hearing() -> (u16, Heard) {
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let port = listener.local_addr().unwrap().port();
     let killed: Killed = Arc::default();
+    let heard: Heard = Arc::default();
     let ids = Arc::new(AtomicU32::new(1));
+    let told = heard.clone();
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
-            let (killed, id) = (killed.clone(), ids.fetch_add(1, Ordering::Relaxed));
+            let (killed, heard, id) = (killed.clone(), told.clone(), ids.fetch_add(1, Ordering::Relaxed));
             std::thread::spawn(move || {
-                let _ = Client { stream, seq: 0, id, killed }.run();
+                let _ = Client { stream, seq: 0, id, killed, heard }.run();
             });
         }
     });
-    port
+    (port, heard)
 }
 
 struct Client {
@@ -50,6 +59,7 @@ struct Client {
     seq: u8,
     id: u32,
     killed: Killed,
+    heard: Heard,
 }
 
 fn lenenc(out: &mut Vec<u8>, text: &[u8]) {
@@ -151,7 +161,11 @@ impl Client {
     }
 
     fn query(&mut self, sql: &str) -> std::io::Result<()> {
+        self.heard.lock().unwrap().push(sql.to_string());
         let upper = sql.to_ascii_uppercase();
+        if upper == "START TRANSACTION READ ONLY" || upper == "ROLLBACK" {
+            return self.ok(0);
+        }
         if upper.starts_with("SELECT @@") {
             return self.one_column("value", &["67108864"]);
         }
@@ -306,6 +320,52 @@ mod tests {
         }
     }
 
+    /// An agent's query, once the user said so: on a connection of its own, in
+    /// a read-only transaction rolled back after; its first rows told.
+    #[test]
+    fn an_agent_s_query_reads_and_is_told_its_first_rows() {
+        use super::super::for_agents;
+        let (port, heard) = serve_hearing();
+        let connection = Connection {
+            id: "agents".into(),
+            name: "Open to agents".into(),
+            driver: super::super::config::Driver::MySql,
+            host: "127.0.0.1".into(),
+            port,
+            user: "me".into(),
+            database: Some("app".into()),
+            ssh: None,
+            bastion: None,
+            tls: Default::default(),
+            color: None,
+            production: true,
+            agents: true,
+            mask: None,
+            masked_columns: None,
+        };
+        // Production locked: running asks nothing of the lock (the question's Run unlocks it first, `task/db_ask.rs`).
+        let _one = super::super::guard::TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        super::super::guard::lock();
+        let told = for_agents::run(&connection, Some("secret".into()), None, "SELECT rows 250", for_agents::MOST_TEXT, Default::default()).unwrap();
+        let lines: Vec<&str> = told.lines().collect();
+        assert!(lines[0].starts_with("The first 200 rows (there are more)"), "{}", lines[0]);
+        assert_eq!((lines[1], lines[2], lines[3]), ("id\tamount\tnote", "9007199254740992\t10.50\t", "9007199254740993\t10.50\tNULL"));
+        assert_eq!(lines.len(), 2 + for_agents::MOST_ROWS);
+        let ours = ["START TRANSACTION READ ONLY", "SELECT rows 250", "ROLLBACK"];
+        let statements: Vec<String> = heard.lock().unwrap().iter().filter(|s| ours.contains(&s.as_str())).cloned().collect();
+        assert_eq!(statements, ours, "begun read-only, rolled back after");
+        let failed = for_agents::run(&connection, Some("secret".into()), None, "nonsense", for_agents::MOST_TEXT, Default::default()).unwrap_err();
+        assert!(failed.contains("syntax"), "{failed}");
+        // Production masks a person's data unless the user said otherwise; the columns masked are the connection's.
+        assert!(lines[0].ends_with(" · personal data masked"), "{}", lines[0]);
+        let amounts = Connection { masked_columns: Some(vec!["amount".into()]), ..connection.clone() };
+        let told = for_agents::run(&amounts, Some("secret".into()), None, "SELECT rows 1", for_agents::MOST_TEXT, Default::default()).unwrap();
+        assert!(told.lines().nth(2).is_some_and(|line| line.starts_with("9007199254740992\tMASKED:") && !line.contains("10.50")), "{told}");
+        let as_it_is = Connection { mask: Some(false), ..connection.clone() };
+        let told = for_agents::run(&as_it_is, Some("secret".into()), None, "SELECT rows 1", for_agents::MOST_TEXT, Default::default()).unwrap();
+        assert!(!told.contains("masked") && told.contains("\t10.50\t"), "{told}");
+    }
+
     #[test]
     fn the_database_panel_lists_a_connection_s_databases() {
         let connection = Connection {
@@ -321,6 +381,9 @@ mod tests {
             tls: Default::default(),
             color: None,
             production: false,
+            agents: false,
+            mask: None,
+            masked_columns: None,
         };
         assert_eq!(super::super::browse::databases(&connection, Some("secret".into())), Ok(vec!["app".to_string(), "other".to_string()]));
 
@@ -376,6 +439,9 @@ mod tests {
             tls: Default::default(),
             color: None,
             production: false,
+            agents: false,
+            mask: None,
+            masked_columns: None,
         };
 
         let (session, events) = Session::start(connection.clone(), Some("secret".into()), None);

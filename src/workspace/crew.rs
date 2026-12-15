@@ -128,6 +128,7 @@ impl Workspace {
                     let given = cx.background_spawn(async { crate::machine::reserve(None) }).await;
                     let _ = this.update_in(cx, |this, window, cx| {
                         let id = this.crew.add(parent.clone(), Child::Proposed { title: title.clone(), prompt }, given);
+                        this.tell_proposals(&parent, window, cx);
                         this.propose_task(&parent, &title, window, cx);
                         this.save_later(cx);
                         let _ = answer.try_send(Answer::ok(format!(
@@ -249,20 +250,63 @@ impl Workspace {
         Ok(())
     }
 
-    /// Told: the proposal waits in Needs you, where it is allowed or
-    /// declined when you get to it; nothing comes over what you do.
+    /// Told: the proposal waits in Needs you and over its agent's tab, where it is allowed or declined when you get
+    /// to it; nothing comes over what you do.
     fn propose_task(&mut self, parent: &Path, title: &str, window: &mut Window, cx: &mut Context<Self>) {
         let by = self.entry(parent).map(|t| t.label()).unwrap_or_default();
-        let told = format!("The agent of {by} asks to start a task: {title}. It waits in Needs you.");
+        let in_sight = self.entry(parent).and_then(|t| t.live.view.as_ref()).is_some_and(|v| v.read(cx).tab_ask_keys(PROPOSAL).iter().any(|key| v.read(cx).tab_ask_in_sight(key)));
+        self.tell_waiting(parent, "A task proposed", format!("The agent of {by} asks to start a task: {title}. It waits in Needs you."), in_sight, window, cx);
+    }
+
+    /// The task at `root`'s proposals, as they are now, each a question over its agent's tab (`task::TabAsk`), answered
+    /// there as in the list; one answered or gone taken away. A task out of view has its agent's tab put in front.
+    pub(super) fn tell_proposals(&self, root: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(view) = self.entry(root).and_then(|t| t.live.view.clone()) else { return };
+        let proposals: Vec<(u32, String, String)> = self.proposals().into_iter().filter(|p| p.1 == root).map(|(id, _, title, prompt)| (id, title, prompt)).collect();
+        let in_view = self.active.as_deref() == Some(root);
+        let ws = cx.weak_entity();
+        view.update(cx, |t, cx| {
+            let keys: Vec<SharedString> = proposals.iter().map(|(id, _, _)| format!("{PROPOSAL}{id}").into()).collect();
+            for there in t.tab_ask_keys(PROPOSAL) {
+                if !keys.contains(&there) {
+                    t.take_tab_ask(&there, cx);
+                }
+            }
+            let new = proposals.iter().zip(&keys).filter(|(_, key)| !t.tab_ask_keys(key).contains(key)).count();
+            for ((id, title, prompt), key) in proposals.into_iter().zip(keys) {
+                if t.tab_ask_keys(&key).contains(&key) {
+                    continue;
+                }
+                let ws = ws.clone();
+                let (title, prompt): (SharedString, SharedString) = (title.into(), prompt.into());
+                let draw = Rc::new(move |_: &crate::task::TaskView, cx: &mut Context<crate::task::TaskView>| proposal_card(id, &title, &prompt, ws.clone(), cx));
+                t.put_tab_ask(crate::task::TabAsk { key, who: crate::task::Who::Main, draw }, cx);
+            }
+            if new > 0 && !in_view {
+                t.front_for_ask(crate::task::Who::Main, window, cx);
+            }
+        });
+    }
+
+    /// Told that what a task's agent asks waits in Needs you: in the window by a notice (none where the task is in
+    /// view and `shows_itself` there), out of it by the system's; nothing while presenting without the task, all of
+    /// that at the end.
+    pub(super) fn tell_waiting(&mut self, root: &Path, title: &'static str, told: String, shows_itself: bool, window: &mut Window, cx: &mut Context<Self>) {
+        cx.notify();
+        if self.find(root).is_some_and(|(pi, ti)| !self.shows(pi, ti)) {
+            self.hold_notice(root);
+            return;
+        }
         if window.is_window_active() {
-            window.push_notification(Notification::info(told).title("A task proposed"), cx);
+            if !(shows_itself && self.active.as_deref() == Some(root)) {
+                window.push_notification(Notification::info(told).title(title), cx);
+            }
         } else if state::settings().notifications {
-            let (tx, path) = (self.open_task_tx.clone(), parent.to_path_buf());
-            crate::desktop::notify_with("A task proposed", &told, move || {
+            let (tx, path) = (self.open_task_tx.clone(), root.to_path_buf());
+            crate::desktop::notify_with(title, &told, move || {
                 let _ = tx.send_blocking((path, None));
             });
         }
-        cx.notify();
     }
 
     /// Tasks proposed by agents, waiting for an answer: id, whose agent,
@@ -300,6 +344,7 @@ impl Workspace {
             started.child = made.map_or(Child::Declined, Child::Task);
             started.told = Some(std::time::Instant::now());
         }
+        self.tell_proposals(&parent, window, cx);
         self.save_later(cx);
         cx.notify();
     }
@@ -505,3 +550,45 @@ mod take_in_tests;
 #[cfg(all(test, unix))]
 #[path = "crew/tests/crew.rs"]
 mod tests;
+
+/// The keys of proposals among the questions over a tab: `proposal-` and its id.
+const PROPOSAL: &str = "proposal-";
+
+/// A proposal over its agent's tab: what the new task is to be, Start or Decline.
+fn proposal_card(id: u32, title: &SharedString, prompt: &SharedString, ws: WeakEntity<Workspace>, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let (muted, mono, code_ground) = (theme.muted_foreground, theme.mono_font_family.clone(), theme.muted);
+    let answer = move |allowed: bool| {
+        let ws = ws.clone();
+        move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+            let _ = ws.update(cx, |w, cx| w.answer_proposal(id, allowed, window, cx));
+        }
+    };
+    v_flex()
+        .id(("proposal-card", id))
+        .gap_2()
+        .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("The agent proposes a task of its own"))
+        .child(div().text_sm().child(title.clone()))
+        .child(
+            div()
+                .id(("proposal-prompt", id))
+                .max_h(px(240.))
+                .overflow_y_scroll()
+                .p_2()
+                .rounded(px(4.))
+                .bg(code_ground)
+                .font_family(mono)
+                .text_sm()
+                .whitespace_normal()
+                .child(crate::copying::text(("proposal-prompt-text", id), prompt.clone())),
+        )
+        .child(
+            h_flex()
+                .gap_2()
+                .items_end()
+                .child(div().flex_1().min_w_0().text_xs().text_color(muted).child("Started, it is a task of its own: a new worktree and branch from the base, with an agent told this."))
+                .child(Button::new(("proposal-card-decline", id)).small().label("Decline").on_click(answer(false)))
+                .child(Button::new(("proposal-card-start", id)).small().primary().label("Start").on_click(answer(true))),
+        )
+        .into_any_element()
+}

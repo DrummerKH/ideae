@@ -253,6 +253,11 @@ impl Workspace {
         }
         if changes.crew {
             self.crew.take_in(&machine.crew, &changes.crew_before);
+            // Proposals answered or made in another window: over their agents' tabs here as they are now.
+            let open: Vec<PathBuf> = self.projects.iter().flat_map(|p| &p.tasks).filter(|t| t.live.view.is_some()).map(|t| t.path.clone()).collect();
+            for root in open {
+                self.tell_proposals(&root, window, cx);
+            }
         }
         if changes.settings || changes.profiles {
             let mut settings = state::settings();

@@ -130,10 +130,11 @@ fn from_hex(text: &str) -> Option<Vec<u8>> {
 }
 
 /// Whether `COPY (…)` can carry it: plain reads, not `SHOW`, `EXPLAIN` or `RETURNING`.
+/// Its words outside strings and comments: `'% into %'` in a filter, or a hint before it, does not make a read another.
 fn copies(sql: &str) -> bool {
-    let lower = sql.trim_start().to_ascii_lowercase();
-    let first = lower.split_whitespace().next().unwrap_or("");
-    matches!(first, "select" | "values" | "table" | "with") && !lower.split_whitespace().any(|w| w == "into") || (matches!(first, "insert" | "update" | "delete" | "merge") && super::statement::top_words(sql).iter().any(|w| w == "returning"))
+    let words = super::statement::top_words(sql);
+    let first = words.first().map_or("", String::as_str);
+    matches!(first, "select" | "values" | "table" | "with") && !words.iter().any(|w| w == "into") || (matches!(first, "insert" | "update" | "delete" | "merge") && words.iter().any(|w| w == "returning"))
 }
 
 impl Postgres {
@@ -171,7 +172,8 @@ impl Postgres {
         let writes = super::statement::writes(sql);
         let mut count = 0u64;
         let statement = sql.trim().trim_end_matches(';');
-        let reader = self.client.copy_out(format!("COPY ({statement}) TO STDOUT").as_str()).map_err(error)?;
+        // On a line of its own: a comment at its end (`-- note`) would take the bracket with it.
+        let reader = self.client.copy_out(format!("COPY ({statement}\n) TO STDOUT").as_str()).map_err(error)?;
         let mut reader = std::io::BufReader::new(reader);
         let mut line = Vec::new();
         loop {
@@ -485,5 +487,7 @@ mod tests {
         assert!(copies("insert into t values (1) returning id"), "a long RETURNING streams too");
         assert!(!copies("insert into t values (1)"));
         assert!(!copies("select 1 into t2"));
+        assert!(copies("select first_name from clients where note ilike '% into %' -- look into it"), "words in a string or a comment are not its own");
+        assert!(copies("/*+ IndexScan(c) */ select first_name from clients c"), "nor is a hint before it");
     }
 }
