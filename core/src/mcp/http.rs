@@ -25,8 +25,12 @@ use super::{Answer, CREW_ENV, ID_ENV, PORT_ENV, Request, TICKET_ENV, TOKEN_ENV, 
 
 /// Whether a token is its worktree's.
 pub type Verify = dyn Fn(&Path, &str) -> bool + Send + Sync;
-/// A tool's call, asked of the window.
-pub type Ask = dyn Fn(Request) -> Answer + Send + Sync;
+/// A tool's call, asked of the window while the second says its agent still waits ([`super::ask`]).
+pub type Ask = dyn Fn(Request, &dyn Fn() -> bool) -> Answer + Send + Sync;
+
+/// The calls under way, by worktree, agent and the call's id: one its agent cancels is given up on.
+type Calls = std::sync::Mutex<std::collections::HashMap<(PathBuf, Option<String>, String), Arc<std::sync::atomic::AtomicBool>>>;
+static CALLS: std::sync::LazyLock<Calls> = std::sync::LazyLock::new(Default::default);
 
 const MAX_HEAD: usize = 16 << 10;
 const MAX_BODY: usize = 4 << 20;
@@ -273,6 +277,12 @@ fn handle(mut stream: TcpStream, port: u16, verify: &Verify, ask: Arc<Ask>, beat
         crew: flag("x-ideae-crew"),
         ticket: flag("x-ideae-ticket"),
     };
+    if let Some(id) = super::cancelled_call(&msg) {
+        let calls = CALLS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(gone) = calls.get(&(who.root.clone(), who.agent.clone(), id)) {
+            gone.store(true, Ordering::Release);
+        }
+    }
     // A notification or a response: taken, nothing to say.
     if msg.get("id").is_none() || !msg.get("method").is_some_and(Value::is_string) {
         return respond(&mut stream, "202 Accepted", "", b"", "");
@@ -281,7 +291,7 @@ fn handle(mut stream: TcpStream, port: u16, verify: &Verify, ask: Arc<Ask>, beat
     if msg.get("method").and_then(Value::as_str) == Some("tools/call") && streams {
         return call_streamed(stream, msg, who, ask, beat);
     }
-    let reply = super::reply(&msg, &who, &|request| ask(request)).unwrap_or(Value::Null);
+    let reply = super::reply(&msg, &who, &|request| ask(request, &|| true)).unwrap_or(Value::Null);
     respond(&mut stream, "200 OK", "", reply.to_string().as_bytes(), "application/json")
 }
 
@@ -299,15 +309,33 @@ fn call_streamed(mut stream: TcpStream, msg: Value, who: Who, ask: Arc<Ask>, bea
         stream.write_all(event(&busy).as_bytes())?;
         return stream.flush();
     }
+    // Gone once its agent cancels it or its stream is cut: the window is told by its socket closing.
+    let gone = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let key = (who.root.clone(), who.agent.clone(), id.to_string());
+    CALLS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(key.clone(), gone.clone());
     let (tx, rx) = std::sync::mpsc::channel();
+    let asked = gone.clone();
     let spawned = std::thread::Builder::new().name("mcp-http-ask".into()).spawn(move || {
-        let _ = tx.send(super::reply(&msg, &who, &|request| ask(request)));
+        let _ = tx.send(super::reply(&msg, &who, &|request| ask(request, &|| !asked.load(Ordering::Acquire))));
         ASKING.fetch_sub(1, Ordering::Relaxed);
     });
-    if let Err(e) = spawned {
-        ASKING.fetch_sub(1, Ordering::Relaxed);
-        return Err(e);
+    let answered = match spawned {
+        Ok(_) => call_answered(stream, rx, &id, progress, beat),
+        Err(e) => {
+            ASKING.fetch_sub(1, Ordering::Relaxed);
+            Err(e)
+        }
+    };
+    gone.store(true, Ordering::Release);
+    let mut calls = CALLS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if calls.get(&key).is_some_and(|own| Arc::ptr_eq(own, &gone)) {
+        calls.remove(&key);
     }
+    answered
+}
+
+/// Its answer when it comes, a beat until then; an error where the agent's stream is cut.
+fn call_answered(mut stream: TcpStream, rx: std::sync::mpsc::Receiver<Option<Value>>, id: &Value, progress: Option<Value>, beat: Duration) -> io::Result<()> {
     let mut beats = 0u64;
     let reply = loop {
         match rx.recv_timeout(beat) {
@@ -344,7 +372,7 @@ mod tests {
         let listener = bind().unwrap();
         let port = listener.local_addr().unwrap().port();
         let verify: Arc<Verify> = Arc::new(|root: &Path, token: &str| super::super::token_ok_with(b"key", root, token));
-        let ask: Arc<Ask> = Arc::new(move |request: Request| {
+        let ask: Arc<Ask> = Arc::new(move |request: Request, _: &dyn Fn() -> bool| {
             std::thread::sleep(answer_after);
             Answer::ok(format!("{} of {} by {:?}", request.tool, request.root.display(), request.agent))
         });
@@ -418,6 +446,51 @@ mod tests {
         let (_, reply) = post(port, &headers, &call);
         let progress = reply.find("notifications/progress").expect("progress while it waits");
         assert!(reply.find("wait_for of /w/a").is_some_and(|answer| answer > progress), "{reply}");
+    }
+
+    /// A call its agent cancels, or whose stream it cuts, is given up on in the window too: the user is not left asked
+    /// what nobody waits for (a query to run).
+    #[test]
+    fn a_call_given_up_on_is_given_up_in_the_window() {
+        let listener = bind().unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let verify: Arc<Verify> = Arc::new(|root: &Path, token: &str| super::super::token_ok_with(b"key", root, token));
+        let (tx, given_up) = std::sync::mpsc::channel::<String>();
+        let tx = std::sync::Mutex::new(tx);
+        let ask: Arc<Ask> = Arc::new(move |request: Request, waits: &dyn Fn() -> bool| {
+            while waits() {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let _ = tx.lock().unwrap().send(request.tool.clone());
+            Answer::error("given up")
+        });
+        serve_beating(listener, verify, ask, TEST_BEAT).unwrap();
+        let root = Path::new("/w/a");
+        let headers = [("Host", format!("localhost:{port}")), ("Authorization", format!("Bearer {}", super::super::token_with(b"key", root))), ("X-Ideae-Root", encode_root(root)), ("X-Ideae-Agent", "q-1".to_string())];
+        let call = |id: u32, tool: &str| json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": tool, "arguments": {} } });
+
+        // Cancelled: the window's question ends, the call's stream gets its answer.
+        let (h, c) = (headers.clone(), call(3, "run_sql"));
+        let waiting = std::thread::spawn(move || post(port, &h, &c));
+        std::thread::sleep(TEST_BEAT);
+        let another = [("Host", format!("localhost:{port}")), headers[1].clone(), headers[2].clone(), ("X-Ideae-Agent", "q-2".to_string())];
+        assert_eq!(post(port, &another, &json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": 3 } })).0, 202);
+        assert!(given_up.recv_timeout(TEST_BEAT * 3).is_err(), "another agent's call of that id is not this one");
+        assert_eq!(post(port, &headers, &json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": 3 } })).0, 202);
+        assert_eq!(given_up.recv_timeout(Duration::from_secs(5)).as_deref(), Ok("run_sql"));
+        assert!(waiting.join().unwrap().1.contains("given up"));
+
+        // Its stream cut: found at the next beat.
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let body = call(4, "run_sql").to_string();
+        let mut request = format!("POST /mcp HTTP/1.1\r\nContent-Length: {}\r\nAccept: text/event-stream\r\n", body.len());
+        for (name, value) in &headers {
+            request.push_str(&format!("{name}: {value}\r\n"));
+        }
+        stream.write_all(format!("{request}\r\n{body}").as_bytes()).unwrap();
+        std::thread::sleep(TEST_BEAT / 2);
+        drop(stream);
+        assert_eq!(given_up.recv_timeout(Duration::from_secs(5)).as_deref(), Ok("run_sql"));
     }
 
     #[test]

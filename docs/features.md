@@ -485,7 +485,10 @@ and wait for what they say; off, it is not shown those tools at all:
   nothing or from a copy of the asking agent's conversation. It can only read,
   so it starts at once; its row and tab are where yours are.
 - `start_task`: a task of its own, with a title and a prompt. You are asked
-  first (Start it / Decline); allowed, its worktree is made out of view, its
+  first (Start / Decline), in Needs you and in a card over the asking agent's
+  tab: that tab alone is held (its keys too, nothing typed goes to the agent),
+  the rest of the window is yours, and a task out of view has that tab put in
+  front for when you come to it; allowed, its worktree is made out of view, its
   agent sent the prompt, and it is listed under the task whose agent asked.
 - `wait_for`: waits, a few minutes a call, for that agent to end its turn or
   ask you something, and gives what it said; `tell_agent` sends it more;

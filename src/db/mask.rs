@@ -370,6 +370,26 @@ impl Masker {
         self.told(sql, found)
     }
 
+    /// A user's definition as a server shows it (`SHOW GRANTS` of MariaDB and MySQL before 5.7): the literal after each
+    /// `IDENTIFIED` (`BY PASSWORD '*…'`, `VIA plugin USING '…'`, `WITH plugin AS '…'`), the password's hash, masked
+    /// whole; the rest as it is.
+    pub fn secrets(&self, value: &str) -> String {
+        let lower = value.to_ascii_lowercase();
+        let bytes = value.as_bytes();
+        let mut found = Vec::new();
+        let mut at = 0;
+        while let Some(word) = lower.get(at..).and_then(|rest| rest.find("identified")).map(|p| at + p) {
+            let after = word + "identified".len();
+            let Some(open) = bytes.get(after..).and_then(|rest| rest.iter().position(|b| *b == b'\'')).map(|p| after + p) else { break };
+            let close = quoted_end(bytes, b'\'', open + 1);
+            if let Some(raw) = value.get(open + 1..close).filter(|raw| !raw.is_empty()) {
+                found.push((open + 1..close, self.token(raw)));
+            }
+            at = close.max(after);
+        }
+        self.told(value, found)
+    }
+
     /// A server's error: as text, and the value it quotes after `: "`, `value "`, `: '`, `entry '` (a cast that
     /// failed, a number out of range), its names of columns and tables kept.
     pub fn error(&self, said: &str) -> String {

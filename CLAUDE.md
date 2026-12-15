@@ -28,7 +28,7 @@ src/workspace/side.rs      worktrees an agent made for itself: told apart, folde
 src/workspace/automation.rs  a project's setup, teardown and check, the trust its .ideae.toml needs, hints, Project settings…
 src/workspace/agents_ui.rs choosing agents: the picker, a project's agent, Continue with another agent
 src/workspace/db_ui.rs     an agent's database tools through the MCP server: the connections open to agents, a query checked and handed to its task, the user told
-src/workspace/crew.rs      agents a task's agent starts through the MCP server: a question beside the main thread, a task the user allows; waiting for what they say
+src/workspace/crew.rs      agents a task's agent starts through the MCP server: a question beside the main thread, a task the user allows (asked over its agent's tab too); waiting for what they say
 src/workspace/children.rs  subagents of a task's agents (Claude Code's `Agent` tool): heard by their hooks, read from their files, a row under their agent while they work or until its next prompt; an agent's turn that ends with some in the background is not over
 src/workspace/questions.rs questions asked aside: an agent of their own beside the main thread's (`Who::Question`), their rows, closing and asking again
 src/workspace/insights.rs  Insights read in the background (on the tab's opening, new ones counted hourly), their actions, events noted
@@ -46,7 +46,8 @@ src/task/          one task, a module: what is private to it is seen by all of i
   sql_grid.rs      a result's typed rows for the table
   sql_schema.rs    its Schema tab and the editor's completions from it
   sql_dialog.rs    a connection's form, import from DataGrip
-  db_ask.rs        a query the task's agent asks to have run: put to the user when the task is in view, Run or Decline, its rows told
+  db_ask.rs        a query the task's agent asks to have run: a question over that agent's tab, Run or Decline, its rows told; production unlocked for its agent queries alone, a bar with Lock
+  over_tab.rs      over a tab's content: its bars under its head, all at once in the order they came (`bar` their look); a question that holds that tab alone (`TabAsk`: dimmed, a card, its keys), the rest of the window free
   preview.rs       a file drawn beside or instead of its text: Markdown, SVG, CSV/TSV; HTML in a Web tab
   refresh.rs       the files watched, git read in the background (`refresh_loop`), what it read applied: diffs (Diffs), files, the branch
   tabs.rs          tab kinds, which is in front, closing (one, many, a pane's) and reopening, dragging

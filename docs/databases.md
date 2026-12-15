@@ -112,7 +112,8 @@ that changes data or writes somewhere, at any depth (a `DELETE` in a `WITH`, `FO
 `EXPLAIN ANALYZE` of a write, `SELECT … INTO`); one that calls a function that does more
 than read (ends sessions, reaches another server or the server's files, takes a lock that
 outlives it: `dblink`, `pg_terminate_backend`, `pg_read_file`, `lo_import`, `LOAD_FILE`,
-`GET_LOCK`…, by name and by family: `pg_ls_…`, `pg_logical_…`, `lo_…`); a locking read
+`GET_LOCK`…, by name and by family: `pg_ls_…`, `pg_logical_…`, `pg_create_…` and `pg_copy_…`
+(a replication slot outlives the rollback), `lo_…`); a locking read
 (`FOR SHARE`); and whatever a server could read as more than one statement or otherwise than
 ideae reads it — a `;` anywhere but at its end, a backslash before a quote, a `\r` alone, a
 control or invisible character, MySQL's and MariaDB's `/*! … */` and `/*M! … */`, Postgres's
@@ -120,18 +121,23 @@ control or invisible character, MySQL's and MariaDB's `/*! … */` and `/*M! …
 and on MySQL a statement of another kind commits before it runs: the wall is the connection's
 login, which for agents had best only read (on Postgres a role with `pg_read_all_data`, on
 MySQL a user with `SELECT` alone). The
-question comes up when the task is in view, with where it is to run — its connection as it
-is now, its server's address too — and the statement exactly as it runs, **Run** or
-**Decline**; of several, each has a box to leave it out (**Run on 3 of 4**). Until then the
-task waits in Needs you, and you are told (while presenting, at its end); the same query
-asked again takes its waiting place, another is refused until it is answered. Run, it
+question is a card over the asking agent's tab, which it holds alone, its keys too (the rest of
+the window is yours meanwhile; a proposed task asks so too), with where it is to run — its connection as it is now, its server's address
+too — and the statement exactly as it runs, **Run** or **Decline**; of several, each has a box
+to leave it out (**Run on 3 of 4**). Until then the task waits in Needs you, and you are told
+unless that tab is before you (while presenting, at its end); a task out of view has the
+agent's tab put in front for when you come. The same query asked again takes its waiting
+place, another is refused until it is answered; one its agent gives up on (its call
+cancelled, the agent gone) is taken away. Run, it
 goes to each in turn on a connection of its own in a read-only transaction rolled back
 after, stopped after two minutes, and the agent gets the first 200 rows of each, a line
 each, long values cut, in a block per target with its error if it failed — an error on the
-way there without its addresses and logins. On a locked production, Run unlocks production
-first, as Unlock production does, for its minutes, then runs. Pausing or closing the task
-answers a waiting question so and closes it, and stops its running queries where they are
-(the server's own limit of two minutes stands too: MySQL's and MariaDB's, Postgres's). The tools are listed
+way there without its addresses and logins. On production, Run unlocks it for this task's
+agent queries alone, for production's minutes — your SQL files, the panel and other tasks stay
+locked; each query is still shown first — told in a red bar over the agent's tab with **Lock**,
+which locks it again and stops those running on production; Lock production by hand, or its
+time running out, does the same for every task. Pausing or closing the task answers a waiting question so, stops its
+running queries where they are and locks production for it again (the server's own limit of two minutes stands too: MySQL's and MariaDB's, Postgres's). The tools are listed
 to every agent: one at work sees a connection as soon as it is opened to agents (one started
 before ideae had these tools, once restarted). Names are told apart by the agent as written,
 so two connections open to agents under one name are refused until one is renamed. Redis is
@@ -151,7 +157,7 @@ addresses, documents, IBANs, cards' numbers, IP addresses, passwords and tokens,
 20022's elements of a party (`Nm`, `PstlAdr`, `CtctDtls`, `PrvtId`, `DbtrAcct`,
 `CdtrAcct`…); and its server's own tables that hold values of others or passwords: on
 Postgres `pg_stats`' values, on MySQL `COLUMN_STATISTICS`' histograms and `mysql.user`'s
-`authentication_string`. Left as it comes, the list is its kind's, and follows the
+`authentication_string` (and the hash `SHOW CREATE USER` writes, its result masked whole; the one after `IDENTIFIED` in `SHOW GRANTS` of MariaDB and of MySQL before 5.7). Left as it comes, the list is its kind's, and follows the
 connection made another kind; once changed it is yours. A server's lists of its own
 sessions (`client_addr`, `Host`) are its clients' machines, no person's, and told as they
 are. A name that ends as a key, a time, a flag or a kind

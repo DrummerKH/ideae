@@ -28,12 +28,14 @@ impl Workspace {
             [one] => one.label(),
             many => format!("{} tenants", many.len()),
         };
-        if let Err(ask) = view.update(cx, |t, cx| t.ask_db(DbAsk::new(targets, sql, answer, request.agent.clone()), cx)) {
+        let in_view = self.active.as_deref() == Some(request.root.as_path());
+        if let Err(ask) = view.update(cx, |t, cx| t.ask_db(DbAsk::new(targets, sql, answer, request.agent.as_deref()), in_view, window, cx)) {
             ask.refuse("Another query of this task waits for the user: ask again once it is answered.");
             return;
         }
         let by = self.find(&request.root).map(|(pi, ti)| self.task_title(pi, ti, cx)).unwrap_or_default();
-        // In view, the question itself comes up.
-        self.tell_waiting(&request.root, "A query to run", format!("The agent of {by} asks to run a query on {shown_name}. It waits in Needs you."), true, window, cx);
+        // Its agent's tab in sight, the question is there to see.
+        let in_sight = view.read(cx).db_ask_in_sight();
+        self.tell_waiting(&request.root, "A query to run", format!("The agent of {by} asks to run a query on {shown_name}. It waits in Needs you."), in_sight, window, cx);
     }
 }

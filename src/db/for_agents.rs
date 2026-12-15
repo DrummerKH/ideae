@@ -102,6 +102,7 @@ const ACTING_KINDS: &[&str] = &[
     "pg_ls_",
     "pg_logical_",
     "pg_create_",
+    "pg_copy_",
     "pg_drop_",
     "pg_backup_",
     "pg_file_",
@@ -217,28 +218,29 @@ pub fn checked(args: &serde_json::Value) -> Result<(Vec<Target>, String), String
 /// each once, at most [`MOST_TARGETS`].
 pub fn named_targets(args: &serde_json::Value) -> Result<Vec<(String, Option<String>)>, String> {
     let text = |value: &serde_json::Value, key: &str| value.get(key).and_then(serde_json::Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
-    let mut named: Vec<(String, Option<String>)> = Vec::new();
+    let mut once: Vec<(String, Option<String>)> = Vec::new();
+    // Each once; bounded as they are read: a list of thousands is not read through.
+    let mut add = |target: (String, Option<String>)| {
+        if once.contains(&target) {
+            return Ok(());
+        }
+        if once.len() == MOST_TARGETS {
+            return Err(format!("At most {MOST_TARGETS} targets at once."));
+        }
+        once.push(target);
+        Ok(())
+    };
     match args.get("targets").and_then(serde_json::Value::as_array) {
         Some(targets) => {
             for target in targets {
                 let Some(connection) = text(target, "connection") else { return Err("Each target needs a connection.".into()) };
-                named.push((connection, text(target, "database")));
+                add((connection, text(target, "database")))?;
             }
         }
         None => {
             if let Some(connection) = text(args, "connection") {
-                named.push((connection, text(args, "database")));
+                add((connection, text(args, "database")))?;
             }
-        }
-    }
-    let mut once = Vec::new();
-    for target in named {
-        if !once.contains(&target) {
-            // Bounded before it is compared further: a list of thousands is not read through.
-            if once.len() == MOST_TARGETS {
-                return Err(format!("At most {MOST_TARGETS} targets at once."));
-            }
-            once.push(target);
         }
     }
     match once.is_empty() {
@@ -427,8 +429,8 @@ fn dollar_quoted(sql: &str) -> bool {
     })
 }
 
-/// Told of a target its task's end stopped, or left before it ran.
-pub const STOPPED: &str = "Not run to its end: the task was paused or closed.";
+/// Told of a target stopped by its task's end or a lock of production, or left before it ran.
+pub const STOPPED: &str = "Not run to its end: stopped in ideae (the task paused or closed, or production locked again for it).";
 
 /// An error on the way to the server as the agent is told it: the addresses and logins of the connection and its
 /// bastion, and any IPv4 address, left out (the agent is told no address, no login).
@@ -630,9 +632,11 @@ fn told(result: &Collect, took: Duration, most_text: usize, masker: Option<&Mask
     }
     text.push_str(&result.columns.iter().map(|(name, _)| cell_text(name)).collect::<Vec<_>>().join("\t"));
     text.push('\n');
-    let whole: Vec<bool> = result.columns.iter().map(|(name, source)| masker.is_some_and(|m| m.masks_column(name, source.as_ref()))).collect();
     let words = statement::top_words(sql);
     let first = words.first().map_or("", String::as_str);
+    // MySQL's `SHOW CREATE USER` writes the password's hash in its text, which `authentication_string` masks.
+    let creates_user = first == "show" && words.get(1).is_some_and(|w| w == "create") && words.get(2).is_some_and(|w| w == "user");
+    let whole: Vec<bool> = result.columns.iter().map(|(name, source)| masker.is_some_and(|m| creates_user || m.masks_column(name, source.as_ref()))).collect();
     // A plan, a server's settings: no row's values.
     let tells_rows = !matches!(first, "explain" | "show" | "describe" | "desc");
     // Each column of an expression by its own item of the list where the list is read (`max(created_at)` is not
@@ -689,6 +693,8 @@ fn told(result: &Collect, took: Duration, most_text: usize, masker: Option<&Mask
                     // A flag of a person's data is not it (`email IS NULL AS no_email`).
                     (Some(_), _) if matches!(&*shown, "t" | "f" | "true" | "false") => shown,
                     (Some(m), _) if of(&whole, column) => m.whole(&shown).into(),
+                    // A user's password hash in a grant's text (`SHOW GRANTS` of MariaDB, of MySQL before 5.7).
+                    (Some(m), Cell::Text(_)) if first == "show" && shown.to_ascii_lowercase().contains("identified") => m.text(&m.secrets(&shown)).into(),
                     (Some(m), Cell::Bytes(_)) => m.token(&shown).into(),
                     (Some(m), _) if expression.get(column) == Some(&Expression::Masked) => m.whole(&shown).into(),
                     // Unsure of which item it is: what is no person's (a status, a time of a day, an amount, a uuid, a
@@ -947,8 +953,9 @@ mod tests {
         assert!(ok("(SELECT 1) UNION ALL (SELECT 2)").is_ok() && ok("(DELETE FROM t)").is_err(), "in brackets as a whole");
         assert!(ok("SELECT market_share, share FROM t").is_ok(), "a column named share");
         assert!(ok("SELECT payload #>> '{a,b}', id::text FROM t WHERE note ILIKE '%x%' LIMIT 5").is_ok(), "Postgres's operators");
-        // A third look: MySQL's comment goes on past a `\r`; a number through its dot; functions that write anyway.
-        for hidden in ["SELECT 1 #\r'\nDROP TABLE t -- '", "SELECT 1 -- \r'\nDROP TABLE t -- '", "SELECT 1.e5into OUTFILE '/tmp/z'", "SELECT asynchronous_connection_failover_add_source('ch', 'h', 3306, '', 50)", "SELECT pg_logical_emit_message(false, 'p', 'x')", "SELECT pg_background_launch('delete from t')", "SELECT * FROM pg_ls_waldir()", "SELECT pg_create_restore_point('x')", "SELECT setval('s', 1)"] {
+        // A third look: MySQL's comment goes on past a `\r`; a number through its dot; functions that write anyway (a
+        // slot copied outlives the rollback, holding the server's WAL).
+        for hidden in ["SELECT 1 #\r'\nDROP TABLE t -- '", "SELECT 1 -- \r'\nDROP TABLE t -- '", "SELECT 1.e5into OUTFILE '/tmp/z'", "SELECT asynchronous_connection_failover_add_source('ch', 'h', 3306, '', 50)", "SELECT pg_logical_emit_message(false, 'p', 'x')", "SELECT pg_background_launch('delete from t')", "SELECT * FROM pg_ls_waldir()", "SELECT pg_create_restore_point('x')", "SELECT setval('s', 1)", "SELECT pg_copy_physical_replication_slot('a', 'b')", "SELECT pg_copy_logical_replication_slot('a', 'b')"] {
             assert!(ok(hidden).is_err() && my(hidden).is_err(), "{hidden:?}");
         }
         assert_eq!(ok("SELECT 1\r\nFROM t").unwrap(), "SELECT 1\nFROM t", "a line's end as \\n");
@@ -970,10 +977,10 @@ mod tests {
         assert!(named_targets(&json!({})).is_err());
         let too_many: Vec<_> = (0..=MOST_TARGETS).map(|n| json!({ "connection": format!("c{n}") })).collect();
         assert!(named_targets(&json!({ "targets": too_many })).is_err());
-        let thousands: Vec<_> = (0..40_000).map(|n| json!({ "connection": format!("c{n}") })).collect();
-        let started = Instant::now();
-        assert!(named_targets(&json!({ "targets": thousands })).is_err());
-        assert!(started.elapsed() < Duration::from_secs(1), "not compared through");
+        // Not read past the bound: what comes after it is not looked at.
+        let mut past: Vec<_> = (0..=MOST_TARGETS).map(|n| json!({ "connection": format!("c{n}") })).collect();
+        past.push(json!({ "database": "no connection" }));
+        assert!(named_targets(&json!({ "targets": past })).unwrap_err().starts_with("At most"));
     }
 
     /// The agent is told no address and no login, an error of the way there included.
@@ -1093,6 +1100,34 @@ mod tests {
 
     /// Read through a CTE, a subquery or a union's other branch, a column has no item of its own: where the statement
     /// names a person's column, its text is masked unless it is a time, a number or a uuid.
+    /// As it comes from MySQL 8: the hash's bytes as they are, a quote among them escaped.
+    #[test]
+    fn a_user_s_password_hash_is_masked() {
+        let m = Masker::new(b"k", &mask::columns_of(Driver::MySql, None));
+        let value = "CREATE USER `ro`@`%` IDENTIFIED WITH 'caching_sha2_password' AS '$A$005$X\\\"<<8&d`\u{7}\t\u{8}\u{1f}cYs\u{1d}YL<,nSYiuH3lYSQkuYdOEEKM4kHz42KDHYNc/NfOvRaKooC' REQUIRE NONE";
+        let result = Collect { columns: vec![("CREATE USER for ro@%".into(), None)], rows: vec![vec![Cell::Text(value.into())].into()], cut: false };
+        let masked = told(&result, Duration::ZERO, MOST_TEXT, Some(&m), "SHOW CREATE USER 'ro'@'%'", Driver::MySql);
+        assert!(!masked.contains("NfOvRaKooC") && masked.lines().nth(2).is_some_and(|line| line.starts_with("MASKED:")), "{masked}");
+        let plain = told(&result, Duration::ZERO, MOST_TEXT, None, "SHOW CREATE USER 'ro'@'%'", Driver::MySql);
+        assert!(plain.contains("NfOvRaKooC"), "as it is where the connection says so");
+    }
+
+    #[test]
+    fn a_grant_s_password_hash_is_masked() {
+        let m = Masker::new(b"k", &mask::columns_of(Driver::MySql, None));
+        let grants = |value: &str| {
+            let result = Collect { columns: vec![("Grants for app@%".into(), None)], rows: vec![vec![Cell::Text(value.into())].into()], cut: false };
+            told(&result, Duration::ZERO, MOST_TEXT, Some(&m), "SHOW GRANTS FOR 'app'@'%'", Driver::MySql).lines().nth(2).unwrap_or_default().to_string()
+        };
+        let hash = "*94BDCEBE19083CE2A1F959FD02F964C7AF4CFC29";
+        let old = grants(&format!("GRANT USAGE ON *.* TO `app`@`%` IDENTIFIED BY PASSWORD '{hash}'"));
+        assert_eq!(old, format!("GRANT USAGE ON *.* TO `app`@`%` IDENTIFIED BY PASSWORD '{}'", m.token(hash)));
+        let maria = grants(&format!("GRANT USAGE ON *.* TO `app`@`%` IDENTIFIED VIA mysql_native_password USING '{hash}' OR unix_socket"));
+        assert!(!maria.contains(hash) && maria.contains("OR unix_socket"), "{maria}");
+        let none = "GRANT SELECT ON `app`.* TO `app`@`%`";
+        assert_eq!(grants(none), none, "a grant without one as it is");
+    }
+
     #[test]
     fn a_column_read_through_another_select_is_masked() {
         let m = Masker::new(b"k", &mask::columns_of(Driver::Postgres, None));

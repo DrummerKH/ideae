@@ -77,6 +77,8 @@ impl Workspace {
         let entry = self.entry_mut(path)?;
         entry.live.view = Some(view.clone());
         self.show_side_child(path, &view, window, cx);
+        // Proposals of its agent's of before, over its tab.
+        self.tell_proposals(path, window, cx);
         let entry = self.entry_mut(path)?;
         // Come back while nobody looked: what a restore does on the spot.
         if let Some(told) = entry.woke.take() {

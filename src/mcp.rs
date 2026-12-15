@@ -190,7 +190,7 @@ fn serve_one(mut stream: Box<dyn Stream>, on_request: &(dyn Fn(Request, async_ch
             }
             let (tx, rx) = async_channel::bounded(1);
             on_request(request, tx);
-            let answer = rx.recv_blocking().unwrap_or_else(|_| Answer::error("ideae's window closed before it answered"));
+            let Some(answer) = answered(&rx, &mut *stream) else { return };
             match &host {
                 Some(host) => Answer { text: unkeyed(&answer.text, host), ..answer },
                 None => answer,
@@ -201,6 +201,34 @@ fn serve_one(mut stream: Box<dyn Stream>, on_request: &(dyn Fn(Request, async_ch
     };
     let _ = stream.write_all(&serde_json::to_vec(&answer).unwrap_or_default());
     let _ = stream.write_all(b"\n");
+}
+
+/// The window's answer; none where the one asking has gone first (its call cancelled, its agent ended): `rx` is
+/// dropped then, and what waits for the user to answer sees its sender closed (`task/db_ask.rs`).
+fn answered(rx: &async_channel::Receiver<Answer>, stream: &mut dyn Stream) -> Option<Answer> {
+    loop {
+        match rx.try_recv() {
+            Ok(answer) => return Some(answer),
+            Err(async_channel::TryRecvError::Closed) => return Some(Answer::error("ideae's window closed before it answered")),
+            // The read that looks for its going is the wait: an answer is taken within its time.
+            Err(async_channel::TryRecvError::Empty) if gone(stream) => return None,
+            Err(async_channel::TryRecvError::Empty) => {}
+        }
+    }
+}
+
+/// Whether the other end has closed, waiting a moment for it: it sends nothing more after its question, so an end
+/// read is its going.
+fn gone(stream: &mut dyn Stream) -> bool {
+    stream.set_timeout(Some(std::time::Duration::from_millis(20)));
+    let mut byte = [0u8; 1];
+    let gone = match stream.read(&mut byte) {
+        Ok(0) => true,
+        Ok(_) => false,
+        Err(e) => !matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut | std::io::ErrorKind::Interrupted),
+    };
+    stream.set_timeout(Some(std::time::Duration::from_secs(10)));
+    gone
 }
 
 /// A path an agent of the remote task at `root` gives (absolute, as there),
@@ -277,15 +305,32 @@ mod tests {
         let address = address();
         let root = PathBuf::from("/w/task");
         let asked = Request { root: root.clone(), token: token(&root), tool: "open_files".into(), args: serde_json::Value::Null, agent: None };
-        assert!(ask(&address, &asked).text.contains("not open"), "no window");
+        let waits = || true;
+        assert!(ask(&address, &asked, &waits).text.contains("not open"), "no window");
 
-        listen(|request, answer| {
+        // `run_sql` is left waiting, as for a user who has not answered.
+        let unanswered: std::sync::Arc<std::sync::Mutex<Option<async_channel::Sender<Answer>>>> = Default::default();
+        let kept = unanswered.clone();
+        listen(move |request, answer| {
+            if request.tool == "run_sql" {
+                *kept.lock().unwrap() = Some(answer);
+                return;
+            }
             let _ = answer.try_send(Answer::ok(format!("{} of {}", request.tool, request.root.display())));
         })
         .unwrap();
-        let heard = ask(&address, &asked);
+        let heard = ask(&address, &asked, &waits);
         assert_eq!((heard.text.as_str(), heard.error), ("open_files of /w/task", false));
-        let other = ask(&address, &Request { root: PathBuf::from("/w/other"), ..asked });
+        // Given up on by the one asking: the window's side sees it, and so does what waits for the user.
+        let started = std::time::Instant::now();
+        let given_up = ask(&address, &Request { tool: "run_sql".into(), ..asked.clone() }, &|| started.elapsed() < std::time::Duration::from_millis(300));
+        assert!(given_up.error && given_up.text.contains("given up"), "{}", given_up.text);
+        let closed = (0..100).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            unanswered.lock().unwrap().as_ref().is_some_and(async_channel::Sender::is_closed)
+        });
+        assert!(closed, "the window let it go");
+        let other = ask(&address, &Request { root: PathBuf::from("/w/other"), ..asked }, &waits);
         assert!(other.error && other.text.contains("token"), "another worktree, its token not had: {}", other.text);
         let _ = std::fs::remove_file(&address);
         let _ = std::fs::remove_dir_all(&dir);

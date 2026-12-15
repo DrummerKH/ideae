@@ -575,11 +575,6 @@ impl WindowState {
         cx.notify();
     }
 
-    /// ideae patch (root): whether the dialog `id` is up and not closing.
-    pub(crate) fn has_dialog(&self, id: DialogId) -> bool {
-        self.active_dialogs.iter().any(|dialog| !dialog.closing && dialog.id == id.0)
-    }
-
     /// Closes the dialog `id` returned by [`WindowState::open_dialog`]. Does nothing
     /// when that dialog is already closed or closing.
     ///

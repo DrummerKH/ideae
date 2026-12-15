@@ -105,8 +105,10 @@ pub fn window_socket() -> PathBuf {
 
 pub use crate::ipc::Stream;
 
-/// Asks the window; a check can take as long as it runs.
-pub fn ask(address: &str, request: &Request) -> Answer {
+/// Asks the window; a check can take as long as it runs, while `waits` says the agent still waits for it. Once it
+/// does not (the call cancelled, the agent gone), the question is dropped: the window sees its socket close and
+/// leaves off asking the user (a query to run, `task/db_ask.rs`).
+pub fn ask(address: &str, request: &Request, waits: &dyn Fn() -> bool) -> Answer {
     if address.is_empty() {
         return Answer::error("ideae's window is not reached from this machine: its socket was not forwarded here (the window says why)");
     }
@@ -118,10 +120,26 @@ pub fn ask(address: &str, request: &Request) -> Answer {
     };
     let _ = stream.write_all(&serde_json::to_vec(request).unwrap_or_default());
     let _ = stream.write_all(b"\n");
-    let mut reply = String::new();
-    let _ = stream.read_to_string(&mut reply);
-    serde_json::from_str(&reply).unwrap_or_else(|_| Answer::error("ideae's window gave no answer"))
+    // Read in turns, to look between them whether the agent still waits.
+    stream.set_timeout(Some(LOOK_AGAIN));
+    let (mut reply, mut chunk) = (Vec::new(), [0u8; 8192]);
+    loop {
+        match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => reply.extend_from_slice(&chunk[..n]),
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut | std::io::ErrorKind::Interrupted) => {
+                if !waits() {
+                    return Answer::error("the call was given up on before ideae's window answered");
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    serde_json::from_slice(&reply).unwrap_or_else(|_| Answer::error("ideae's window gave no answer"))
 }
+
+/// How often a call waiting for the window looks whether its agent still waits.
+const LOOK_AGAIN: Duration = Duration::from_millis(500);
 
 // ------------------------------------------------------------ the server
 
@@ -347,15 +365,60 @@ pub fn run_server() {
         ticket: std::env::var_os(TICKET_ENV).is_some(),
     };
     let address = std::env::var(SOCK_ENV).unwrap_or_default();
-    let stdin = std::io::stdin();
+    // Read on a thread of its own, so that a call waiting for the window hears that it was cancelled. Its input
+    // ended is no agent gone (questions piped in, then the answers read); its parent ended is.
+    let parent = parent_pid();
+    let cancelled: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>> = Default::default();
+    let (tx, rx) = std::sync::mpsc::channel::<Value>();
+    {
+        let cancelled = cancelled.clone();
+        std::thread::spawn(move || {
+            for line in std::io::stdin().lock().lines() {
+                let Ok(line) = line else { break };
+                let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
+                if let Some(id) = cancelled_call(&msg) {
+                    let mut cancelled = cancelled.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    // Those of calls answered already are not kept for ever.
+                    if cancelled.len() >= 1024 {
+                        cancelled.clear();
+                    }
+                    cancelled.insert(id);
+                } else if tx.send(msg).is_err() {
+                    break;
+                }
+            }
+        });
+    }
     let mut out = std::io::stdout();
-    for line in stdin.lock().lines() {
-        let Ok(line) = line else { break };
-        let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
-        let Some(reply) = reply(&msg, &who, &|request| ask(&address, &request)) else { continue };
+    for msg in rx {
+        let id = msg.get("id").map(Value::to_string);
+        let waits = || parent_pid() == parent && !id.as_ref().is_some_and(|id| cancelled.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(id));
+        let reply = reply(&msg, &who, &|request| ask(&address, &request, &waits));
+        if let Some(id) = &id {
+            cancelled.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(id);
+        }
+        let Some(reply) = reply else { continue };
         let _ = writeln!(out, "{reply}");
         let _ = out.flush();
     }
+}
+
+/// The process that started this one: another once the agent has ended (unix: it is taken in by another).
+fn parent_pid() -> u32 {
+    #[cfg(unix)]
+    {
+        // SAFETY: getppid takes nothing and cannot fail.
+        u32::try_from(unsafe { libc::getppid() }).unwrap_or(0)
+    }
+    #[cfg(not(unix))]
+    {
+        0
+    }
+}
+
+/// The call a client's `notifications/cancelled` gives up on: its id, as [`Value::to_string`] writes it.
+pub fn cancelled_call(msg: &Value) -> Option<String> {
+    (msg.get("method").and_then(Value::as_str) == Some("notifications/cancelled")).then(|| msg.pointer("/params/requestId").map(Value::to_string)).flatten()
 }
 
 #[cfg(test)]

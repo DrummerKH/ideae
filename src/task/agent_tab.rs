@@ -644,15 +644,7 @@ impl TaskView {
         let who = self.tabs.get(ix)?.agent?;
         let doing = self.agent_of(who)?.looping.clone()?;
         Some(
-            h_flex()
-                .flex_none()
-                .gap_2()
-                .px_3()
-                .py_1()
-                .text_xs()
-                .bg(cx.theme().warning.opacity(0.15))
-                .border_b_1()
-                .border_color(cx.theme().border)
+            super::over_tab::bar("looping", Some(cx.theme().warning), cx)
                 .child(div().flex_1().min_w_0().truncate().child(format!("↻ It goes round in circles: {doing}")))
                 .child(
                     Button::new("loop-stop")
@@ -687,16 +679,7 @@ impl TaskView {
         let who = self.tabs.get(ix)?.agent?;
         let cut = self.agent_of(who)?.cut_off.clone()?;
         Some(
-            h_flex()
-                .id("cut-off")
-                .flex_none()
-                .gap_2()
-                .px_3()
-                .py_1()
-                .text_xs()
-                .bg(cx.theme().muted)
-                .border_b_1()
-                .border_color(cx.theme().border)
+            super::over_tab::bar("cut-off", None, cx)
                 .tooltip(|window, cx| {
                     gpui_kit::component::tooltip::Tooltip::new("Its process before ended with these under way. The agent was told: it decides from your request what to do again; nothing was started again for it.").build(window, cx)
                 })

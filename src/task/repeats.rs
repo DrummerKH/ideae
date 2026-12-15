@@ -232,17 +232,8 @@ impl TaskView {
             }
         }
         Some(
-            h_flex()
-                .id("repeat-offer")
+            super::over_tab::bar("repeat-offer", None, cx)
                 .test_support()
-                .flex_none()
-                .gap_2()
-                .px_3()
-                .py_1()
-                .text_xs()
-                .bg(cx.theme().muted)
-                .border_b_1()
-                .border_color(cx.theme().border)
                 .tooltip({
                     let text = offer.text.clone();
                     move |window, cx| gpui_kit::component::tooltip::Tooltip::new(text.clone()).build(window, cx)
