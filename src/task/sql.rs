@@ -1343,7 +1343,7 @@ impl FileView {
             let password = match password.await {
                 Ok(password) => password,
                 Err(e) => {
-                    let said = if e.to_string() == crate::db::guard::LOCKED { e.to_string() } else { format!("The keyring: {e}") };
+                    let said = crate::db::password::told(&e);
                     let _ = this.update_in(cx, |this, window, cx| this.sql_event(Event::Lost(said), window, cx));
                     return;
                 }

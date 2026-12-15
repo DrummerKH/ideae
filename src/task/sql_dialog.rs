@@ -150,7 +150,7 @@ pub fn connection_dialog(id: Option<String>, saved: Option<Saved>, window: &mut 
                     }
                 };
                 let password = fields.password.read(cx).value().to_string();
-                let (id, name) = (connection.id.clone(), connection.name.clone());
+                let (id, name, production) = (connection.id.clone(), connection.name.clone(), connection.production);
                 config::put(connection);
                 crate::task::forget_in_panel(&id, cx);
                 window.close_dialog(cx);
@@ -159,19 +159,37 @@ pub fn connection_dialog(id: Option<String>, saved: Option<Saved>, window: &mut 
                     if old_name.as_ref().is_some_and(|old| *old != name) {
                         crate::db::password::rename(&id, &name, cx).detach();
                     }
-                    if let Some(saved) = saved {
-                        saved(id, window, cx);
+                    if !(existing && production != was_production) {
+                        if let Some(saved) = saved {
+                            saved(id, window, cx);
+                        }
+                        return;
                     }
+                    // Made production, or not: connected again only once its password is where it is read.
+                    let moving = crate::db::password::profile(&id, production, cx);
+                    window
+                        .spawn(cx, async move |cx| {
+                            let failed = moving.await.err();
+                            let _ = cx.update(|window, cx| {
+                                if let Some(e) = failed {
+                                    window.push_notification(format!("The password stays with the connection's old profile; type it again in its form. {}", crate::db::password::told(&e)), cx);
+                                }
+                                if let Some(saved) = saved {
+                                    saved(id, window, cx);
+                                }
+                            });
+                        })
+                        .detach();
                     return;
                 }
                 // Told once the keyring has it: connecting reads it from there.
-                let writing = crate::db::password::write(&id, &name, &password, cx);
+                let writing = crate::db::password::write(&id, &name, production, &password, cx);
                 window
                     .spawn(cx, async move |cx| {
                         let failed = writing.await.err();
                         let _ = cx.update(|window, cx| {
                             if let Some(e) = failed {
-                                window.push_notification(format!("The password was not saved: the system's keyring said {e}"), cx);
+                                window.push_notification(format!("The password was not saved. {}", crate::db::password::told(&e)), cx);
                             }
                             if let Some(saved) = saved {
                                 saved(id, window, cx);
@@ -217,7 +235,7 @@ pub fn connection_dialog(id: Option<String>, saved: Option<Saved>, window: &mut 
                             Some(reading) => match reading.await {
                                 Ok(password) => password,
                                 Err(e) => {
-                                    *said.borrow_mut() = Some((false, e.to_string()));
+                                    *said.borrow_mut() = Some((false, crate::db::password::told(&e)));
                                     let _ = cx.update(|window, _| window.refresh());
                                     return;
                                 }

@@ -74,7 +74,13 @@ Settings, Databases, or the connection's menu in a file. They are kept in
 `connections.json` next to the app's state, readable by its owner, and never in a
 project. Passwords are in the system's keyring, under `ideae: <connection>`: out of files,
 backups and git, but any program of your user can ask for them while you are logged
-in. Import from DataGrip brings data sources and their SSH settings, not their
+in. On macOS two items of the Keychain hold them all, production's and the others'
+(`ideae://mysql-passwords/…`): the Keychain asks a new build once for each item, not
+once for each connection, and reads at once (a query on twenty tenants) share one
+question. ideae keeps none in memory. A connection made production, or not, takes its
+password to that item when saved. The items of before, one a connection, move in the
+first time a password is missing, the Keychain asking for each of them that last time.
+Import from DataGrip brings data sources and their SSH settings, not their
 passwords: DataGrip's own, and those added to a project in any JetBrains IDE (its
 `.idea`), for the projects the IDEs opened lately and ideae's. **Look in a folder…**
 adds the projects in a folder and under it, four levels down and 20,000 folders at
