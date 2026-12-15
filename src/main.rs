@@ -27,6 +27,7 @@ mod edit;
 mod everywhere;
 mod file_icons;
 mod finder;
+mod found;
 mod git;
 mod global_menu;
 mod grammars;

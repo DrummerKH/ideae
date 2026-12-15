@@ -107,6 +107,13 @@ pub struct QuestionState {
     /// When its tab was last brought up: how recent it is among the tasks.
     #[serde(skip_serializing_if = "is_zero")]
     pub opened: u64,
+    /// What it was asked, whole (its title becomes a name): found by a
+    /// search, the prompt of the task it may become.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub prompt: String,
+    /// The user's own note on it, as a task's.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub memo: String,
 }
 
 /// How many of a task's sessions are kept, the latest: the one it resumes

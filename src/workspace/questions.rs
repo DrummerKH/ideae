@@ -12,8 +12,26 @@ use crate::agents::{Launch, Start};
 use crate::task::{Asked, Who};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 
-/// How many closed questions a task keeps, the latest.
-const CLOSED_KEPT: usize = 50;
+/// How many closed questions a task keeps at most, the latest: they are
+/// in the state, written whole at every save (each up to [`ASKED_KEPT`]
+/// and its answer's [`ANSWER_KEPT`] characters: some 300 kB a task at most).
+const CLOSED_MOST: usize = 100;
+/// Characters of what a question was asked kept with it, to find it by: a
+/// letter's start, its sender and subject.
+const ASKED_KEPT: usize = 2_000;
+
+/// Closed questions are kept as long as archived tasks (`archive_keep_days`,
+/// 0 for always), and the latest [`CLOSED_MOST`] of them at most.
+pub(super) fn prune_closed(questions: &mut Vec<state::QuestionState>, now: u64, days: u32) {
+    let max_age = u64::from(days) * 86_400;
+    questions.retain(|q| q.closed == 0 || max_age == 0 || now.saturating_sub(q.closed) <= max_age);
+    let mut closed: Vec<(u64, u32)> = questions.iter().filter(|q| q.closed > 0).map(|q| (q.closed, q.id)).collect();
+    if closed.len() > CLOSED_MOST {
+        closed.sort_unstable_by(|a, b| b.cmp(a));
+        let gone: std::collections::HashSet<u32> = closed.iter().skip(CLOSED_MOST).map(|&(_, id)| id).collect();
+        questions.retain(|q| !gone.contains(&q.id));
+    }
+}
 /// How much of an answer its row can show.
 const ANSWER_KEPT: usize = 1200;
 
@@ -328,7 +346,9 @@ impl Workspace {
         let n = reserved.filter(|n| !entry.questions.iter().any(|q| q.id == *n)).unwrap_or(next);
         entry.asked = entry.asked.max(n);
         let title = first_line(&prompt);
-        entry.questions.push(state::QuestionState { id: n, title: title.clone(), profile: profile.id.clone(), session: id.clone(), created: state::now(), ..Default::default() });
+        // Its text kept whole unless it says no more than its title; a letter pasted is found by it later.
+        let asked = if prompt.trim() == title.trim() { String::new() } else { prompt.chars().take(ASKED_KEPT).collect() };
+        entry.questions.push(state::QuestionState { id: n, title: title.clone(), profile: profile.id.clone(), session: id.clone(), created: state::now(), prompt: asked, ..Default::default() });
         let (start, told) = match given {
             Given::Nothing => (Start::New(id), prompt.clone()),
             Given::Fork { from, copies } => {
@@ -517,16 +537,7 @@ impl Workspace {
         if let Some(q) = entry.questions.iter_mut().find(|q| q.id == n) {
             q.closed = state::now();
         }
-        let closed = entry.questions.iter().filter(|q| q.closed > 0).count();
-        if closed > CLOSED_KEPT {
-            // The first asked go first.
-            let mut over = closed - CLOSED_KEPT;
-            entry.questions.retain(|q| {
-                let goes = q.closed > 0 && over > 0;
-                over -= usize::from(goes);
-                !goes
-            });
-        }
+        prune_closed(&mut entry.questions, state::now(), state::with_settings(|s| s.archive_keep_days));
         if let Some(view) = entry.live.view.clone() {
             view.update(cx, |t, cx| t.end_question(n, window, cx));
         }
@@ -629,7 +640,9 @@ impl Workspace {
                 branch: branch.clone(),
                 title: q.title.clone(),
                 last_active: state::now(),
-                prompt: q.title.clone(),
+                // What was asked: the title is the name its agent gave it.
+                prompt: if q.prompt.is_empty() { q.title.clone() } else { q.prompt.clone() },
+                memo: q.memo.clone(),
                 created: state::now(),
                 agent: profile.id.clone(),
                 // Its session, resumed; none known, a new one told what was asked.

@@ -944,6 +944,7 @@ fn menus(shown: Shown) -> Vec<Menu> {
             task(TaskCommand::Star),
             task(TaskCommand::Review),
             task(TaskCommand::Rename),
+            task(TaskCommand::Note),
             sep(),
             MenuItem::submenu(Menu::new("Variants").items([
                 task(TaskCommand::AnotherVariant),

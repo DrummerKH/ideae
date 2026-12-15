@@ -455,7 +455,7 @@ impl Workspace {
         if let Some(ci) = self.chats_project() {
             let p = &self.projects[ci];
             let chats: Vec<usize> = (0..p.tasks.len())
-                .filter(|&ti| self.shows(ci, ti) && p.tasks[ti].live.side.is_none() && (query.is_empty() || self.task_matches(ci, ti, &query, cx) || self.question_matches(ci, ti, &query)))
+                .filter(|&ti| self.shows(ci, ti) && p.tasks[ti].live.side.is_none() && (query.is_empty() || self.task_matches(ci, ti, &query, cx) || self.question_matches(ci, ti, &query, cx)))
                 .collect();
             if !chats.is_empty() {
                 let collapsed = p.collapsed && query.is_empty();
@@ -526,9 +526,9 @@ impl Workspace {
             let project_hit = query.is_empty() || p.name.to_lowercase().contains(&query);
             // A task's questions are listed under it: one found by its question is a row, the question under it.
             let tasks: Vec<usize> = (0..p.tasks.len())
-                .filter(|&ti| self.shows(pi, ti) && (project_hit || self.task_matches(pi, ti, &query, cx) || self.question_matches(pi, ti, &query)))
+                .filter(|&ti| self.shows(pi, ti) && (project_hit || self.task_matches(pi, ti, &query, cx) || self.question_matches(pi, ti, &query, cx)))
                 .collect();
-            let questions_hit = !project_hit && (0..p.tasks.len()).any(|ti| self.shows(pi, ti) && self.question_matches(pi, ti, &query));
+            let questions_hit = !project_hit && (0..p.tasks.len()).any(|ti| self.shows(pi, ti) && self.question_matches(pi, ti, &query, cx));
             // The agents' own worktrees go under the task they came from, or
             // at the end, folded; a search lists them as it finds them.
             let (sides, tasks): (Vec<usize>, Vec<usize>) = tasks.into_iter().partition(|&ti| p.tasks[ti].live.side.is_some());
@@ -634,11 +634,11 @@ impl Workspace {
                         let asking: Vec<(usize, bool)> = (0..p.tasks.len())
                             .filter(|&ti| !listed_rows.contains(&ti) && self.shows(pi, ti) && p.tasks[ti].questions.iter().any(|q| q.closed == 0))
                             .map(|ti| (ti, project_hit || self.task_matches(pi, ti, &query, cx)))
-                            .filter(|&(ti, hit)| hit || self.question_matches(pi, ti, &query))
+                            .filter(|&(ti, hit)| hit || self.question_matches(pi, ti, &query, cx))
                             .collect();
                         let count: usize = asking
                             .iter()
-                            .map(|&(ti, hit)| p.tasks[ti].questions.iter().filter(|q| q.closed == 0 && (hit || q.title.to_lowercase().contains(&query))).count())
+                            .map(|&(ti, hit)| p.tasks[ti].questions.iter().filter(|q| q.closed == 0 && (hit || self.question_found(pi, ti, q.id, &query, cx))).count())
                             .sum();
                         if count > 0 {
                             list = list.child(group_head("QUESTIONS", count, cx));
@@ -937,15 +937,65 @@ impl Workspace {
         self.save_later(cx);
     }
 
-    /// Whether one of the task's questions, open or closed, is named so.
-    fn question_matches(&self, pi: usize, ti: usize, query: &str) -> bool {
-        !query.is_empty() && self.projects[pi].tasks[ti].questions.iter().any(|q| q.title.to_lowercase().contains(query))
+    /// What the search finds in a task: each of its words in a field of
+    /// the task (its title, note, branch, links, PR, prompt), and which of
+    /// its questions (their names, notes, what was asked and answered) have
+    /// them all. Its fields are read again only when what they are made of
+    /// changed (`search_stamp`), and searched again for a new query: not
+    /// every frame, nor every save.
+    pub(super) fn searched(&self, pi: usize, ti: usize, query: &str, cx: &App) -> (bool, Rc<std::collections::HashSet<u32>>) {
+        let t = &self.projects[pi].tasks[ti];
+        let stamp = self.search_stamp(pi, ti, cx);
+        let mut all = self.sidebar.found.borrow_mut();
+        let fresh = all.get(&t.path).is_none_or(|s| s.stamp != stamp);
+        if fresh {
+            let questions = t.questions.iter().map(|q| (q.id, crate::workspace::notes::question_fields(q))).collect();
+            all.insert(t.path.clone(), Searched { stamp, task: self.task_fields(pi, ti, cx), questions, query: None, hit: false, questions_hit: Rc::default() });
+            // Of tasks gone: not kept.
+            let tasks: usize = self.projects.iter().map(|p| p.tasks.len()).sum();
+            if all.len() > tasks + 32 {
+                all.retain(|path, _| self.find(path).is_some());
+            }
+        }
+        let Some(searched) = all.get_mut(&t.path) else { return (false, Rc::default()) };
+        if searched.query.as_deref() != Some(query) {
+            let words = crate::found::words(query);
+            searched.hit = searched.task.matches(&words);
+            searched.questions_hit = Rc::new(searched.questions.iter().filter(|(_, f)| f.matches(&words)).map(|(n, _)| *n).collect());
+            searched.query = Some(query.to_string());
+        }
+        (searched.hit, searched.questions_hit.clone())
+    }
+
+    /// What a task's fields for a search are made of, told short: the
+    /// texts that are short whole, the long ones by their length and by
+    /// when they last changed (a question's last answer, to the minute).
+    fn search_stamp(&self, pi: usize, ti: usize, cx: &App) -> u64 {
+        use std::hash::{Hash as _, Hasher as _};
+        let t = &self.projects[pi].tasks[ti];
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (self.task_title(pi, ti, cx), &t.memo, &t.branch, t.prompt.len()).hash(&mut h);
+        for l in &t.links {
+            (&l.key, &l.title, &l.url).hash(&mut h);
+        }
+        t.live.pr.as_ref().map(|pr| (pr.number, &pr.url)).hash(&mut h);
+        for q in &t.questions {
+            (q.id, &q.title, &q.memo, q.prompt.len(), q.answer.len(), q.active, q.closed).hash(&mut h);
+        }
+        h.finish()
+    }
+
+    /// Whether the search finds one of the task's questions, open or closed.
+    fn question_matches(&self, pi: usize, ti: usize, query: &str, cx: &App) -> bool {
+        !query.is_empty() && !self.searched(pi, ti, query, cx).1.is_empty()
+    }
+
+    pub(super) fn question_found(&self, pi: usize, ti: usize, n: u32, query: &str, cx: &App) -> bool {
+        self.searched(pi, ti, query, cx).1.contains(&n)
     }
 
     fn task_matches(&self, pi: usize, ti: usize, query: &str, cx: &App) -> bool {
-        let t = &self.projects[pi].tasks[ti];
-        let title = self.task_title(pi, ti, cx).to_lowercase();
-        title.contains(query) || t.branch.to_lowercase().contains(query) || t.links.iter().any(|l| l.key.to_lowercase().contains(query))
+        self.searched(pi, ti, query, cx).0
     }
 
     /// What a task is called in the list: its own title, or for the main
@@ -1071,6 +1121,19 @@ pub(crate) struct Sidebar {
     /// The task whose menu a right click opened: its tooltip would cover
     /// the menu, so it is not shown till the pointer leaves the row.
     pub menu_on: Option<PathBuf>,
+    /// What the search read of each task and found in it (`searched`).
+    found: std::cell::RefCell<std::collections::HashMap<PathBuf, Searched>>,
+}
+
+/// A task's fields as the search reads them, while they stay as they were
+/// (`stamp`), and what the last query found in them.
+pub(crate) struct Searched {
+    stamp: u64,
+    task: crate::found::Fields,
+    questions: Vec<(u32, crate::found::Fields)>,
+    query: Option<String>,
+    hit: bool,
+    questions_hit: Rc<std::collections::HashSet<u32>>,
 }
 
 impl Sidebar {
@@ -1106,6 +1169,7 @@ impl Sidebar {
             results_open: Default::default(),
             open_paused: Default::default(),
             menu_on: Default::default(),
+            found: Default::default(),
         }
     }
 }

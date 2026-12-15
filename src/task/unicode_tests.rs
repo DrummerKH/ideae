@@ -204,6 +204,25 @@ fn matches_in_any_case_are_of_the_text_itself() {
 }
 
 #[test]
+fn a_search_s_piece_is_cut_at_characters() {
+    use crate::found::{Fields, piece, words};
+    let long = TEXT.repeat(4);
+    for (at, c) in long.char_indices() {
+        let word = c.to_string();
+        let Some(found) = piece(&long, &word) else { continue };
+        assert!(!found.contains('\n'), "on one line: {at}");
+        let fields = Fields::new().with("title", "x").with("prompt", long.as_str());
+        if let Some(hit) = fields.hit(&words(&word), &["title"]) {
+            for range in &hit.marks {
+                whole(&hit.piece, range);
+            }
+        }
+    }
+    assert_eq!(piece("ПРИВЕТ мир", "привет").as_deref(), Some("ПРИВЕТ мир"));
+    assert_eq!(piece("İstanbul", "i̇").is_some(), piece("İstanbul", "i̇").is_some());
+}
+
+#[test]
 fn output_for_an_agent() {
     // Long lines in any script, errors among them: each cut at a character.
     let long = TEXT.replace('\n', " ").repeat(8);

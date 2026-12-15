@@ -304,7 +304,7 @@ impl Workspace {
                 .detail(crate::commands::git_hint(what))
             };
             use T::*;
-            of_task.extend([NewTerminal, NewBrowserTab, NewUserBrowserTab, ForgetUserBrowser, RestartAgent, CompareThisFile, ServerLog, RestartServer, Star, Review, CopyTitle, CopyBranchName, Rename, AnotherVariant, KeepVariant, StartServices, StopServices, Pause, Archive, Defer, RemoveSide].into_iter().filter(|what| hand.is_some_and(|t| t.allows(*what))).map(task));
+            of_task.extend([NewTerminal, NewBrowserTab, NewUserBrowserTab, ForgetUserBrowser, RestartAgent, CompareThisFile, ServerLog, RestartServer, Star, Review, CopyTitle, CopyBranchName, Rename, Note, AnotherVariant, KeepVariant, StartServices, StopServices, Pause, Archive, Defer, RemoveSide].into_iter().filter(|what| hand.is_some_and(|t| t.allows(*what))).map(task));
             let compare = hand.is_some_and(|t| t.allows(CompareWithBranch)).then(|| {
                 Entry::new(crate::commands::sentence(CompareWithBranch.name(false)), with_task(|t, window, cx| t.compare_with_dialog(None, window, cx))).detail("git: the working tree")
             });

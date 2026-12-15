@@ -20,6 +20,7 @@ pub enum TaskCommand {
     Star,
     Review,
     Rename,
+    Note,
     CopyBranchName,
     CopyTitle,
     AnotherVariant,
@@ -51,6 +52,7 @@ impl TaskCommand {
             Review if on => "Unmark as Review",
             Review => "Mark as Review",
             Rename => "Rename Task…",
+            Note => "Note on Task…",
             CopyBranchName => "Copy Branch Name",
             CopyTitle => "Copy Title",
             AnotherVariant => "Another Variant…",
@@ -79,6 +81,7 @@ impl TaskCommand {
             ServerLog => "task: what the file's server printed; another of the task's servers chosen in the tab",
             RestartServer => "task: the file's server, for every task of the project it serves",
             Review => "task: a colleague's branch, whose Push asks first",
+            Note => "task: who asked, a letter, tags; shown with it, archived with it, found by a search",
             _ => "task",
         }
     }
@@ -91,6 +94,7 @@ impl TaskCommand {
             Pause => "Pause".into(),
             Archive => "Archive".into(),
             Defer => "Defer…".into(),
+            Note => "Note…".into(),
             RemoveSide => "Remove".into(),
             _ => sentence(self.name(on)),
         }
@@ -100,7 +104,7 @@ impl TaskCommand {
     /// or removing may ask first.
     pub fn opens(self) -> bool {
         use TaskCommand::*;
-        matches!(self, Rename | AnotherVariant | KeepVariant | Pause | Archive | Defer | RemoveSide | CompareWithBranch | CompareThisFile)
+        matches!(self, Rename | Note | AnotherVariant | KeepVariant | Pause | Archive | Defer | RemoveSide | CompareWithBranch | CompareThisFile)
     }
 }
 
@@ -293,7 +297,7 @@ impl InHand {
         }
         match what {
             Star | CopyBranchName | CopyTitle | ForgetUserBrowser => true,
-            Rename => true,
+            Rename | Note => true,
             Archive | Defer | AnotherVariant | Review => !self.main && !self.side && self.ready,
             RemoveSide => self.side && self.ready,
             KeepVariant => !self.main && !self.side && self.ready && self.grouped,
@@ -396,6 +400,7 @@ impl Workspace {
                 }
             }
             Rename => self.rename_task_dialog(&path, window, cx),
+            Note => self.task_memo_dialog(&path, window, cx),
             AnotherVariant => self.another_variant_dialog(&path, window, cx),
             KeepVariant => self.keep_variant_dialog(&path, window, cx),
             Pause => self.end_with_children(&path, false, window, cx),

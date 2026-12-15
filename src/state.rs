@@ -413,8 +413,11 @@ with_defaults! {
         /// A restored task's agent starts a new session told a summary, not
         /// its whole conversation again.
         pub restore_summary: bool = false,
-        /// Days an archived task is kept; 0 for always.
+        /// Days an archived task is kept, and a closed question; 0 for always.
         pub archive_keep_days: u32 = 90,
+        /// What the archived list shows: "" both archived tasks and closed
+        /// questions, "tasks" or "questions" alone.
+        pub archived_shows: String = String::new(),
         /// The first start's word on which agents are installed was answered.
         /// A state from before it had its agents set up already.
         #[serde(default = "yes")]
@@ -875,6 +878,10 @@ pub struct TaskRecord {
     /// A chat's: the space it was started in, by id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat_space: Option<String>,
+    /// The user's own note on it (who asked, a letter, tags): shown with it,
+    /// archived with it, found by a search.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub memo: String,
 }
 
 #[derive(Serialize, Deserialize, Default, Clone, PartialEq)]

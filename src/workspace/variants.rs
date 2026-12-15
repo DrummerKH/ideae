@@ -714,7 +714,7 @@ impl Workspace {
         let taken = |v: u32| members.iter().any(|&(pi, ti)| self.projects[pi].tasks[ti].variant == v) || self.name_taken(&repo, &branch_for(&group, v), taken_names);
         let Some(variant) = (1..=26).find(|&v| !taken(v)) else { return };
         let base = self.projects[pi].tasks[ti].base.clone();
-        let links = self.projects[pi].tasks[ti].links.clone();
+        let (links, memo) = (self.projects[pi].tasks[ti].links.clone(), self.projects[pi].tasks[ti].memo.clone());
         let after = members.iter().filter(|m| m.0 == pi).map(|m| m.1).max().unwrap_or(ti) + 1;
         let branch = branch_for(&group, variant);
         let created = state::now();
@@ -734,6 +734,8 @@ impl Workspace {
                     agent,
                     links,
                     links_read: true,
+                    // The variants of a task are one task: one note.
+                    memo,
                     fresh: true,
                     ..Default::default()
                 },

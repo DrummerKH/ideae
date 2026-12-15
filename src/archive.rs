@@ -57,6 +57,9 @@ const FILES: &str = "files";
 const OUT_FILE_MOST: u64 = 64 << 20;
 const OUT_MOST: u64 = 256 << 20;
 const DEFERRED: &str = "deferred.json";
+/// Notes written on archived tasks, by file name as `deferred.json`: the
+/// archive itself is not written again for a line of text.
+const MEMOS: &str = "memos.json";
 /// A remote task's archive is on its host; here only this, its facts and where it is.
 const STUB_EXT: &str = ".remote.json";
 
@@ -109,6 +112,10 @@ pub struct Meta {
     /// Its tabs shown in the sidebar (`TaskSession::kept`): as they were, those taken away not back.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub kept: Vec<crate::state::Kept>,
+    /// The user's note on it (`TaskRecord::memo`) when it was archived; one
+    /// written since is in `memos.json`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub memo: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -760,6 +767,8 @@ pub struct Archived {
     pub meta: std::sync::Arc<Meta>,
     /// Deferred: kept until it comes back, not cleaned up.
     pub deferred: Option<Deferred>,
+    /// The user's note on it: written since it was archived, else its own.
+    pub memo: String,
 }
 
 /// A deferred task: when it was put off, and the day it comes back on,
@@ -823,6 +832,31 @@ fn write_deferred(root: &Path, all: &std::collections::BTreeMap<String, Deferred
     ideae_core::fsx::write_atomic(&root.join(DEFERRED), serde_json::to_string_pretty(all).unwrap_or_default().as_bytes()).map_err(|e| e.to_string())
 }
 
+fn read_memos(root: &Path) -> std::collections::BTreeMap<String, String> {
+    std::fs::read_to_string(root.join(MEMOS)).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+}
+
+fn write_memos(root: &Path, all: &std::collections::BTreeMap<String, String>) -> Result<(), String> {
+    std::fs::create_dir_all(root).map_err(|e| e.to_string())?;
+    ideae_core::fsx::write_atomic(&root.join(MEMOS), serde_json::to_string_pretty(all).unwrap_or_default().as_bytes()).map_err(|e| e.to_string())
+}
+
+/// The note of an archived task, written over its own; None leaves it its
+/// own (an archive just written has the task's).
+pub fn set_memo(root: &Path, file: &Path, memo: Option<&str>) -> Result<(), String> {
+    let _one = DEFERRING.lock().unwrap_or_else(|e| e.into_inner());
+    let name = deferred_name(root, file).ok_or("not an archive of this folder")?;
+    let mut all = read_memos(root);
+    let changed = match memo {
+        Some(memo) => all.insert(name, memo.to_string()).as_deref() != Some(memo),
+        None => all.remove(&name).is_some(),
+    };
+    if !changed {
+        return Ok(());
+    }
+    write_memos(root, &all)
+}
+
 /// A project's deferred tasks become archives like the others: it is
 /// gone from the list, and they no longer come back.
 pub fn undefer_project(root: &Path, project: &Path) {
@@ -837,11 +871,26 @@ impl Archived {
         key_of(&self.file)
     }
 
-    /// What a search looks in.
-    pub fn haystack(&self) -> String {
+    /// What a search looks in, by fields; `project`, its name.
+    pub fn fields(&self, project: &str) -> crate::found::Fields {
         let m = &self.meta;
-        let pr = m.pr.as_ref().map(|pr| format!("#{} pr {}", pr.number, pr.state)).unwrap_or_default();
-        format!("{} {} {} {pr} {}", m.title, m.prompt, m.branch, date(m.archived)).to_lowercase()
+        let mut f = crate::found::Fields::new();
+        let lead = |text: &str| text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default().to_string();
+        f.add("title", &*m.title).add("lead", lead(&m.prompt)).add("note lead", lead(&self.memo)).add("project", project).add("branch", &*m.branch).add("archived", date(m.archived));
+        f.add("note", &*self.memo);
+        if let Some(pr) = &m.pr {
+            f.add("PR", format!("PR #{} {} {}", pr.number, pr.state, pr.url));
+        }
+        for l in &m.links {
+            let what = if l.is_ticket() { "ticket" } else { "link" };
+            f.add(what, [&l.key, &l.title, &l.url].into_iter().filter(|s| !s.is_empty()).cloned().collect::<Vec<_>>().join(" "));
+        }
+        f.add("prompt", &*m.prompt);
+        f.add("agent said", m.said.clone().unwrap_or_default());
+        for c in &m.commits {
+            f.add("commit", format!("{} {}", c.short(), c.subject));
+        }
+        f
     }
 }
 
@@ -876,7 +925,7 @@ pub fn list(root: &Path) -> Vec<Archived> {
                 },
             };
             now.insert(file.clone(), (size, written, meta.clone()));
-            all.push(Archived { file, size, meta, deferred: None });
+            all.push(Archived { file, size, meta, deferred: None, memo: String::new() });
         }
     }
     *read = Some(now);
@@ -892,8 +941,20 @@ pub fn list(root: &Path) -> Vec<Archived> {
         }
         deferred
     };
+    let memos = {
+        let _one = DEFERRING.lock().unwrap_or_else(|e| e.into_inner());
+        let mut memos = read_memos(root);
+        let before = memos.len();
+        memos.retain(|name, _| root.join(name).is_file());
+        if memos.len() != before {
+            let _ = write_memos(root, &memos);
+        }
+        memos
+    };
     for item in &mut all {
-        item.deferred = deferred_name(root, &item.file).and_then(|name| deferred.get(&name).copied());
+        let name = deferred_name(root, &item.file);
+        item.deferred = name.as_ref().and_then(|name| deferred.get(name).copied());
+        item.memo = name.and_then(|name| memos.get(&name).cloned()).unwrap_or_else(|| item.meta.memo.clone());
     }
     all.sort_by(|a, b| b.meta.archived.cmp(&a.meta.archived));
     all

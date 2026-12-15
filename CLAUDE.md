@@ -22,6 +22,7 @@ src/workspace/variants.rs  several tries at one task as a group: create, compare
 src/workspace/overlaps.rs  tasks of a project that changed the same files: which, which would conflict (merged in trees, in the background), the tooltip's folders summed up
 src/workspace/spaces.rs    spaces: projects sorted into sets, one in the window at a time; `Workspace::shows` is the one test of what is seen; found by id, a rename changes nothing
 src/workspace/layered.rs   each project's layers resolved into an `Arc<Resolved>` when one changes, the team's read from the main checkout (not a task's worktree)
+src/workspace/notes.rs     a note of your own on a task, a question, an archived task: its dialog, shown and archived with it; what a search finds a task or question by
 src/workspace/links_ui.rs  a task's links: its ticket opened, a link added, an integration offered for a tracker not set up, a request's changes told
 src/workspace/tickets_ui.rs  tickets read with your token: a new task named from its ticket, its mark checked, still open at a merge
 src/workspace/side.rs      worktrees an agent made for itself: told apart, folded under their task, no agent of their own
@@ -90,6 +91,7 @@ src/task/          one task, a module: what is private to it is seen by all of i
   outline.rs       a file's structure: a query per language (`queries/outline/`, each with its case in `cases.txt`), regions, a `.sql` file's statements
 src/test_files.rs  which files are tests': built-in rules (folders, names by language) and a project's globs (layers' `tests`)
 src/attach.rs      files given an agent with a prompt (New task, a question): pasted, dropped, chosen; written into the worktree's `.ideae/in/`, named in the prompt
+src/found.rs       a search by words, field by field: found when each word is in a field; where one the row does not show was, the text around it
 src/copying.rs     text taken out of the app: selectable text, Copy items of menus, an error shown whole
 src/dialogs.rs     a question before an act (`confirm`, `Ask`): its words, its button, whether what it does is gone for good
 src/command_dialog.rs  the palette's, Search everywhere's and the finder's list over the window: opened, its list, its row of kinds

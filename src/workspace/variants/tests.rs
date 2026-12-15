@@ -543,7 +543,9 @@ fn two_variants_from_the_prompt_to_the_one_kept(cx: &mut TestAppContext) {
 
     // One more try at it: the kept one becomes A again, and the new one
     // gets a letter whose directory is free (B's is the kept one's).
+    step(cx, &mut |w, _, cx| w.set_task_memo(&paths[1], "Acme #support".into(), cx));
     step(cx, &mut |w, window, cx| w.add_variant(&paths[1], "Make the file.".into(), "Another way.".into(), String::new(), window, cx));
+    workspace.update(cx, |w, _| assert!(w.projects[0].work().iter().all(|t| t.memo == "Acme #support"), "one task, one note: the new one has it too"));
     let third = workspace.update(cx, |w, _| {
         let tasks = &w.projects[0].work();
         assert_eq!(tasks.len(), 2, "the kept one and the new one");

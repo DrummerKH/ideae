@@ -20,6 +20,7 @@ use gpui_kit::component::{
 use gpui_kit::{prelude::FluentBuilder as _, *};
 
 use super::{TaskEntry, TaskLive, Workspace};
+use crate::found::{Fields, Hit};
 use crate::{
     agents,
     archive::{self, Applied, Archived, Conversation, PrNow, Start},
@@ -40,11 +41,229 @@ fn size(bytes: u64) -> String {
 
 /// The archives a list shows, with what a search looks in: none while
 /// they are read.
-type Listed = Rc<RefCell<Option<Vec<(Archived, String)>>>>;
+type Listed = Rc<RefCell<Option<Vec<(Archived, Fields)>>>>;
+
+/// The closed questions it shows, with what a search looks in.
+type Questions = Rc<RefCell<Vec<(ClosedQuestion, Fields)>>>;
+
+/// What the search found, for the query typed and the kind shown: the rows,
+/// and where its words were in each (by the row's key). Found once a query,
+/// not at every frame; forgotten when a row changes.
+#[derive(Default)]
+struct Search {
+    query: String,
+    shows: Option<Shows>,
+    rows: Option<Vec<Row>>,
+    hits: std::collections::HashMap<String, Option<Hit>>,
+}
+
+impl Search {
+    fn forget(&mut self) {
+        self.rows = None;
+        self.hits.clear();
+    }
+}
+
+type Hits = Rc<RefCell<Search>>;
+
+/// What a row of an archived task shows already: a word found there needs
+/// no line of its own.
+const TASK_SHOWN: &[&str] = &["title", "lead", "note lead", "project", "branch", "PR", "archived"];
+const QUESTION_SHOWN: &[&str] = &["title", "note lead"];
+
+/// A question closed in a task, as the archived list shows it.
+#[derive(Clone)]
+struct ClosedQuestion {
+    task: PathBuf,
+    project: PathBuf,
+    n: u32,
+    title: String,
+    /// Its task's name; "main" for the project's own thread.
+    of: String,
+    closed: u64,
+    memo: String,
+}
+
+/// What the archived list shows, as last chosen.
+#[derive(Clone, Copy, PartialEq)]
+enum Shows {
+    All,
+    Tasks,
+    Questions,
+}
+
+impl Shows {
+    fn saved() -> Self {
+        match state::with_settings(|s| s.archived_shows.clone()).as_str() {
+            "tasks" => Shows::Tasks,
+            "questions" => Shows::Questions,
+            _ => Shows::All,
+        }
+    }
+
+    fn save(self) {
+        let mut settings = state::settings();
+        settings.archived_shows = match self {
+            Shows::All => "",
+            Shows::Tasks => "tasks",
+            Shows::Questions => "questions",
+        }
+        .into();
+        state::set_settings(settings);
+    }
+}
+
+/// A row of the list, by its place among the archives or the questions.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Row {
+    Task(usize),
+    Question(usize),
+}
+
+/// The rows the search finds, of the kind shown: the deferred first, then
+/// archived tasks and closed questions together, the latest first.
+fn rows_of(all: &[(Archived, Fields)], asked: &[(ClosedQuestion, Fields)], shows: Shows, words: &[String]) -> Vec<Row> {
+    let tasks: Vec<usize> = match shows {
+        Shows::Questions => Vec::new(),
+        _ => (0..all.len())
+            .filter(|&i| {
+                let (item, fields) = &all[i];
+                // "deferred" finds the deferred ones.
+                let rest: Vec<String> = words.iter().filter(|w| !(item.deferred.is_some() && "deferred".contains(w.as_str()))).cloned().collect();
+                fields.matches(&rest)
+            })
+            .collect(),
+    };
+    let questions: Vec<usize> = match shows {
+        Shows::Tasks => Vec::new(),
+        _ => (0..asked.len()).filter(|&i| asked[i].1.matches(words)).collect(),
+    };
+    let (deferred, archived): (Vec<usize>, Vec<usize>) = tasks.into_iter().partition(|&i| all[i].0.deferred.is_some());
+    let mut rows: Vec<Row> = deferred.into_iter().map(Row::Task).collect();
+    let (mut t, mut q) = (archived.into_iter().peekable(), questions.into_iter().peekable());
+    loop {
+        let row = match (t.peek(), q.peek()) {
+            (Some(&ti), Some(&qi)) if all[ti].0.meta.archived >= asked[qi].0.closed => Row::Task(t.next().unwrap_or(ti)),
+            (_, Some(&qi)) => Row::Question(q.next().unwrap_or(qi)),
+            (Some(&ti), None) => Row::Task(t.next().unwrap_or(ti)),
+            (None, None) => break,
+        };
+        rows.push(row);
+    }
+    rows
+}
+
+/// Where a row's words were found, once a query.
+fn hit_of(hits: &Hits, key: &str, find: impl FnOnce() -> Option<Hit>) -> Option<Hit> {
+    hits.borrow_mut().hits.entry(key.to_string()).or_insert_with(find).clone()
+}
+
+/// A row's note: its first line.
+fn memo_line(memo: String, cx: &App) -> Div {
+    let muted = cx.theme().muted_foreground;
+    h_flex()
+        .gap_1()
+        .min_w_0()
+        .text_xs()
+        .child(svg().path("side-icons/notepad-text.svg").flex_none().size(px(11.)).text_color(muted))
+        .child(div().min_w_0().truncate().child(memo))
+}
+
+/// Why a row is found: the field and the text around the word.
+fn hit_line(hit: Hit, cx: &App) -> Div {
+    let theme = cx.theme();
+    let style = HighlightStyle { color: Some(theme.list_highlight_foreground), font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() };
+    let mut marks = hit.marks.clone();
+    marks.sort_by_key(|r| (r.start, r.end));
+    let mut taken: Vec<(std::ops::Range<usize>, HighlightStyle)> = Vec::new();
+    for range in marks {
+        if taken.last().is_none_or(|(last, _)| range.start >= last.end) {
+            taken.push((range, style));
+        }
+    }
+    h_flex()
+        .gap_1()
+        .min_w_0()
+        .text_xs()
+        .child(div().flex_none().text_color(theme.muted_foreground).child(format!("{}:", hit.field)))
+        .child(div().min_w_0().overflow_hidden().whitespace_nowrap().child(StyledText::new(hit.piece).with_highlights(taken)))
+}
+
+/// A closed question's row: Open asks it again, its conversation going on.
+fn question_row(qi: usize, (q, fields): &(ClosedQuestion, Fields), words: &[String], project: Option<String>, hits: &Hits, this: &WeakEntity<Workspace>, questions: &Questions, cx: &App) -> AnyElement {
+    let muted = cx.theme().muted_foreground;
+    let mut details: Vec<String> = project.into_iter().collect();
+    details.push(format!("question of {}", q.of));
+    details.push(format!("closed {}", archive::date(q.closed)));
+    let memo = super::notes::first_line(&q.memo).map(str::to_string);
+    let hit = hit_of(hits, &format!("question {} {}", q.task.display(), q.n), || fields.hit(words, QUESTION_SHOWN));
+    let (task, n) = (q.task.clone(), q.n);
+    let open = {
+        let (this, task) = (this.clone(), task.clone());
+        move |window: &mut Window, cx: &mut App| {
+            window.close_dialog(cx);
+            let _ = this.update(cx, |w, cx| w.reopen_question(&task, n, window, cx));
+        }
+    };
+    let open = Rc::new(open);
+    let note = {
+        let (this, task, questions, hits, title, memo) = (this.clone(), task.clone(), questions.clone(), hits.clone(), q.title.clone(), q.memo.clone());
+        move |window: &mut Window, cx: &mut App| {
+            let (this, task, questions, hits) = (this.clone(), task.clone(), questions.clone(), hits.clone());
+            super::notes::memo_dialog(format!("Note on \"{title}\""), memo.clone(), window, cx, move |memo, window, cx| {
+                let _ = this.update(cx, |w, cx| {
+                    w.set_question_memo(&task, n, memo.clone(), cx);
+                    let Some(state) = w.entry_mut(&task).and_then(|e| e.questions.iter().find(|q| q.id == n)) else { return };
+                    let fields = super::notes::question_fields(state);
+                    if let Some((q, f)) = questions.borrow_mut().iter_mut().find(|(q, _)| q.task == task && q.n == n) {
+                        q.memo = memo;
+                        *f = fields;
+                    }
+                    hits.borrow_mut().forget();
+                });
+                window.refresh();
+            });
+        }
+    };
+    let (open_button, open_row) = (open.clone(), open.clone());
+    h_flex()
+        .id(("archived-question", qi))
+        .gap_2()
+        .px_2()
+        .py_1()
+        .rounded_md()
+        .cursor_pointer()
+        .hover(|s| s.bg(cx.theme().accent))
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .child(
+                    h_flex()
+                        .gap_1()
+                        .min_w_0()
+                        .child(svg().path("side-icons/message-circle-question-mark.svg").flex_none().size(px(12.)).text_color(muted))
+                        .child(div().text_sm().truncate().child(q.title.clone())),
+                )
+                .child(div().text_xs().text_color(muted).truncate().child(details.join(" · ")))
+                .when_some(memo, |col, memo| col.child(memo_line(memo, cx)))
+                .when_some(hit, |col, hit| col.child(hit_line(hit, cx))),
+        )
+        .child(Button::new(("archived-question-open", qi)).small().primary().label("Open").tooltip("Ask it again: its conversation goes on").on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            open_button(window, cx);
+        }))
+        .child(Button::new(("archived-question-note", qi)).small().ghost().label("Note…").on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            note(window, cx);
+        }))
+        .on_click(move |_, window, cx| open_row(window, cx))
+        .into_any_element()
+}
 
 /// The deferred first, the soonest back first and those with no day after;
 /// then the archived, newest first.
-fn sort_listed(all: &mut [(Archived, String)]) {
+fn sort_listed(all: &mut [(Archived, Fields)]) {
     all.sort_by_key(|(a, _)| (a.deferred.is_none(), a.deferred.map(|d| d.until.unwrap_or(u64::MAX)), std::cmp::Reverse(a.meta.archived)));
 }
 
@@ -197,7 +416,7 @@ impl Workspace {
 
     /// Defers an archived task, changes the day of a deferred one, or with
     /// None makes it an archive like the others; the list is told.
-    fn set_deferred(&mut self, file: PathBuf, deferred: Option<archive::Deferred>, listed: Listed, window: &mut Window, cx: &mut Context<Self>) {
+    fn set_deferred(&mut self, file: PathBuf, deferred: Option<archive::Deferred>, listed: Listed, hits: Hits, window: &mut Window, cx: &mut Context<Self>) {
         let root = self.archive_dir.clone();
         cx.spawn_in(window, async move |_, cx| {
             let job = file.clone();
@@ -210,6 +429,7 @@ impl Workspace {
                         }
                         sort_listed(all);
                     }
+                    hits.borrow_mut().forget();
                     window.refresh();
                 }
                 Err(e) => window.push_notification(Notification::error(e).title("Could not change the archive"), cx),
@@ -269,6 +489,7 @@ impl Workspace {
             reviewing: t.review,
             chat,
             kept,
+            memo: t.memo.clone(),
             ..Default::default()
         };
         // Archived again after a restore: in the place of the one it came from.
@@ -293,6 +514,8 @@ impl Workspace {
                     archive::write(job).map_err(|e| (false, e))?;
                     // Not deferred, an archive of the same key is not either.
                     archive::set_deferred(&root, &file, deferred).map_err(|e| (false, e))?;
+                    // The archive has the task's note: one written on the archive it replaces is of before.
+                    let _ = archive::set_memo(&root, &file, None);
                     git::remove_task_worktree(&repo, &task_path, &branch, unlock).map_err(|e| (true, e))
                 })
                 .await;
@@ -376,13 +599,26 @@ impl Workspace {
         if days == 0 {
             return;
         }
+        // Closed questions as long as archived tasks.
+        let now = state::now();
+        let mut pruned = false;
+        for t in self.projects.iter_mut().flat_map(|p| &mut p.tasks) {
+            let before = t.questions.len();
+            super::questions::prune_closed(&mut t.questions, now, days);
+            pruned |= t.questions.len() != before;
+        }
+        if pruned {
+            self.save_later(cx);
+        }
         let root = self.archive_dir.clone();
         cx.background_spawn(async move { archive::clean_up(&root, u64::from(days) * 86_400, state::now()) }).detach();
     }
 
-    /// The archived tasks of a project, or of every project in the window:
-    /// searched, restored, deleted for good. None while presenting: they
-    /// are not among the tasks chosen.
+    /// The archived tasks of a project, or of every project in the window,
+    /// and the questions closed in their tasks: searched by every field they
+    /// have (a note, a prompt, links, commits, what was answered), restored or
+    /// asked again, noted, deleted for good. None while presenting: they are
+    /// not among the tasks chosen.
     pub fn archived_dialog(&mut self, project: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         let projects: Vec<PathBuf> = match project {
             _ if self.is_presenting() => Vec::new(),
@@ -391,24 +627,30 @@ impl Workspace {
             None => self.projects.iter().enumerate().filter(|(pi, p)| self.in_space(*pi) || p.chats).map(|(_, p)| p.path.clone()).collect(),
         };
         let names: std::collections::HashMap<PathBuf, String> = self.projects.iter().map(|p| (p.path.clone(), p.name.clone())).collect();
+        let questions: Questions = Rc::new(RefCell::new(self.closed_questions(&projects, cx)));
+        let what = if questions.borrow().is_empty() { "Archived tasks" } else { "Archived tasks and closed questions" };
         let title = match project.and_then(|pi| self.projects.get(pi)) {
-            Some(p) => format!("Archived tasks of {}", p.name),
-            None => "Archived tasks".to_string(),
+            Some(p) => format!("{what} of {}", p.name),
+            None => what.to_string(),
         };
         let presenting = self.is_presenting();
         // None while they are read; each with what a search looks in.
         let listed: Listed = Rc::default();
-        let query = cx.new(|cx| InputState::new(window, cx).placeholder("Search: title, prompt, branch, PR, date"));
+        let query = cx.new(|cx| InputState::new(window, cx).placeholder("Search: title, note, prompt, ticket, PR, branch, commit, date"));
         let root = self.archive_dir.clone();
         {
-            let listed = listed.clone();
+            let (listed, names) = (listed.clone(), names.clone());
             cx.spawn_in(window, async move |_, cx| {
                 let found = cx
                     .background_spawn(async move {
-                        archive::list(&root).into_iter().filter(|a| projects.contains(&a.meta.project)).map(|a| {
-                            let hay = a.haystack();
-                            (a, hay)
-                        }).collect::<Vec<_>>()
+                        archive::list(&root)
+                            .into_iter()
+                            .filter(|a| projects.contains(&a.meta.project))
+                            .map(|a| {
+                                let fields = a.fields(names.get(&a.meta.project).map(String::as_str).unwrap_or_default());
+                                (a, fields)
+                            })
+                            .collect::<Vec<_>>()
                     })
                     .await;
                 let mut found = found;
@@ -427,8 +669,11 @@ impl Workspace {
         let this = cx.weak_entity();
         let focused = Rc::new(std::cell::Cell::new(false));
         let several = project.is_none();
+        let hits: Hits = Rc::default();
+        let shows = Rc::new(std::cell::Cell::new(Shows::saved()));
         window.open_dialog(cx, move |dialog, _, _| {
-            let (listed, query, this, focused, names, _keep) = (listed.clone(), query.clone(), this.clone(), focused.clone(), names.clone(), listening.clone());
+            let (listed, questions, query, this, focused, names, _keep) = (listed.clone(), questions.clone(), query.clone(), this.clone(), focused.clone(), names.clone(), listening.clone());
+            let (hits, shows) = (hits.clone(), shows.clone());
             // Enter in the search reaches the dialog: the list stays.
             dialog.title(title.clone()).w(px(720.)).on_ok(|_, _, _| false).content(move |content, window, cx| {
                 if !focused.replace(true) {
@@ -436,13 +681,22 @@ impl Workspace {
                     window.defer(cx, move |window, cx| query.read(cx).focus_handle(cx).focus(window, cx));
                 }
                 let muted = cx.theme().muted_foreground;
-                let words: Vec<String> = query.read(cx).value().to_lowercase().split_whitespace().map(str::to_string).collect();
+                let typed = query.read(cx).value().to_string();
+                let words = crate::found::words(&typed);
+                let asked = questions.borrow();
+                let kind = if asked.is_empty() { Shows::Tasks } else { shows.get() };
+                {
+                    let mut search = hits.borrow_mut();
+                    if search.query != typed || search.shows != Some(kind) {
+                        *search = Search { query: typed.clone(), shows: Some(kind), ..Default::default() };
+                    }
+                }
                 let mut list = v_flex().id("archived-list").gap_0p5().max_h(px(460.)).overflow_y_scroll();
                 let shown = listed.borrow();
                 match shown.as_ref() {
                     _ if presenting => list = list.child(div().text_sm().text_color(muted).child("Not shown while presenting.")),
                     None => list = list.child(div().text_sm().text_color(muted).child("Reading…")),
-                    Some(all) if all.is_empty() => list = list.child(div().text_sm().text_color(muted).child("No task archived yet. A task's menu has Archive: its worktree goes, its goal and its agent's conversation stay here. Defer… keeps it from the clean-up and brings it back on a day.")),
+                    Some(all) if all.is_empty() && asked.is_empty() => list = list.child(div().text_sm().text_color(muted).child("No task archived yet. A task's menu has Archive: its worktree goes, its goal and its agent's conversation stay here. Defer… keeps it from the clean-up and brings it back on a day.")),
                     Some(all) => {
                         let mut any = false;
                         // Archives whose task is restored and here: its path, and whether the
@@ -451,20 +705,31 @@ impl Workspace {
                             .upgrade()
                             .map(|w| w.read(cx).projects.iter().flat_map(|p| &p.tasks).filter(|t| !t.archive.is_empty()).map(|t| (t.archive.clone(), (t.path.clone(), t.archive_keep))).collect())
                             .unwrap_or_default();
-                        // Deferred and archived apart, when there are both.
-                        let both = all.iter().any(|(a, _)| a.deferred.is_some()) && all.iter().any(|(a, _)| a.deferred.is_none());
+                        let rows = hits.borrow_mut().rows.get_or_insert_with(|| rows_of(all, &asked, kind, &words)).clone();
+                        // Deferred and the rest apart, when there are both.
+                        let both = rows.iter().any(|r| matches!(r, Row::Task(i) if all[*i].0.deferred.is_some())) && rows.iter().any(|r| !matches!(r, Row::Task(i) if all[*i].0.deferred.is_some()));
                         let mut heading: Option<bool> = None;
-                        for (ix, (item, hay)) in all.iter().enumerate() {
-                            let deferred = item.deferred;
-                            if !words.iter().all(|w| hay.contains(w) || (deferred.is_some() && "deferred".contains(w.as_str()))) {
-                                continue;
-                            }
+                        for row in rows {
                             any = true;
-                            if both && heading != Some(deferred.is_some()) {
-                                heading = Some(deferred.is_some());
-                                let label = if deferred.is_some() { "Deferred: kept, back on their day" } else { "Archived" };
+                            let deferred_row = matches!(row, Row::Task(i) if all[i].0.deferred.is_some());
+                            if both && heading != Some(deferred_row) {
+                                heading = Some(deferred_row);
+                                let label = match (deferred_row, kind) {
+                                    (true, _) => "Deferred: kept, back on their day",
+                                    (false, Shows::Tasks) => "Archived",
+                                    (false, _) => "Archived and closed",
+                                };
                                 list = list.child(div().pt_1().px_2().text_xs().text_color(muted).child(label));
                             }
+                            let ix = match row {
+                                Row::Question(qi) => {
+                                    list = list.child(question_row(qi, &asked[qi], &words, several.then(|| names.get(&asked[qi].0.project).cloned().unwrap_or_default()), &hits, &this, &questions, cx));
+                                    continue;
+                                }
+                                Row::Task(ix) => ix,
+                            };
+                            let (item, fields) = &all[ix];
+                            let deferred = item.deferred;
                             let m = &item.meta;
                             let mut details = Vec::new();
                             if several {
@@ -487,6 +752,8 @@ impl Workspace {
                                 details.insert(0, if *keep { "restored, in the list; this keeps what did not come back".into() } else { "restored, in the list".into() });
                             }
                             let prompt = m.prompt.lines().find(|l| !l.trim().is_empty()).unwrap_or_default().to_string();
+                            let memo = super::notes::first_line(&item.memo).map(str::to_string);
+                            let hit = hit_of(&hits, &item.file.to_string_lossy(), || fields.hit(&words, TASK_SHOWN));
                             let (restore_item, delete_item, row_item) = (item.clone(), item.clone(), item.clone());
                             let (a, b, c, listed) = (this.clone(), this.clone(), this.clone(), listed.clone());
                             // Deferred: another day, or an archive like the others; archived: deferred.
@@ -508,7 +775,9 @@ impl Workspace {
                                             .min_w_0()
                                             .child(div().text_sm().truncate().child(m.title.clone()))
                                             .child(div().text_xs().text_color(muted).truncate().child(details.join(" · ")))
-                                            .when(!prompt.is_empty() && prompt.trim() != m.title.trim(), |col| col.child(div().text_xs().text_color(muted).truncate().child(prompt))),
+                                            .when(!prompt.is_empty() && prompt.trim() != m.title.trim(), |col| col.child(div().text_xs().text_color(muted).truncate().child(prompt)))
+                                            .when_some(memo, |col, memo| col.child(memo_line(memo, cx)))
+                                            .when_some(hit, |col, hit| col.child(hit_line(hit, cx))),
                                     )
                                     .map(|row| match live.clone() {
                                         // Restored twice, two tasks would write one archive.
@@ -524,24 +793,40 @@ impl Workspace {
                                             let _ = a.update(cx, |w, cx| w.restore_dialog(item, window, cx));
                                         })),
                                     })
-                                    .when(live.is_none(), |row| row.child(Button::new(("archived-defer", ix)).small().ghost().label(if deferred.is_some() { "Day…" } else { "Defer…" }).on_click(move |_, window, cx| {
+                                    .when(live.is_none(), |row| row.child(Button::new(("archived-defer", ix)).small().ghost().label(if deferred.is_some() { "Day…" } else { "Defer…" }).on_click({
+                                        let day_hits = hits.clone();
+                                        move |_, window, cx| {
                                         cx.stop_propagation();
-                                        let (this, file, listed) = (day.clone(), day_file.clone(), day_listed.clone());
+                                        let (this, file, listed, hits) = (day.clone(), day_file.clone(), day_listed.clone(), day_hits.clone());
                                         let told = "It stays with the archived tasks, kept from the clean-up; on the day it comes back paused, from the current origin or its open PR's branch.".to_string();
                                         defer_dialog(format!("Defer \"{day_title}\""), told, window, cx, move |d, window, cx| {
-                                            let _ = this.update(cx, |w, cx| w.set_deferred(file.clone(), Some(d), listed.clone(), window, cx));
+                                            let _ = this.update(cx, |w, cx| w.set_deferred(file.clone(), Some(d), listed.clone(), hits.clone(), window, cx));
                                         });
-                                    })))
+                                    }})))
                                     .when(deferred.is_some(), |row| {
+                                        let undefer_hits = hits.clone();
                                         row.child(Button::new(("archived-undefer", ix)).small().ghost().label("Archive").tooltip("An archive like the others: no day, cleaned up in time").on_click(move |_, window, cx| {
                                             cx.stop_propagation();
-                                            let _ = undefer.update(cx, |w, cx| w.set_deferred(undefer_file.clone(), None, undefer_listed.clone(), window, cx));
+                                            let _ = undefer.update(cx, |w, cx| w.set_deferred(undefer_file.clone(), None, undefer_listed.clone(), undefer_hits.clone(), window, cx));
                                         }))
                                     })
-                                    .child(Button::new(("archived-delete", ix)).small().ghost().label("Delete…").on_click(move |_, window, cx| {
-                                        cx.stop_propagation();
-                                        let item = delete_item.clone();
-                                        let _ = b.update(cx, |w, cx| w.delete_archived_dialog(item, listed.clone(), window, cx));
+                                    .child({
+                                        let (this, file, memo, title, listed, hits) = (this.clone(), item.file.clone(), item.memo.clone(), m.title.clone(), listed.clone(), hits.clone());
+                                        Button::new(("archived-note", ix)).small().ghost().label("Note…").on_click(move |_, window, cx| {
+                                            cx.stop_propagation();
+                                            let (this, file, listed, hits) = (this.clone(), file.clone(), listed.clone(), hits.clone());
+                                            super::notes::memo_dialog(format!("Note on \"{title}\""), memo.clone(), window, cx, move |memo, window, cx| {
+                                                let _ = this.update(cx, |w, cx| w.set_archived_memo(file.clone(), memo, listed.clone(), hits.clone(), window, cx));
+                                            });
+                                        })
+                                    })
+                                    .child(Button::new(("archived-delete", ix)).small().ghost().label("Delete…").on_click({
+                                        let hits = hits.clone();
+                                        move |_, window, cx| {
+                                            cx.stop_propagation();
+                                            let item = delete_item.clone();
+                                            let _ = b.update(cx, |w, cx| w.delete_archived_dialog(item, listed.clone(), hits.clone(), window, cx));
+                                        }
                                     }))
                                     .on_click(move |_, window, cx| {
                                         window.close_dialog(cx);
@@ -558,13 +843,71 @@ impl Workspace {
                         }
                     }
                 }
-                content.child(v_flex().gap_2().child(Input::new(&query)).child(list))
+                drop(asked);
+                let switch = (!questions.borrow().is_empty()).then(|| {
+                    use gpui_kit::component::button::ButtonGroup;
+                    let kinds = [(Shows::All, "All"), (Shows::Tasks, "Tasks"), (Shows::Questions, "Questions")];
+                    let shows = shows.clone();
+                    ButtonGroup::new("archived-shows")
+                        .small()
+                        .outline()
+                        .children(kinds.iter().map(|&(each, label)| Button::new(SharedString::from(format!("archived-shows-{}", label.to_lowercase()))).label(label).selected(kind == each)))
+                        .on_click(move |clicked: &Vec<usize>, window, _| {
+                            if let Some(&ix) = clicked.first() {
+                                let each = kinds[ix.min(2)].0;
+                                shows.set(each);
+                                each.save();
+                                window.refresh();
+                            }
+                        })
+                });
+                content.child(v_flex().gap_2().child(h_flex().gap_2().child(div().flex_1().child(Input::new(&query))).children(switch)).child(list))
             })
         });
     }
 
+    /// The closed questions of the tasks of `projects`, the latest first.
+    fn closed_questions(&self, projects: &[PathBuf], cx: &App) -> Vec<(ClosedQuestion, crate::found::Fields)> {
+        let mut all = Vec::new();
+        for (pi, p) in self.projects.iter().enumerate().filter(|(_, p)| projects.contains(&p.path)) {
+            for (ti, t) in p.tasks.iter().enumerate() {
+                for q in t.questions.iter().filter(|q| q.closed > 0) {
+                    let of = if t.main { "main".to_string() } else { self.task_title(pi, ti, cx) };
+                    let cq = ClosedQuestion { task: t.path.clone(), project: p.path.clone(), n: q.id, title: q.title.clone(), of, closed: q.closed, memo: q.memo.clone() };
+                    all.push((cq, super::notes::question_fields(q)));
+                }
+            }
+        }
+        all.sort_by_key(|(q, _)| std::cmp::Reverse(q.closed));
+        all
+    }
+
+    /// A note on an archived task, written beside its archive; the list is told.
+    fn set_archived_memo(&mut self, file: PathBuf, memo: String, listed: Listed, hits: Hits, window: &mut Window, cx: &mut Context<Self>) {
+        let root = self.archive_dir.clone();
+        let names: std::collections::HashMap<PathBuf, String> = self.projects.iter().map(|p| (p.path.clone(), p.name.clone())).collect();
+        cx.spawn_in(window, async move |_, cx| {
+            let (job, text) = (file.clone(), memo.clone());
+            let done = cx.background_spawn(async move { archive::set_memo(&root, &job, Some(&text)) }).await;
+            let _ = cx.update(|window, cx| match done {
+                Ok(()) => {
+                    if let Some(all) = listed.borrow_mut().as_mut() {
+                        for (item, fields) in all.iter_mut().filter(|(item, _)| item.file == file) {
+                            item.memo = memo.clone();
+                            *fields = item.fields(names.get(&item.meta.project).map(String::as_str).unwrap_or_default());
+                        }
+                    }
+                    hits.borrow_mut().forget();
+                    window.refresh();
+                }
+                Err(e) => window.push_notification(Notification::error(e).title("Could not write the note"), cx),
+            });
+        })
+        .detach();
+    }
+
     /// Deletes an archive for good, after saying what goes with it.
-    fn delete_archived_dialog(&mut self, item: Archived, listed: Listed, window: &mut Window, cx: &mut Context<Self>) {
+    fn delete_archived_dialog(&mut self, item: Archived, listed: Listed, hits: Hits, window: &mut Window, cx: &mut Context<Self>) {
         let m = item.meta.clone();
         let mut description = "Its agent's conversation goes with it.".to_string();
         if !m.unpushed.is_empty() {
@@ -576,7 +919,7 @@ impl Workspace {
         let ask = crate::dialogs::Ask::new(format!("Delete the archive of \"{}\"?", m.title), "Delete", crate::dialogs::Danger::GoneForGood).told(description);
         let this = cx.weak_entity();
         crate::dialogs::confirm(window, cx, this, ask, move |_, window, cx| {
-            let (file, listed) = (item.file.clone(), listed.clone());
+            let (file, listed, hits) = (item.file.clone(), listed.clone(), hits.clone());
             window
                 .spawn(cx, async move |cx| {
                     let job = file.clone();
@@ -586,6 +929,7 @@ impl Workspace {
                             if let Some(all) = listed.borrow_mut().as_mut() {
                                 all.retain(|(a, _)| a.file != file);
                             }
+                            hits.borrow_mut().forget();
                             window.refresh();
                         }
                         Err(e) => window.push_notification(Notification::error(e.to_string()).title("Could not delete the archive"), cx),
@@ -641,6 +985,7 @@ impl Workspace {
         let this = cx.weak_entity();
         window.open_dialog(cx, move |dialog, _, cx| {
             let (choice, m, this, item, branch_input, _typed) = (choice.clone(), m.clone(), this.clone(), item.clone(), branch_input.clone(), typed.clone());
+            let memo = item.memo.clone();
             let muted = cx.theme().muted_foreground;
             let c = choice.borrow().clone();
             let pr_now = c.pr.clone().flatten();
@@ -698,6 +1043,9 @@ impl Workspace {
                     let mut form = v_flex()
                         .gap_3()
                         .child(div().text_sm().child(format!("Archived {} from the branch {}. {pr_line}", archive::date(m.archived), m.branch)))
+                        .when(!memo.is_empty(), |form| {
+                            form.child(div().text_sm().px_2().py_1().rounded_md().bg(cx.theme().muted).whitespace_normal().child(memo.clone()))
+                        })
                         .child(
                             v_flex()
                                 .gap_1()
@@ -902,6 +1250,7 @@ impl Workspace {
                 entry.agent = m.agent.clone();
                 entry.links = m.links.clone();
                 entry.links_read = !m.links.is_empty();
+                entry.memo = item.memo.clone();
                 entry.review = m.reviewing;
                 // Shown as they were; what its folder has is seen, not found again as new.
                 entry.session.kept = m.kept.clone();

@@ -178,6 +178,7 @@ fn a_task_goes_into_an_archive_and_comes_back() {
         base,
         sessions: vec![SessionMeta { profile: "claude".into(), name: "Claude Code".into(), kind: Kind::Claude, id: Some("s-1".into()), ..Default::default() }],
         kept: vec![crate::state::Kept { path: Some(".ideae/out/report.md".into()), found: true, ..Default::default() }],
+        memo: "Acme, jane@acme.example".into(),
         ..Default::default()
     };
     let index_before = std::fs::read(git(&task, &["rev-parse", "--path-format=absolute", "--git-path", "index"]).unwrap().trim()).unwrap();
@@ -201,6 +202,18 @@ fn a_task_goes_into_an_archive_and_comes_back() {
     assert!(!out.join("out").exists());
     let listed = list(&archives);
     assert_eq!((listed.len(), listed[0].meta.title.as_str(), listed[0].key()), (1, "Fix login", "fix-1".to_string()));
+    // Its note: the task's, one written on the archive over it, its own again.
+    assert_eq!(listed[0].memo, "Acme, jane@acme.example");
+    set_memo(&archives, &dest, Some("Acme: answered, waits for logs #support")).unwrap();
+    let noted = list(&archives);
+    assert_eq!(noted[0].memo, "Acme: answered, waits for logs #support");
+    let fields = noted[0].fields("repo");
+    assert!(fields.matches(&crate::found::words("#SUPPORT login")) && fields.matches(&crate::found::words("not pushed")), "its note and its commits");
+    let shown = ["title", "note lead"];
+    assert_eq!(fields.hit(&crate::found::words("logs"), &shown), None, "its row shows the note's first line");
+    assert_eq!(fields.hit(&crate::found::words("logs pushed"), &shown).map(|h| h.field), Some("commit"));
+    set_memo(&archives, &dest, None).unwrap();
+    assert_eq!(list(&archives)[0].memo, "Acme, jane@acme.example");
     assert!(std::fs::read(&dest).unwrap().starts_with(&[0x28, 0xb5, 0x2f, 0xfd]), "zstd");
     // One of before zstd, gzip, is read the same; archived again by its key, it is replaced.
     let old = dest.with_file_name(format!("old-1{GZ_EXT}"));
@@ -213,6 +226,14 @@ fn a_task_goes_into_an_archive_and_comes_back() {
     assert_eq!(read_meta(&old).unwrap().kept, [crate::state::Kept { path: Some(".ideae/out/report.md".into()), found: true, ..Default::default() }], "its tabs under it, as they were");
     assert_eq!(key_of(&old), "old-1");
     assert_eq!(list(&archives).len(), 2);
+    // A note of an archive deleted goes with it.
+    set_memo(&archives, &old, Some("gone with it")).unwrap();
+    let kept_aside = dir.join("old-aside");
+    std::fs::rename(&old, &kept_aside).unwrap();
+    assert_eq!(list(&archives).len(), 1);
+    assert!(!read_memos(&archives).values().any(|m| m == "gone with it"));
+    std::fs::rename(&kept_aside, &old).unwrap();
+    assert_eq!(list(&archives).iter().find(|a| a.file == old).map(|a| a.memo.as_str()), Some("Acme, jane@acme.example"), "back, it has its own");
     let again = write(Job { meta: written.clone(), profiles: vec![None], dest: file_of(&archives, &repo, "old-1") }).unwrap();
     assert_eq!(again.title, "Fix login");
     assert!(!old.exists(), "the gzip one replaced");

@@ -274,8 +274,19 @@ lines; again, it unfolds them all. **Tasks, reviews and questions apart**
 (the sidebar's ⋯ menu, or Settings → Sidebar) lists a project's tasks under Tasks and its reviews under
 Reviews, each head saying how many, and the open questions of the tasks not
 in the list (the paused ones') under Questions; it is on at first in Air, off
-in Classic. The search finds a task's questions by their names too, closed
-ones dimmed, and a click on one opens it again.
+in Classic. The search finds a task by each of its words in its title,
+note, branch, links (a ticket's key and title), PR or prompt, and a task's
+questions by their names, notes, what was asked and answered, closed ones
+dimmed; a click on one opens it again.
+
+**Note…** (a task's menu, a question's right click) keeps a few lines of
+your own with it: who asked, the letter's sender, what was decided, tags
+such as `#support`. The task's tooltip shows it, it is archived and restored
+with the task, and both searches find it. A question keeps what it was
+asked whole (a letter pasted, say) besides the name its agent gives it, and
+a question made a task takes that and its note along. Closed questions are
+kept as long as archived tasks (Settings → Tasks, 90 days at first), 100 of
+a task at most; what a question was asked, its first 2,000 characters.
 
 Archive is how a task ends when it is done, merged or not: one click, since
 nothing is lost. The task is paused, then one file is written for it,
@@ -284,7 +295,8 @@ nothing is lost. The task is paused, then one file is written for it,
 
 - `task.json`: title, prompt, project, branch, base and last commit, the
   PR, review comments not sent, what the agent said last, the agent's
-  sessions with their profiles, the branch's commits, dates, the version;
+  sessions with their profiles, the branch's commits, its links and note,
+  dates, the version;
 - the agent's session files (Claude Code's transcript and its subagents',
   Codex's rollout; OpenCode keeps its own in its database);
 - work that exists nowhere else: commits on no remote and no other branch
@@ -315,8 +327,16 @@ in the background with `gh` or `glab` every half hour, and when a task's PR is m
 
 **From an archived task…** (a project's + and menu; "Archived tasks…" in the
 command palette for all projects in the window; Recent tasks, Ctrl+E, once
-something is typed, after the tasks there are) lists them, newest first,
-searched by title, prompt, branch, PR and date. Restore takes the goal up
+something is typed, after the tasks there are) lists them with the
+questions closed in the projects' tasks, newest first (All, Tasks or
+Questions over the list, as last chosen), each with its note's first line.
+The search finds each word in a field: title, note, prompt, tickets and
+links, PR, branch, commits, what the agent said last, the date; for a
+question, what was asked and answered. A row found by a word it does not
+show says where: `prompt: …payment stuck, E-4012.`, the word marked. Note…
+changes an archived task's note (kept in `memos.json` beside the archives,
+the archive itself not written again); Open asks a closed question again,
+its conversation going on. Restore takes the goal up
 again: a new worktree from origin, as a new task is made, on the branch it
 had (renamed by its agent or you, as the project names them; from its title
 only when it had none), which you can change, or, when its PR is

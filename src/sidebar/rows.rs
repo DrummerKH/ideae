@@ -316,7 +316,9 @@ impl Workspace {
             list = self.render_children(list, pi, ti, crate::task::Who::Main, cx);
         }
         // A paused task's are listed too: each goes on when it is opened.
-        for q in t.questions.iter().filter(|q| q.closed == 0 || (!query.is_empty() && q.title.to_lowercase().contains(query))) {
+        let found = (!query.is_empty()).then(|| self.searched(pi, ti, query, cx).1);
+        let found_q = |n: u32| found.as_ref().is_some_and(|f| f.contains(&n));
+        for q in t.questions.iter().filter(|q| q.closed == 0 || found_q(q.id)) {
             let closed = q.closed != 0;
             let (n, path) = (q.id, t.path.clone());
             let QuestionFacts { asks, works, glyph, state } = self.question_facts(pi, ti, q, cx);
@@ -326,7 +328,7 @@ impl Workspace {
                 QuestionRows::Needed => asks || q.unread,
                 QuestionRows::Live => asks || works || q.unread,
             };
-            if !wanted || (closed && !nested) || !(all || q.title.to_lowercase().contains(query)) {
+            if !wanted || (closed && !nested) || !(all || found_q(n)) {
                 continue;
             }
             let doing = if closed {
@@ -438,11 +440,12 @@ impl Workspace {
                 row
                     .tooltip({
                         let what = "A question asked aside";
-                        let told: SharedString = if closed {
-                            format!("{what}, closed {}: a click opens it again, its conversation goes on", crate::local_time::full(q.closed)).into()
+                        let told = if closed {
+                            format!("{what}, closed {}: a click opens it again, its conversation goes on", crate::local_time::full(q.closed))
                         } else {
-                            answer_shown(&q.answer).unwrap_or_else(|| format!("{what}: a double click renames it")).into()
+                            answer_shown(&q.answer).unwrap_or_else(|| format!("{what}: a double click renames it"))
                         };
+                        let told: SharedString = if q.memo.is_empty() { told.into() } else { format!("{told}\n\nNote: {}", q.memo).into() };
                         move |window, cx| gpui_kit::component::tooltip::Tooltip::new(told.clone()).build(window, cx)
                     })
                     .when(q.unread, |row| {
@@ -459,8 +462,15 @@ impl Workspace {
                         }
                     }))
                     .context_menu({
-                        let (title, answer) = (q.title.clone(), q.answer.clone());
-                        move |menu, _, _| menu.item(crate::copying::item("Copy title", title.clone())).when(!answer.is_empty(), |menu| menu.item(crate::copying::item("Copy answer", answer.clone())))
+                        let (title, answer, this, path) = (q.title.clone(), q.answer.clone(), cx.weak_entity(), t.path.clone());
+                        move |menu, _, _| {
+                            let (this, path) = (this.clone(), path.clone());
+                            menu.item(PopupMenuItem::new("Note…").icon(menu_icon("notepad-text")).on_click(move |_, window, cx| {
+                                let _ = this.update(cx, |w, cx| w.question_memo_dialog(&path, n, window, cx));
+                            }))
+                            .item(crate::copying::item("Copy title", title.clone()))
+                            .when(!answer.is_empty(), |menu| menu.item(crate::copying::item("Copy answer", answer.clone())))
+                        }
                     }),
             );
             if !closed && matches!(rows, QuestionRows::All | QuestionRows::Asked) {
@@ -1632,6 +1642,9 @@ impl Workspace {
         // What the row leaves out, when the pointer rests on the task: its
         // branch, and what its agent has used.
         let mut told = format!("⎇ {whole_branch}");
+        if !t.memo.is_empty() {
+            told.push_str(&format!("\n\n{}\n", t.memo));
+        }
         // What a compact card leaves out of itself.
         if compact {
             if unpushed > 0 {

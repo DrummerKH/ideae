@@ -113,6 +113,7 @@ exec cat > "$OUT/$name.told"
     wait(cx, "its agent", &mut |_| !out(&path, "args").is_empty());
     let id = workspace.update(cx, |w, _| w.projects[0].tasks.iter().find(|t| !t.main).unwrap().sessions[0].id.clone().unwrap());
     sh(&path, "echo two >> f.txt; git commit -qam 'not pushed'; echo kept > new.txt");
+    step(cx, &mut |w, _, cx| w.set_task_memo(&path, "Acme, jane@acme.example".into(), cx));
 
     // Nowhere to write it: nothing goes.
     std::fs::write(dir.join("a-file"), "").unwrap();
@@ -135,6 +136,10 @@ exec cat > "$OUT/$name.told"
     let meta = listed[0].meta.clone();
     assert_eq!((meta.title.as_str(), meta.prompt.as_str(), meta.said.as_deref()), ("Fix login", "Make the form.", Some("Made the form.")));
     assert_eq!((meta.unpushed.len(), meta.uncommitted.clone()), (1, vec!["new.txt".to_string()]));
+    // Its note archived with it, one written on the archive over it.
+    assert_eq!(meta.memo, "Acme, jane@acme.example");
+    crate::archive::set_memo(&archives, &listed[0].file, Some("Acme: waits for logs")).unwrap();
+    let listed = crate::archive::list(&archives);
 
     let item = listed[0].clone();
     step(cx, &mut |w, window, cx| w.restore_archived(item.clone(), Choice { pr: Some(None), on_branch: false, commits: true, changes: true, summary: false, branch: String::new() }, false, window, cx));
@@ -144,6 +149,7 @@ exec cat > "$OUT/$name.told"
         back.is_some()
     });
     let (again, ..) = back.unwrap();
+    assert_eq!(workspace.update(cx, |w, _| w.entry(&again).map(|e| e.memo.clone())), Some("Acme: waits for logs".to_string()), "the note it has now comes back");
     // On the branch it had, made again: the old worktree and branch went with the archive.
     let on = std::process::Command::new("git").args(["branch", "--show-current"]).current_dir(&again).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&on.stdout).trim(), branch, "the branch it had");

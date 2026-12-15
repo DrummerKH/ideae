@@ -148,6 +148,7 @@ impl Workspace {
             menu.when(can(T::Rename), |m| {
                 m.item(PopupMenuItem::new(named(T::Rename)).icon(menu_icon("pencil")).on_click(run(T::Rename)))
             })
+            .when(can(T::Note), |m| m.item(PopupMenuItem::new(named(T::Note)).icon(menu_icon("notepad-text")).on_click(run(T::Note))))
             .item(PopupMenuItem::new(named(T::Star)).icon(menu_icon(if starred { "star-off" } else { "star" })).on_click(run(T::Star)))
             // A colleague's branch made a task of outside Review…, or a review no more.
             .when(can(T::Review), |m| m.item(PopupMenuItem::new(named(T::Review)).icon(menu_icon("eye")).on_click(run(T::Review))))

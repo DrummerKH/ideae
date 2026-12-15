@@ -88,7 +88,10 @@ fn questions_are_under_their_task_and_closed_ones_are_found(cx: &mut gpui_kit::T
             path: repo.clone(),
             branch: "main".into(),
             main: true,
-            questions: vec![question(1, "Why does the import fail", 0), question(2, "Old talk about keys", 1)],
+            questions: vec![
+                question(1, "Why does the import fail", 0),
+                QuestionState { memo: "Acme, Jane".into(), prompt: "A letter: the key rotation broke our nightly job".into(), ..question(2, "Old talk about keys", 1) },
+            ],
             ..Default::default()
         },
         ..Default::default()
@@ -130,6 +133,14 @@ fn questions_are_under_their_task_and_closed_ones_are_found(cx: &mut gpui_kit::T
     assert_eq!(look(true, "", cx), (true, false), "the open question under its task, the closed one not");
     assert!(look(true, "old talk", cx).1, "a closed question found by its name");
     assert_eq!(look(false, "old talk", cx), (false, true), "Classic's search finds it too, and not the other");
+    assert_eq!(look(true, "jane nightly", cx), (false, true), "by its note and what it was asked, each word anywhere");
+    // An answer comes, nothing saved: what is searched follows it.
+    assert!(!look(true, "rotated", cx).1);
+    workspace.update(cx, |w, _| {
+        let q = &mut w.projects[0].tasks[0].questions[1];
+        (q.answer, q.active) = ("The key is rotated at midnight.".into(), 2);
+    });
+    assert!(look(true, "rotated", cx).1, "found by its new answer");
     assert_eq!(look(false, "", cx), (true, false), "Classic lists the open one alone");
     // Quit here, the window lock held: the app saves its state as it quits, which the harness does after the
     // test, when the next one's IDEAE_STATE may be set.

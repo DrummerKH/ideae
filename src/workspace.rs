@@ -57,6 +57,7 @@ mod model;
 mod new_task;
 mod pending;
 mod tasks;
+pub(crate) mod notes;
 mod projects;
 mod asleep;
 mod usage_ui;

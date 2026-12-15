@@ -35,6 +35,7 @@ fn a_task_is_written_as_before_and_read_back_whole() {
             links_read: true,
             review: true,
             chat_space: Some("s".into()),
+            memo: "m".into(),
         },
         open: true,
         session: Default::default(),
@@ -45,7 +46,7 @@ fn a_task_is_written_as_before_and_read_back_whole() {
     keys.sort_unstable();
     let mut before = vec![
         "path", "branch", "title", "main", "starred", "last_active", "open", "port_slot", "session", "group", "variant", "note", "prompt", "created", "done_at", "seen_at", "base", "check", "agent",
-        "choices", "sessions", "archive", "archive_keep", "fresh", "woke", "questions", "asked", "spawned_by", "links", "links_read", "review", "chat_space",
+        "choices", "sessions", "archive", "archive_keep", "fresh", "woke", "questions", "asked", "spawned_by", "links", "links_read", "review", "chat_space", "memo",
     ];
     before.sort_unstable();
     assert_eq!(keys, before);

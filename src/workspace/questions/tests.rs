@@ -372,3 +372,21 @@ fn a_question_beside_the_main_thread(cx: &mut gpui_kit::TestAppContext) {
     let _ = std::process::Command::new("git").args(["worktree", "remove", "--force"]).arg(&task).current_dir(&repo).status();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Closed questions stay as long as archived tasks, the latest of them at
+/// most; open ones whatever their age.
+#[test]
+fn closed_questions_are_kept_as_long_as_archived_tasks() {
+    let day = 86_400;
+    let now = 1_000 * day;
+    let q = |id: u32, closed: u64| state::QuestionState { id, closed, created: 1, ..Default::default() };
+    let mut qs = vec![q(1, 0), q(2, now - 100 * day), q(3, now - 10 * day), q(4, now - day)];
+    super::prune_closed(&mut qs, now, 90);
+    assert_eq!(qs.iter().map(|q| q.id).collect::<Vec<_>>(), [1, 3, 4]);
+    super::prune_closed(&mut qs, now, 0);
+    assert_eq!(qs.len(), 3, "0: always");
+    let mut many: Vec<_> = (1..=150).map(|id| q(id, now - u64::from(id))).chain([q(999, 0)]).collect();
+    super::prune_closed(&mut many, now, 0);
+    assert_eq!(many.len(), super::CLOSED_MOST + 1);
+    assert!(many.iter().any(|q| q.id == 999) && many.iter().any(|q| q.id == 1) && !many.iter().any(|q| q.id == 150), "the latest closed kept, the open one too");
+}
