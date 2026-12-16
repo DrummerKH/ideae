@@ -1029,6 +1029,15 @@ impl DiffState {
         cx.notify();
     }
 
+    /// ideae patch: another diff, as `set_files`, its files with their keys
+    /// (`update_files`'): the same files a moment later keep what was read of
+    /// them, and more of one is read only while its key is the one it had.
+    pub fn set_keyed_files(&mut self, files: impl IntoIterator<Item = (DiffFile, u64)>, cx: &mut Context<Self>) {
+        let (files, keys): (Vec<_>, Vec<_>) = files.into_iter().unzip();
+        self.set_files(files, cx);
+        self.keys = keys;
+    }
+
     /// ideae patch: the files again, as they are a moment later, each with
     /// a key (not 0) that is the same while its part of the patch is. A file
     /// with the key it had keeps its colours and what was opened of its
@@ -1037,9 +1046,7 @@ impl DiffState {
     /// which would else jump to the top and lose its colours at every save.
     pub fn update_files(&mut self, files: impl IntoIterator<Item = (DiffFile, u64)>, cx: &mut Context<Self>) {
         if self.files.is_empty() {
-            let (files, keys): (Vec<_>, Vec<_>) = files.into_iter().unzip();
-            self.set_files(files, cx);
-            self.keys = keys;
+            self.set_keyed_files(files, cx);
             return;
         }
         let anchor = self.row_position(self.list.logical_scroll_top().item_ix);

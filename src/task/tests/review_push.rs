@@ -778,3 +778,86 @@ fn air_draws_the_changes_tab_in_front(cx: &mut TestAppContext) {
     cx.update_window(handle.into(), |_, window, _| window.remove_window()).ok();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A scope turned to (Since review here) has its files' keys too: more of
+/// a file opens there at once, not only once its diff changed again, which
+/// a review's seldom does.
+#[gpui_kit::test]
+fn more_lines_open_in_a_scope_turned_to(cx: &mut TestAppContext) {
+    use gpui_kit::component::diff::{DiffEvent, MoreContext};
+    let _one = crate::workspace::variants::tests::ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
+    cx.executor().allow_parking();
+    let dir = crate::testing::fresh("since-more");
+    let sh = |script: &str| crate::testing::sh(&dir, script);
+    crate::testing::new_repo(&dir, "for i in $(seq 1 100); do echo line $i; done > f.txt; git add f.txt; git commit -qm base; echo more >> f.txt; git commit -qam theirs");
+    let repo = dir.join("repo").canonicalize().unwrap();
+    // SAFETY: set before anything of the app reads them, one window at a time.
+    unsafe {
+        std::env::set_var("IDEAE_STATE", dir.join("state.json"));
+        std::env::set_var("IDEAE_NO_DAEMON", "1");
+    }
+    let settings = crate::state::Settings { diff_expand_lines: 10, ..Default::default() };
+    let saved = State { projects: vec![ProjectState { path: repo.clone(), ..Default::default() }], settings, ..Default::default() };
+    std::fs::write(dir.join("state.json"), serde_json::to_string(&saved).unwrap()).unwrap();
+    crate::state::set_settings(crate::state::Settings { notifications: false, pr_status: false, ..Default::default() });
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        gpui_cn::init(cx);
+        crate::theme::init(cx);
+    });
+    let (handle, workspace) = crate::testing::open_window(cx, |cx| {
+        let bounds = Bounds { origin: Point::default(), size: size(px(1300.), px(800.)) };
+        let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
+        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(Vec::new(), Some(None), None, window, cx)))
+    });
+    cx.update_window(handle.into(), |_, window, cx| workspace.update(cx, |w, cx| w.open_main(0, window, cx))).unwrap();
+    cx.run_until_parked();
+    let task: Entity<TaskView> = workspace.update(cx, |w, _| w.active_view().expect("the checkout in view"));
+    cx.update_window(handle.into(), |_, window, cx| {
+        task.update(cx, |t, cx| {
+            t.set_as_review(true, cx);
+            t.show_tab(|k| matches!(k, super::TabKind::Changes), window, cx);
+        })
+    })
+    .unwrap();
+    let wait = |cx: &mut TestAppContext, what: &str, done: &dyn Fn(&mut TestAppContext) -> bool| {
+        for _ in 0..1000 {
+            cx.run_until_parked();
+            if done(cx) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            cx.executor().advance_clock(std::time::Duration::from_millis(10));
+        }
+        panic!("waited in vain for {what}");
+    };
+    let changes = task.read_with(cx, |t, _| t.changes.clone());
+    wait(cx, "Mark reviewed offered", &|cx| changes.read_with(cx, |c, _| c.review_task));
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("mark-reviewed", cx);
+    })
+    .unwrap();
+    wait(cx, "marked", &|cx| task.read_with(cx, |t, _| t.diffs.read_to.is_some()));
+    sh("cd repo; sed -i.bak -e 's/^line 10$/line ten/' -e 's/^line 80$/line eighty/' f.txt; rm f.txt.bak; git commit -qam later");
+    task.read_with(cx, |t, _| { let _ = t.refresh_tx.try_send(()); });
+    wait(cx, "what came since", &|cx| task.read_with(cx, |t, _| t.diffs.since.files.len() == 1));
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("scope-since", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    assert!(changes.read_with(cx, |c, _| c.scope == super::DiffScope::Since));
+    let diff = changes.read_with(cx, |c, _| c.diff.clone());
+    let rows = |cx: &mut TestAppContext| diff.read_with(cx, |d, _| d.shown_code_rows("f.txt"));
+    wait(cx, "the two changes", &|cx| rows(cx) > 0);
+    let before = rows(cx);
+    // Above the second change (its hunk begins at line 77): ten more.
+    diff.update(cx, |_, cx| cx.emit(DiffEvent::MoreContext { path: "f.txt".into(), line: 77, how: MoreContext::Up }));
+    wait(cx, "ten more lines", &|cx| rows(cx) > before);
+    assert_eq!(rows(cx), before + 10);
+    task.update(cx, |t, cx| t.shut_down(cx));
+    cx.update_window(handle.into(), |_, window, _| window.remove_window()).ok();
+    let _ = std::fs::remove_dir_all(&dir);
+}
