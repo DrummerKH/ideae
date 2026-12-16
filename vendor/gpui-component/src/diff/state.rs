@@ -802,8 +802,8 @@ impl DiffState {
             return false;
         }
         // ideae patch: the application's mark of the file stays with it.
-        let test = self.files[ix].is_test();
-        self.files[ix] = file.into_whole().with_test(test);
+        let (test, translation) = (self.files[ix].is_test(), self.files[ix].is_translation());
+        self.files[ix] = file.into_whole().with_test(test).with_translation(translation);
         self.presentations[ix] = None;
         // A round of colours of its own: the one that coloured the files
         // before is done, and would not come back to this one.

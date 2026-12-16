@@ -123,17 +123,18 @@ fn the_file_list_follows_the_file_read(cx: &mut TestAppContext) {
 
 /// Tests in Changes and in lists of places, drawn in Classic and in Air: a test file (by the built-in rules and
 /// the team's `[project] tests`) has its mark in the list beside the diff, in the Git panel and in its header;
-/// with Tests apart its files come last under their heading, the diff in that order; places in tests are a
-/// section of their own, Find in files' under a title.
+/// with Tests apart its files come last under their heading, the diff in that order; translations apart after
+/// them under theirs; a heading folded leaves its files out of both lists, not out of the diff; places in tests
+/// are a section of their own, Find in files' under a title.
 #[gpui_kit::test]
 fn tests_are_marked_and_apart(cx: &mut TestAppContext) {
     let _one = crate::workspace::variants::tests::ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
     cx.executor().allow_parking();
     let dir = crate::testing::fresh("tests-apart");
-    crate::testing::new_repo(&dir, "mkdir -p src tests qa; printf '[project]\\ntests = [\"qa/**\"]\\n' > .ideae.toml
-            echo 'one Cart' > README.md; echo 'Cart' > src/Cart.php; echo 'Cart' > tests/CartTest.php; echo 'Cart' > qa/smoke.sh
+    crate::testing::new_repo(&dir, "mkdir -p src tests qa res/values-de; printf '[project]\\ntests = [\"qa/**\"]\\n' > .ideae.toml
+            echo 'one Cart' > README.md; echo 'Cart' > src/Cart.php; echo 'Cart' > tests/CartTest.php; echo 'Cart' > qa/smoke.sh; echo 'Cart' > res/values-de/strings.xml
             git add .; git commit -qm base
-            for f in README.md src/Cart.php tests/CartTest.php qa/smoke.sh; do echo 'two Cart' >> $f; done");
+            for f in README.md src/Cart.php tests/CartTest.php qa/smoke.sh res/values-de/strings.xml; do echo 'two Cart' >> $f; done");
     let repo = dir.join("repo").canonicalize().unwrap();
     // SAFETY: set before anything of the app reads them, one window at a time.
     unsafe {
@@ -143,6 +144,7 @@ fn tests_are_marked_and_apart(cx: &mut TestAppContext) {
     let saved = State { projects: vec![ProjectState { path: repo.clone(), ..Default::default() }], ..Default::default() };
     std::fs::write(dir.join("state.json"), serde_json::to_string(&saved).unwrap()).unwrap();
     let settings = |style: &str, apart: bool| crate::state::Settings { notifications: false, pr_status: false, diff_files: true, changes_flat: false, changes_tests_apart: apart, style: style.into(), ..Default::default() };
+    let both = |style: &str, folded: &[&str]| crate::state::Settings { changes_translations_apart: true, changes_folded_apart: folded.iter().map(|k| k.to_string()).collect(), ..settings(style, true) };
     crate::state::set_settings(settings("classic", false));
     cx.update(|cx| {
         gpui_kit::init(cx);
@@ -162,7 +164,7 @@ fn tests_are_marked_and_apart(cx: &mut TestAppContext) {
     let diff = task.read_with(cx, |t, cx| t.changes.read(cx).diff.clone());
     let shown = |cx: &mut TestAppContext| diff.read_with(cx, |d, _| d.files().iter().map(|f| (f.path().to_string(), f.is_test())).collect::<Vec<_>>());
     let named = |files: &[(&str, bool)]| files.iter().map(|&(p, t)| (p.to_string(), t)).collect::<Vec<_>>();
-    let tree = named(&[("qa/smoke.sh", true), ("src/Cart.php", false), ("tests/CartTest.php", true), ("README.md", false)]);
+    let tree = named(&[("qa/smoke.sh", true), ("res/values-de/strings.xml", false), ("src/Cart.php", false), ("tests/CartTest.php", true), ("README.md", false)]);
     for _ in 0..1000 {
         cx.run_until_parked();
         if shown(cx) == tree {
@@ -199,13 +201,43 @@ fn tests_are_marked_and_apart(cx: &mut TestAppContext) {
         task.update(cx, |t, cx| t.reorder_diffs(cx));
         cx.run_until_parked();
         frames(cx);
-        assert_eq!(shown(cx), named(&[("src/Cart.php", false), ("README.md", false), ("qa/smoke.sh", true), ("tests/CartTest.php", true)]), "{style}: the diff in the list's order");
+        assert_eq!(shown(cx), named(&[("res/values-de/strings.xml", false), ("src/Cart.php", false), ("README.md", false), ("qa/smoke.sh", true), ("tests/CartTest.php", true)]), "{style}: the diff in the list's order");
         for scope in ["changes-file-list", "changed-files-list"] {
             let heading = ys(cx, scope, "tests-heading");
             let marks = ys(cx, scope, "test-mark");
             assert_eq!(heading.len(), 1, "{style}: {scope} has the heading");
             assert!(marks.len() == 2 && marks.iter().all(|&y| y > heading[0]), "{style}: {scope}'s tests under it: {marks:?} {heading:?}");
+            let translation = ys(cx, scope, "translation-mark");
+            assert!(translation.len() == 1 && translation[0] < heading[0], "{style}: {scope}'s translation marked, among the rest");
         }
+
+        crate::state::set_settings(both(style, &[]));
+        task.update(cx, |t, cx| t.reorder_diffs(cx));
+        cx.run_until_parked();
+        frames(cx);
+        assert_eq!(shown(cx), named(&[("src/Cart.php", false), ("README.md", false), ("qa/smoke.sh", true), ("tests/CartTest.php", true), ("res/values-de/strings.xml", false)]), "{style}: translations after the tests");
+        for scope in ["changes-file-list", "changed-files-list"] {
+            let (tests, translations) = (ys(cx, scope, "tests-heading"), ys(cx, scope, "translations-heading"));
+            let mark = ys(cx, scope, "translation-mark");
+            assert!(tests.len() == 1 && translations.len() == 1 && tests[0] < translations[0], "{style}: {scope}: {tests:?} {translations:?}");
+            assert!(mark.len() == 1 && mark[0] > translations[0], "{style}: {scope}'s translation under its heading");
+        }
+
+        // Folded: the files under a heading out of both lists, the heading and the diff as they were.
+        crate::state::set_settings(both(style, &["tests"]));
+        cx.update(|cx| cx.refresh_windows());
+        cx.run_until_parked();
+        frames(cx);
+        for scope in ["changes-file-list", "changed-files-list"] {
+            assert_eq!((ys(cx, scope, "tests-heading").len(), ys(cx, scope, "test-mark").len(), ys(cx, scope, "translation-mark").len()), (1, 0, 1), "{style}: {scope}, tests folded");
+        }
+        assert_eq!(cx.update_window(handle.into(), |_, window, _| window.find_all("test-mark").len()).unwrap(), 2, "{style}: the diff's headers keep theirs");
+        // A click on the heading opens it again.
+        cx.update_window(handle.into(), |_, window, cx| window.within("changed-files-list").click("tests-heading", cx)).unwrap();
+        cx.run_until_parked();
+        frames(cx);
+        assert!(crate::state::with_settings(|s| s.changes_folded_apart.is_empty()), "{style}: opened by a click");
+        assert_eq!(ys(cx, "changes-file-list", "test-mark").len(), 2, "{style}: and in the other list too");
     }
 
     // Places: the tests' a section of their own, with its button; Find in files' under a title.

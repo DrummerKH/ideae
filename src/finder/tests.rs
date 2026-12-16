@@ -98,7 +98,7 @@ fn found_tests_come_after_the_code() {
     let hit = |path: &str, line: u32| super::Hit { path: path.into(), line, col: 0, text: String::new(), ranges: Vec::new() };
     let mut hits = vec![hit("qa/a.php", 5), hit("src/a.php", 1), hit("src/a.php", 9), hit("tests/ATest.php", 2), hit("tests/ATest.php", 4), hit("web/b.ts", 3), hit("web/b.test.ts", 1)];
     // The project's own rules too.
-    let code = super::tests_last(&mut hits, &crate::test_files::TestFiles::new(&["qa/**".into()]));
+    let code = super::tests_last(&mut hits, &crate::file_kinds::FileKinds::new(&["qa/**".into()], &[]));
     let order: Vec<(String, u32)> = hits.into_iter().map(|h| (h.path, h.line)).collect();
     let want = [("src/a.php", 1), ("src/a.php", 9), ("web/b.ts", 3), ("qa/a.php", 5), ("tests/ATest.php", 2), ("tests/ATest.php", 4), ("web/b.test.ts", 1)];
     assert_eq!(order, want.map(|(p, l)| (p.to_string(), l)));

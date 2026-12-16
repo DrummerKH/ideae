@@ -90,7 +90,7 @@ mod state;
 mod style;
 mod sysmon;
 mod task;
-mod test_files;
+mod file_kinds;
 mod theme;
 mod trash;
 mod ui_scale;

@@ -51,7 +51,7 @@ impl Workspace {
                     view.update(cx, |t, _| t.set_review(when, now.review_to_agent));
                 }
             }
-            if before.values.tests != now.tests {
+            if (&before.values.tests, &before.values.translations) != (&now.tests, &now.translations) {
                 for view in p.tasks.iter().filter_map(|t| t.live.view.clone()) {
                     view.update(cx, |t, cx| t.tests_changed(cx));
                 }
@@ -197,6 +197,7 @@ impl Workspace {
             "closes" => v.closes.clone(),
             "stand_hosts" => text(&v.stand_hosts),
             "tests" => if v.tests.is_empty() { "none of its own".to_string() } else { v.tests.join(", ") },
+            "translations" => if v.translations.is_empty() { "none of its own".to_string() } else { v.translations.join(", ") },
             "review" => match v.review.trim() {
                 "" => "ideae's".to_string(),
                 method => super::review_ui::named_skill(method).map_or_else(|| "a method in words".to_string(), |(name, _)| format!("the skill {name}")),

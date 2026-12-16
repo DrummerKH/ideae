@@ -54,11 +54,21 @@ fn a_team_names_its_tests() {
     let team = team_layer("[project]\ntests = [\"qa/**\", \"**/*.t\"]\n").unwrap();
     let resolved = resolve(&Overrides::default(), None, Some(&team), &Overrides::default());
     assert_eq!((resolved.values.tests.len(), resolved.from.tests), (2, Layer::Team));
-    assert!(resolved.tests.is_test("qa/smoke.sh") && resolved.tests.is_test("lib/a.t") && resolved.tests.is_test("tests/a.rs"));
-    assert!(!resolved.tests.is_test("src/a.rs"));
+    assert!(resolved.kinds.is_test("qa/smoke.sh") && resolved.kinds.is_test("lib/a.t") && resolved.kinds.is_test("tests/a.rs"));
+    assert!(!resolved.kinds.is_test("src/a.rs"));
     let own = Overrides { tests: Some(vec!["integration/**".into()]), ..Default::default() };
     let resolved = resolve(&Overrides::default(), None, Some(&team), &own);
-    assert!(resolved.tests.is_test("integration/a.go") && !resolved.tests.is_test("qa/smoke.sh"));
+    assert!(resolved.kinds.is_test("integration/a.go") && !resolved.kinds.is_test("qa/smoke.sh"));
+}
+
+/// A team's own translations too, beside the built-in ones.
+#[test]
+fn a_team_names_its_translations() {
+    use crate::file_kinds::Kind;
+    let team = team_layer("[project]\ntranslations = [\"content/*/text.md\"]\n").unwrap();
+    let resolved = resolve(&Overrides::default(), None, Some(&team), &Overrides::default());
+    assert_eq!(resolved.from.translations, Layer::Team);
+    assert_eq!([resolved.kinds.kind("content/de/text.md"), resolved.kinds.kind("res/values-de/strings.xml"), resolved.kinds.kind("content/de/a.rs")], [Kind::Translation, Kind::Translation, Kind::Code]);
 }
 
 #[test]

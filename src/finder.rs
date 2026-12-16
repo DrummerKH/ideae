@@ -504,7 +504,7 @@ impl Finder {
                     let (hits, code) = cx
                         .background_spawn(async move {
                             let mut hits = grep(&root, &query, regex, &mask, &flag);
-                            let code = tests_last(&mut hits, &crate::test_files::of_root(&root));
+                            let code = tests_last(&mut hits, &crate::file_kinds::of_root(&root));
                             (hits, code)
                         })
                         .await;
@@ -631,7 +631,7 @@ impl Finder {
 
 /// The code first, the tests under it: each file's lines stay together, in
 /// the order found. How many are the code's.
-fn tests_last(hits: &mut Vec<Hit>, tests: &crate::test_files::TestFiles) -> usize {
+fn tests_last(hits: &mut Vec<Hit>, tests: &crate::file_kinds::FileKinds) -> usize {
     let (code, in_tests): (Vec<Hit>, Vec<Hit>) = std::mem::take(hits).into_iter().partition(|h| !tests.is_test(&h.path));
     let count = code.len();
     *hits = code;

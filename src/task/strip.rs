@@ -52,7 +52,7 @@ impl AssetSource for Assets {
             "external-link", "rotate-ccw", "git-compare", "eye", "clock", "bot", "git-fork", "minus", "scissors", "clipboard-paste", "lightbulb", "send", "bookmark", "wand-sparkles", "database", "table", "layers", "notepad-text", "chevron-down", "chevron-right", "ellipsis", "search", "server", "check", "loader-circle", "file-x", "activity",
             "git-pull-request", "git-pull-request-draft", "git-pull-request-closed", "git-merge", "message-square", "git-branch",
             "maximize-2", "minimize-2", "panel-right-close", "panel-bottom-close", "panel-right", "chevrons-up-down", "check-check",
-            "sliders-horizontal", "list-checks", "flask-conical", "paperclip",
+            "sliders-horizontal", "list-checks", "flask-conical", "languages", "paperclip",
             "hierarchy-o-up", "hierarchy-o-down", "hierarchy-o-both", "hierarchy-i-up", "hierarchy-i-down", "hierarchy-i-both",
             "hierarchy-o-down-light", "hierarchy-o-both-light", "hierarchy-i-down-light", "hierarchy-i-both-light",
         );
@@ -427,7 +427,7 @@ impl TaskView {
                 }))
                 .into_any_element()
         };
-        let settings = crate::state::with_settings(|s| (s.changes_flat, s.tree_follows, s.structure_public, s.structure_no_fields, s.structure_sorted, s.changes_tests_apart));
+        let settings = crate::state::with_settings(|s| (s.changes_flat, s.tree_follows, s.structure_public, s.structure_no_fields, s.structure_sorted, (s.changes_tests_apart, s.changes_translations_apart)));
         match pane {
             // With files in one state only, the one button for all of them is here, not on a line of its own.
             RightPane::Changes => {
@@ -443,7 +443,7 @@ impl TaskView {
                 };
                 let tree = kept("changes-tree", "side-icons/folder-tree.svg", "As a tree of folders, here and beside a diff", !settings.0, |s, on| s.changes_flat = !on, cx);
                 // The ⋯ of the list, as the sidebar has: how it is ordered beyond tree or list.
-                let apart = settings.5;
+                let (tests_apart, translations_apart) = settings.5;
                 let task = cx.weak_entity();
                 let tests = Button::new("changes-view")
                     .xsmall()
@@ -451,9 +451,10 @@ impl TaskView {
                     .child(svg().path("side-icons/ellipsis.svg").size(px(14.)).text_color(muted))
                     .tooltip("How the changed files are listed")
                     .dropdown_menu(move |menu, _, _| {
-                        let task = task.clone();
                         // A switch: its box is there off too, not only its check mark when on.
-                        let item = gpui_kit::component::menu::PopupMenuItem::element(move |_, cx| {
+                        let switch = |apart: bool, label: &'static str, set: fn(&mut crate::state::Settings, bool)| {
+                            let task = task.clone();
+                            gpui_kit::component::menu::PopupMenuItem::element(move |_, cx| {
                             let theme = cx.theme();
                             let (fg, border, primary) = (theme.foreground, theme.border, theme.primary);
                             h_flex()
@@ -470,15 +471,18 @@ impl TaskView {
                                         .border_color(if apart { primary } else { border })
                                         .when(apart, |b| b.bg(primary).child(svg().path("side-icons/check.svg").size(px(11.)).text_color(theme.primary_foreground))),
                                 )
-                                .child(div().text_color(fg).child("Tests apart, at the end"))
-                        });
-                        menu.item(item.on_click(move |_, _, cx| {
-                            let mut settings = crate::state::settings();
-                            settings.changes_tests_apart = !apart;
-                            crate::state::set_settings(settings);
-                            let _ = task.update(cx, |this, cx| this.reorder_diffs(cx));
-                            cx.refresh_windows();
-                        }))
+                                .child(div().text_color(fg).child(label))
+                            })
+                            .on_click(move |_, _, cx| {
+                                let mut settings = crate::state::settings();
+                                set(&mut settings, !apart);
+                                crate::state::set_settings(settings);
+                                let _ = task.update(cx, |this, cx| this.reorder_diffs(cx));
+                                cx.refresh_windows();
+                            })
+                        };
+                        menu.item(switch(tests_apart, "Tests apart, at the end", |s, on| s.changes_tests_apart = on))
+                            .item(switch(translations_apart, "Translations apart, at the end", |s, on| s.changes_translations_apart = on))
                     })
                     .into_any_element();
                 match (staged, unstaged) {

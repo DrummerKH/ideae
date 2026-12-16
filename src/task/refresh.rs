@@ -280,7 +280,7 @@ impl TaskView {
                 status: f.status(),
                 additions: f.additions(),
                 deletions: f.deletions(),
-                test: f.is_test(),
+                kind: kind_of(f),
             })
             .collect();
         // A file that is no longer changed is no longer viewed either.
@@ -297,8 +297,8 @@ impl TaskView {
     }
 
     /// Whether files were told tests' by rules the project has no longer.
-    fn told_by_old_rules(&self, tests: &std::sync::Arc<crate::test_files::TestFiles>) -> bool {
-        !std::sync::Arc::ptr_eq(tests, &crate::test_files::of_root(&self.root))
+    fn told_by_old_rules(&self, tests: &std::sync::Arc<crate::file_kinds::FileKinds>) -> bool {
+        !std::sync::Arc::ptr_eq(tests, &crate::file_kinds::of_root(&self.root))
     }
 
     /// The diff against `base`; `parsed` when it is another one than before.
@@ -509,10 +509,10 @@ impl TaskView {
     pub(super) fn reorder_diffs(&mut self, cx: &mut Context<Self>) {
         // The diffs kept in tabs of their own, and the commit shown in History.
         self.reorder_kept_diffs(cx);
-        let shown = crate::state::with_settings(|s| (s.changes_flat, s.changes_tests_apart));
+        let shown = shown_settings();
         // Each in the order shown, and whether it was not: in order already, nothing is laid out again.
-        fn ordered<T>(items: &mut Vec<T>, (flat, apart): (bool, bool), path: impl Fn(&T) -> (&str, bool)) -> bool {
-            let paths: Vec<(&str, bool)> = items.iter().map(path).collect();
+        fn ordered<T>(items: &mut Vec<T>, (flat, apart): (bool, Apart), path: impl Fn(&T) -> (&str, Kind)) -> bool {
+            let paths: Vec<(&str, Kind)> = items.iter().map(path).collect();
             let order = shown_order(&paths, flat, apart);
             if order.iter().copied().eq(0..paths.len()) {
                 return false;
@@ -521,11 +521,11 @@ impl TaskView {
             *items = order.into_iter().filter_map(|ix| taken.get_mut(ix)?.take()).collect();
             true
         }
-        let diffs = ordered(&mut self.diffs.uncommitted.files, shown, |file| (file.path().as_ref(), file.is_test()))
-            | ordered(&mut self.diffs.branch.files, shown, |file| (file.path().as_ref(), file.is_test()))
-            | ordered(&mut self.diffs.since.files, shown, |file| (file.path().as_ref(), file.is_test()));
+        let diffs = ordered(&mut self.diffs.uncommitted.files, shown, |file| (file.path().as_ref(), kind_of(file)))
+            | ordered(&mut self.diffs.branch.files, shown, |file| (file.path().as_ref(), kind_of(file)))
+            | ordered(&mut self.diffs.since.files, shown, |file| (file.path().as_ref(), kind_of(file)));
         // The panel's own list is of the same files, and is in the same order.
-        let list = ordered(&mut self.diffs.files, shown, |file| (file.path.as_ref(), file.test));
+        let list = ordered(&mut self.diffs.files, shown, |file| (file.path.as_ref(), file.kind));
         if list {
             self.side_selected = 0;
         }
@@ -553,22 +553,22 @@ impl TaskView {
     /// The Changes tab gets a new diff when it is looked at: laying one out
     /// and colouring it for a tab that is closed, behind another, or in a
     /// task out of view would be done again on every change an agent makes.
-    /// The project's rules of what a test is changed: the changed files are
+    /// The project's rules of what a test or a translation is changed: the changed files are
     /// marked again by them, and put in order so.
     pub fn tests_changed(&mut self, cx: &mut Context<Self>) {
-        let tests = crate::test_files::of_root(&self.root);
+        let tests = crate::file_kinds::of_root(&self.root);
         let mut changed = false;
         for files in [&mut self.diffs.uncommitted.files, &mut self.diffs.branch.files, &mut self.diffs.since.files] {
             for file in files.iter_mut() {
-                let test = tests.is_test(file.path());
-                if file.is_test() != test {
-                    *file = file.clone().with_test(test);
+                let kind = tests.kind(file.path());
+                if kind_of(file) != kind {
+                    *file = file.clone().with_test(kind == Kind::Test).with_translation(kind == Kind::Translation);
                     changed = true;
                 }
             }
         }
         for file in &mut self.diffs.files {
-            changed |= std::mem::replace(&mut file.test, tests.is_test(&file.path)) != file.test;
+            changed |= std::mem::replace(&mut file.kind, tests.kind(&file.path)) != file.kind;
         }
         if changed {
             self.diffs.diff_stale = true;

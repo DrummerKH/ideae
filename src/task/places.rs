@@ -139,7 +139,7 @@ pub(super) struct Places {
 
 impl Places {
     /// The places in tests out of each list, into a list of their own.
-    pub(super) fn split_tests(&mut self, tests: &crate::test_files::TestFiles) {
+    pub(super) fn split_tests(&mut self, tests: &crate::file_kinds::FileKinds) {
         for (list, in_tests) in [(&mut self.implementations, &mut self.implementations_in_tests), (&mut self.usages, &mut self.usages_in_tests)] {
             let (test, code) = std::mem::take(list).into_iter().partition(|h| tests.is_test(&h.path));
             (*list, *in_tests) = (code, test);

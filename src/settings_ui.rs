@@ -773,6 +773,15 @@ fn pages(
                     )
                     .description(about_layered(layers, "tests", "Files that are tests' besides those told by themselves (a folder of tests, a name as tests have it in its language): globs from a project's root, comma-parted (qa/**, **/*.t). Their places are listed apart, their files marked in Changes. A space, the team's .ideae.toml (`[project] tests = [\"qa/**\"]`) or a project can name its own, in place of these."))
                 })
+                .item({
+                    let (read, write) = (draft.clone(), draft.clone());
+                    SettingItem::new(
+                        "Translation files",
+                        SettingField::input(move |_| read.borrow().translation_files.join(", ").into(), move |value: SharedString, _| write.borrow_mut().translation_files = crate::layers_ui::globs_of(&value))
+                            .own(draft, "translation_files"),
+                    )
+                    .description(about_layered(layers, "translations", "Files that are translations' besides those told by themselves (l10n/, i18n/, locales/, lang/de/, de.lproj/; gettext, XLIFF, ARB, Apple's strings; Android's values*/strings.xml; messages_de.properties, Strings.de.resx, pt-BR.json): globs from a project's root, comma-parted. Their files are marked in Changes, and can be put apart there. A space, the team's .ideae.toml (`[project] translations = [\"content/*/text.md\"]`) or a project can name its own, in place of these."))
+                })
                 .item(switch(
                     draft,
                     "diff_unified",

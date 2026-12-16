@@ -396,8 +396,11 @@ fn places_lit_and_colored_in_any_text() {
             whole(TEXT, range);
         }
     }
-    assert!(!crate::test_files::is_test_path(TEXT));
-    let _ = crate::test_files::TestFiles::new(&[TEXT.into(), "**/*.t".into()]).is_test(TEXT);
+    assert!(!crate::file_kinds::is_test_path(TEXT));
+    assert!(!crate::file_kinds::is_translation_path(TEXT));
+    for path in [TEXT.to_string(), format!("lang/{TEXT}"), format!("{TEXT}.lproj/a"), format!("values-{TEXT}/strings{TEXT}.xml"), format!("a_{TEXT}.properties"), format!("a.{TEXT}.resx")] {
+        let _ = crate::file_kinds::FileKinds::new(&[TEXT.into(), "**/*.t".into()], &[TEXT.into()]).kind(&path);
+    }
 }
 
 /// A server's UTF-16 columns of a reference, after an emoji and in a trimmed line: the place is the

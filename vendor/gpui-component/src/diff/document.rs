@@ -441,6 +441,8 @@ pub struct DiffFile {
     whole: bool,
     /// ideae patch: a test's file, as the application tells it.
     test: bool,
+    /// ideae patch: a translation's file, as the application tells it.
+    translation: bool,
 }
 
 impl DiffFile {
@@ -514,6 +516,7 @@ impl DiffFile {
             // ideae patch (diff-review)
             whole: false,
             test: false,
+            translation: false,
         }
     }
 
@@ -531,6 +534,15 @@ impl DiffFile {
     /// ideae patch: whether the application told it a test's file.
     pub fn is_test(&self) -> bool {
         self.test
+    }
+    /// ideae patch: marks it a translation's file (or not), as the application tells.
+    pub fn with_translation(mut self, translation: bool) -> Self {
+        self.translation = translation;
+        self
+    }
+    /// ideae patch: whether the application told it a translation's file.
+    pub fn is_translation(&self) -> bool {
+        self.translation
     }
     /// The syntax language: the override, or the one detected from the path.
     pub fn language(&self) -> SharedString {

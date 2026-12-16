@@ -22,10 +22,11 @@ impl GitCommand {
 /// that only those in view are laid out.
 pub(super) enum ChangeRow {
     Head { staged: bool, title: String },
-    /// With Tests apart, the heading of a section's tests' files.
-    Tests(usize),
+    /// The heading of a section's files of a kind put apart (tests', translations'): how many.
+    Apart { kind: Kind, count: usize },
     Nothing,
-    Dir { path: String, label: String, depth: usize, in_staged: bool, folded: bool },
+    /// `group`: the kind of the heading it is under, Code above them all.
+    Dir { path: String, label: String, depth: usize, in_staged: bool, folded: bool, group: Kind },
     File { ix: usize, depth: usize, in_staged: bool },
     StashHead,
     Stash(usize),
@@ -281,11 +282,24 @@ impl TaskView {
                     let row = match &rows[at] {
                         ChangeRow::Head { staged: true, title } => section("unstage-all", title.clone(), "Unstage all", false, cx).into_any_element(),
                         ChangeRow::Head { staged: false, title } => section("stage-all", title.clone(), "Stage all", true, cx).into_any_element(),
-                        ChangeRow::Tests(count) => div().px_3().pb_1().child(tests_heading(*count, cx.theme().muted_foreground)).into_any_element(),
+                        ChangeRow::Apart { kind, count } => {
+                            let kind = *kind;
+                            div()
+                                .id(("apart", at))
+                                .px_3()
+                                .pb_1()
+                                .hover(|s| s.bg(cx.theme().accent))
+                                .child(apart_heading(kind, *count, cx.theme().muted_foreground))
+                                .on_click(move |_, _, cx| {
+                                    toggle_apart_folded(kind);
+                                    cx.refresh_windows();
+                                })
+                                .into_any_element()
+                        }
                         ChangeRow::Nothing => div().px_3().text_sm().text_color(cx.theme().muted_foreground).child("No uncommitted changes").into_any_element(),
                         ChangeRow::StashHead => div().px_3().text_xs().text_color(cx.theme().muted_foreground).child(format!("STASHES ({})", this.job.stashes.len())).into_any_element(),
                         ChangeRow::File { ix, depth, in_staged } if *ix < this.diffs.files.len() => this.render_change_row(*ix, *depth, *in_staged, cx),
-                        ChangeRow::Dir { path, label, depth, in_staged, folded } => this.render_change_dir(path, label, *depth, *in_staged, *folded, cx),
+                        ChangeRow::Dir { path, label, depth, in_staged, folded, group } => this.render_change_dir(path, label, *depth, *in_staged, *folded, *group, cx),
                         ChangeRow::Stash(i) if *i < this.job.stashes.len() => this.render_stash_row(*i, cx),
                         _ => div().into_any_element(),
                     };
@@ -417,14 +431,23 @@ impl TaskView {
     /// The files of a section as rows of a folder tree, what is under a folded folder left out.
     fn change_tree_rows(&self, rows: &mut Vec<ChangeRow>, files: &[usize], in_staged: bool) {
         let section = if in_staged { "staged" } else { "changes" };
-        let paths: Vec<Shown> = files.iter().map(|&ix| (ix, self.diffs.files[ix].path.as_ref(), self.diffs.files[ix].test)).collect();
+        let paths: Vec<Shown> = files.iter().map(|&ix| (ix, self.diffs.files[ix].path.as_ref(), self.diffs.files[ix].kind)).collect();
         let mut hidden_under: Option<String> = None;
+        // Under a folded heading, every row to the next heading is left out.
+        let (mut under_folded, mut group) = (false, Kind::Code);
         for node in changes_shown(&paths) {
             let path = match &node {
                 ChangeNode::Dir { path, .. } => path.as_str(),
                 ChangeNode::File { ix, .. } => self.diffs.files[*ix].path.as_ref(),
-                ChangeNode::Tests { .. } => "",
+                ChangeNode::Apart { kind, count } => {
+                    (under_folded, group, hidden_under) = (apart_folded(*kind), *kind, None);
+                    rows.push(ChangeRow::Apart { kind: *kind, count: *count });
+                    continue;
+                }
             };
+            if under_folded {
+                continue;
+            }
             if let Some(prefix) = &hidden_under {
                 if path.starts_with(prefix.as_str()) {
                     continue;
@@ -433,29 +456,29 @@ impl TaskView {
             }
             match node {
                 ChangeNode::File { ix, depth } => rows.push(ChangeRow::File { ix, depth, in_staged }),
-                ChangeNode::Tests { count } => rows.push(ChangeRow::Tests(count)),
+                ChangeNode::Apart { .. } => {}
                 ChangeNode::Dir { path, label, depth } => {
-                    let folded = self.seen.folded_changes.contains(&format!("{section}:{path}"));
+                    let folded = self.seen.folded_changes.contains(&format!("{section}:{}", folded_key(group, &path)));
                     if folded {
                         hidden_under = Some(format!("{path}/"));
                     }
-                    rows.push(ChangeRow::Dir { path, label, depth, in_staged, folded });
+                    rows.push(ChangeRow::Dir { path, label, depth, in_staged, folded, group });
                 }
             }
         }
     }
 
-    fn render_change_dir(&self, path: &str, label: &str, depth: usize, in_staged: bool, folded: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn render_change_dir(&self, path: &str, label: &str, depth: usize, in_staged: bool, folded: bool, group: Kind, cx: &mut Context<Self>) -> AnyElement {
         let section = if in_staged { "staged" } else { "changes" };
-        let (key, label) = (format!("{section}:{path}"), label.to_string());
+        let (key, label) = (format!("{section}:{}", folded_key(group, path)), label.to_string());
         {
             {
                     let under = format!("{path}/");
-                    let group = SharedString::from(format!("change-dir-{key}"));
+                    let hover = SharedString::from(format!("change-dir-{key}"));
                     (
                         h_flex()
                             .id(SharedString::from(format!("dir-{key}")))
-                            .group(group.clone())
+                            .group(hover.clone())
                             .relative()
                             .children(tree_guides(depth, 16., 14., px(0.), px(0.), cx))
                             .pl(px(12. + 14. * depth as f32))
@@ -470,7 +493,7 @@ impl TaskView {
                             .child(div().flex_1().min_w_0().truncate().child(label))
                             .child(
                                 // As a file's: the same sign at the same place.
-                                div().flex_none().self_stretch().mr(px(-6.)).opacity(0.).group_hover(group, |s| s.opacity(1.)).child(
+                                div().flex_none().self_stretch().mr(px(-6.)).opacity(0.).group_hover(hover, |s| s.opacity(1.)).child(
                                     stage_sign(SharedString::from(format!("dir-stage-{key}")).into(), in_staged, if in_staged { "Unstage the folder" } else { "Stage the folder" }, cx)
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             cx.stop_propagation();
@@ -478,7 +501,7 @@ impl TaskView {
                                             let dir_files = this
                                                 .diffs.files
                                                 .iter()
-                                                .filter(|f| f.path.starts_with(under.as_str()) && {
+                                                .filter(|f| f.path.starts_with(under.as_str()) && group_of(f.kind) == group && {
                                                     let state = this.state_of(&f.path);
                                                     if in_staged { state.staged } else { state.unstaged }
                                                 })
@@ -682,7 +705,7 @@ impl TaskView {
                     .min_w_0()
                     .gap_1p5()
                     .child(div().min_w_0().flex_shrink_0().max_w_full().truncate().when(viewed, |d| d.text_color(cx.theme().muted_foreground)).child(marked_label(name.into(), Some(mark), viewed, cx)))
-                    .when(file.test, |row| row.child(test_mark(cx.theme().muted_foreground)))
+                    .children(kind_mark(file.kind, cx.theme().muted_foreground))
                     // As a list, a file has its folder after its name: there is no tree to tell it.
                     .when_some(folder_shown(&file.path), |row, folder| row.child(div().flex_1().min_w_0().truncate().text_xs().text_color(cx.theme().muted_foreground).child(folder))),
             )

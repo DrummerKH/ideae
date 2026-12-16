@@ -169,6 +169,10 @@ with_defaults! {
         /// Global's layer of `tests`.
         #[serde(default)]
         pub test_files: Vec<String> = Vec::new(),
+        /// Globs of files that are translations' besides those told by
+        /// themselves: Global's layer of `translations`.
+        #[serde(default)]
+        pub translation_files: Vec<String> = Vec::new(),
         /// Sites a task's links always open in the system's browser, whatever
         /// `links_open_in` says: ones the user's own browser cannot sign in to.
         #[serde(default)]
@@ -376,6 +380,14 @@ with_defaults! {
         /// after all the rest, under a heading of their own.
         #[serde(default)]
         pub changes_tests_apart: bool = false,
+        /// Translations apart: the translations' files after the rest (and
+        /// after the tests'), under a heading of their own.
+        #[serde(default)]
+        pub changes_translations_apart: bool = false,
+        /// The headings of the files apart that are folded, by kind ("tests",
+        /// "translations"): in every list of changed files at once.
+        #[serde(default)]
+        pub changes_folded_apart: Vec<String> = Vec::new(),
         /// A page of the task's own site is loaded again when its agent's turn ends.
         pub web_reload_after_turn: bool = true,
         /// An agent on another machine drives the task's Chrome here: its

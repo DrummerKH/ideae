@@ -11,9 +11,9 @@ pub(super) struct ParsedPatch {
     pub(super) hunks: Vec<git::Hunk>,
     /// Files with a conflict left in them, and its line.
     pub(super) marked: Vec<(String, u32)>,
-    /// The rules its files were told tests' by: others by the time it is
-    /// applied (a team's file read meanwhile), they are told again.
-    pub(super) tests: std::sync::Arc<crate::test_files::TestFiles>,
+    /// The rules its files were told tests' and translations' by: others by
+    /// the time it is applied (a team's file read meanwhile), they are told again.
+    pub(super) tests: std::sync::Arc<crate::file_kinds::FileKinds>,
 }
 
 /// Lines down a tree's rows, one for each folder a row is in, at the middle of that folder's chevron: how deep a row
@@ -39,7 +39,7 @@ pub(super) fn parse_patch(patch: String, seen: &mut u64, root: &std::path::Path)
         return None;
     }
     let files = DiffFile::parse(&patch).inspect_err(|error| eprintln!("diff parse: {error}")).ok()?;
-    let tests = crate::test_files::of_root(root);
+    let tests = crate::file_kinds::of_root(root);
     Some(ParsedPatch {
         first_lines: git::first_changed_lines(&patch),
         hashes: file_patch_hashes(&patch),
@@ -151,7 +151,7 @@ pub fn marked(diff: Diff) -> Diff {
         .change_background(fill > 0)
         .change_tint(fill as f32 / 100.)
         // A test file's mark after its name, as in the list of files.
-        .render_header_title_suffix(|file, _, cx| h_flex().when(file.is_test(), |mark| mark.child(test_mark(cx.theme().muted_foreground))));
+        .render_header_title_suffix(|file, _, cx| h_flex().children(kind_mark(kind_of(file), cx.theme().muted_foreground)));
     match crate::style::look().change_bars {
         true => diff.change_indicator(DiffChangeIndicator::Bars).change_colors(CHANGE_ADDED, CHANGE_REMOVED).change_fills(CHANGE_ADDED_FILL, CHANGE_REMOVED_FILL),
         false => diff,
@@ -217,32 +217,51 @@ pub fn with_file_list(diff: &Entity<DiffState>, id: &'static str, body: impl Int
     }
     let state = diff.read(cx);
     let files = state.files();
-    let (flat, apart) = crate::state::with_settings(|s| (s.changes_flat, s.changes_tests_apart));
-    let print = files.as_ptr() as usize ^ files.len() ^ (usize::from(flat) << 1) ^ (usize::from(apart) << 2);
+    let (flat, apart) = shown_settings();
+    let print = files.as_ptr() as usize ^ files.len() ^ (usize::from(flat) << 1) ^ (apart.bits() << 2);
     let tree = FILE_TREES.with_borrow_mut(|trees| match trees.get(id) {
         Some((seen, tree)) if *seen == print => tree.clone(),
         _ => {
-            let paths: Vec<Shown> = files.iter().enumerate().map(|(ix, f)| (ix, f.path().as_ref(), f.is_test())).collect();
+            let paths: Vec<Shown> = files.iter().enumerate().map(|(ix, f)| (ix, f.path().as_ref(), kind_of(f))).collect();
             let tree = Rc::new(changes_shown(&paths));
             trees.insert(id, (print, tree.clone()));
             tree
         }
     });
+    // Each node's group: the kind of the heading above it.
+    let groups: Rc<Vec<Kind>> = Rc::new(
+        tree.iter()
+            .scan(Kind::Code, |group, node| {
+                if let ChangeNode::Apart { kind, .. } = node {
+                    *group = *kind;
+                }
+                Some(*group)
+            })
+            .collect(),
+    );
     let rows: Rc<Vec<usize>> = Rc::new(FOLDED.with_borrow(|folded| {
         let mut hidden: Option<String> = None;
+        // Under a folded heading, every row to the next one; a folder is folded in its group alone.
+        let (mut under_folded, mut group) = (false, Kind::Code);
         (0..tree.len())
             .filter(|&i| {
                 let path = match &tree[i] {
                     ChangeNode::Dir { path, .. } => path.as_str(),
                     ChangeNode::File { ix, .. } => files.get(*ix).map_or("", |f| f.path().as_ref()),
-                    ChangeNode::Tests { .. } => "",
+                    ChangeNode::Apart { kind, .. } => {
+                        (under_folded, group, hidden) = (apart_folded(*kind), *kind, None);
+                        return true;
+                    }
                 };
+                if under_folded {
+                    return false;
+                }
                 if hidden.as_deref().is_some_and(|dir| path.starts_with(dir) && path[dir.len()..].starts_with('/')) {
                     return false;
                 }
                 hidden = None;
                 if let ChangeNode::Dir { path, .. } = &tree[i]
-                    && folded.contains(&(id, path.clone()))
+                    && folded.contains(&(id, folded_key(group, path)))
                 {
                     hidden = Some(path.clone());
                 }
@@ -283,10 +302,19 @@ pub fn with_file_list(diff: &Entity<DiffState>, id: &'static str, body: impl Int
                 .map(|(r, node)| {
                     let row = h_flex().id(r).w_full().overflow_hidden().px_2().h(px(FILE_ROW)).gap_1().text_sm().cursor_pointer().hover(|row| row.bg(accent.opacity(0.6)));
                     match node {
-                        ChangeNode::Tests { count } => h_flex().h(px(FILE_ROW)).px_2().child(tests_heading(*count, muted)).into_any_element(),
+                        ChangeNode::Apart { kind, count } => {
+                            let kind = *kind;
+                            row.child(apart_heading(kind, *count, muted))
+                                .on_click(move |_, _, cx| {
+                                    toggle_apart_folded(kind);
+                                    cx.refresh_windows();
+                                })
+                                .into_any_element()
+                        }
                         ChangeNode::Dir { path, label, depth } => {
-                            let folded = FOLDED.with_borrow(|f| f.contains(&(id, path.clone())));
-                            let key = (id, path.clone());
+                            let group = rows.get(r).and_then(|&i| groups.get(i)).copied().unwrap_or_default();
+                            let key = (id, folded_key(group, path));
+                            let folded = FOLDED.with_borrow(|f| f.contains(&key));
                             row.pl(px(8. + 12. * *depth as f32))
                                 .text_color(muted)
                                 .child(div().flex_shrink_0().w(px(10.)).child(if folded { "▸" } else { "▾" }))
@@ -310,7 +338,7 @@ pub fn with_file_list(diff: &Entity<DiffState>, id: &'static str, body: impl Int
                                 .pl(px(8. + 12. * *depth as f32 + 11.))
                                 .when(top.as_ref() == Some(&path), |row| row.bg(accent))
                                 .child(div().min_w_0().flex_shrink_0().max_w_full().truncate().child(name))
-                                .when(file.is_test(), |row| row.child(test_mark(muted)))
+                                .children(kind_mark(kind_of(file), muted))
                                 .child(div().min_w_0().flex_1().truncate().text_xs().text_color(muted).children(folder_shown(&path)))
                                 .child(div().flex_shrink_0().text_xs().text_color(green).child(format!("+{}", file.additions())))
                                 .child(div().flex_shrink_0().text_xs().text_color(red).child(format!("−{}", file.deletions())))
@@ -504,46 +532,80 @@ pub fn show_diff_dialog(title: String, files: Vec<DiffFile>, window: &mut Window
     });
 }
 
-/// A diff's files with their languages and whether each is a test's (by
-/// the rules of the project at `root`), in the order shown.
+/// A diff's files with their languages and whether each is a test's or a
+/// translation's (by the rules of the project at `root`), in the order shown.
 pub fn with_languages(files: Vec<DiffFile>, root: &std::path::Path) -> Vec<DiffFile> {
-    marked_by(files, &crate::test_files::of_root(root))
+    marked_by(files, &crate::file_kinds::of_root(root))
 }
 
-fn marked_by(files: Vec<DiffFile>, tests: &crate::test_files::TestFiles) -> Vec<DiffFile> {
-    in_shown_order(
-        files
-            .into_iter()
-            .map(|f| {
-                let test = tests.is_test(f.path());
-                match lsp::language_for(std::path::Path::new(f.path().as_ref())) {
-                    "text" => f,
-                    language => f.with_language(language),
-                }
-                .with_test(test)
-            })
-            .collect(),
-    )
+fn marked_by(files: Vec<DiffFile>, kinds: &crate::file_kinds::FileKinds) -> Vec<DiffFile> {
+    in_shown_order(files.into_iter().map(|f| {
+        let kind = kinds.kind(f.path());
+        marked_as(f, kind)
+    }).collect())
 }
 
-/// A test file's mark beside its name: a flask.
-pub(super) fn test_mark(color: Hsla) -> impl IntoElement {
+/// A diff's file with its language and its kind.
+fn marked_as(f: DiffFile, kind: Kind) -> DiffFile {
+    match lsp::language_for(std::path::Path::new(f.path().as_ref())) {
+        "text" => f,
+        language => f.with_language(language),
+    }
+    .with_test(kind == Kind::Test)
+    .with_translation(kind == Kind::Translation)
+}
+
+/// What a diff's file was told to be.
+pub(super) fn kind_of(file: &DiffFile) -> Kind {
+    if file.is_test() {
+        Kind::Test
+    } else if file.is_translation() {
+        Kind::Translation
+    } else {
+        Kind::Code
+    }
+}
+
+/// A kind's mark and its name: a flask for tests, the languages' sign for translations.
+fn kind_look(kind: Kind) -> Option<(&'static str, &'static str, &'static str)> {
+    match kind {
+        Kind::Code => None,
+        Kind::Test => Some(("side-icons/flask-conical.svg", "test", "Tests")),
+        Kind::Translation => Some(("side-icons/languages.svg", "translation", "Translations")),
+    }
+}
+
+/// The mark beside the name of a test's or a translation's file.
+pub(super) fn kind_mark(kind: Kind, color: Hsla) -> Option<impl IntoElement> {
+    let (icon, id, _) = kind_look(kind)?;
     // Down a little: beside a name in small letters, as high as they are, not as capitals.
-    div().id("test-mark").test_support().flex_none().pt(px(2.)).child(svg().path("side-icons/flask-conical.svg").size(px(11.)).text_color(color))
+    Some(div().id(SharedString::from(format!("{id}-mark"))).test_support().flex_none().pt(px(2.)).child(svg().path(icon).size(px(11.)).text_color(color)))
 }
 
-/// The heading of the tests' files in a list of changes, with Tests apart.
-pub(super) fn tests_heading(count: usize, color: Hsla) -> impl IntoElement {
+/// The heading of the files of a kind put apart in a list of changes: a click folds them or opens them, in every list.
+pub(super) fn apart_heading(kind: Kind, count: usize, color: Hsla) -> impl IntoElement {
+    let (icon, id, title) = kind_look(kind).unwrap_or(("side-icons/folder.svg", "code", "Code"));
+    let folded = apart_folded(kind);
     h_flex()
-        .id("tests-heading")
+        .id(SharedString::from(format!("{id}s-heading")))
         .w_full()
         .gap_1p5()
         .items_center()
         .text_xs()
         .text_color(color)
-        .child(svg().path("side-icons/flask-conical.svg").size(px(12.)).flex_none().text_color(color))
-        .child(format!("Tests ({count})"))
+        .cursor_pointer()
+        .child(div().flex_none().w(px(10.)).child(if folded { "▸" } else { "▾" }))
+        .child(svg().path(icon).size(px(12.)).flex_none().text_color(color))
+        .child(format!("{title} ({count})"))
         .test_support()
+}
+
+/// A folder's key among the folded ones of a list: one of the same path in another group is another row.
+pub(super) fn folded_key(group: Kind, path: &str) -> String {
+    match group {
+        Kind::Code => path.to_string(),
+        kind => format!("{kind:?}:{path}"),
+    }
 }
 
 /// A diff's files in the order their list has them: as a tree, a folder's
@@ -551,8 +613,8 @@ pub(super) fn tests_heading(count: usize, color: Hsla) -> impl IntoElement {
 /// apart, the tests' after all the rest.
 /// Read down, the diff then goes file by file as the list beside it does.
 pub fn in_shown_order(files: Vec<DiffFile>) -> Vec<DiffFile> {
-    let (flat, apart) = crate::state::with_settings(|s| (s.changes_flat, s.changes_tests_apart));
-    let paths: Vec<(&str, bool)> = files.iter().map(|file| (file.path().as_ref(), file.is_test())).collect();
+    let (flat, apart) = shown_settings();
+    let paths: Vec<(&str, Kind)> = files.iter().map(|file| (file.path().as_ref(), kind_of(file))).collect();
     let order = shown_order(&paths, flat, apart);
     let mut files: Vec<Option<DiffFile>> = files.into_iter().map(Some).collect();
     order.into_iter().filter_map(|ix| files.get_mut(ix)?.take()).collect()
@@ -562,10 +624,10 @@ pub fn in_shown_order(files: Vec<DiffFile>) -> Vec<DiffFile> {
 /// lists are shown (a tab comparing with a branch, a commit in History):
 /// its files are put in the order shown now, when they are not.
 pub fn reorder_shown(diff: &Entity<DiffState>, cx: &mut App) {
-    let (flat, apart) = crate::state::with_settings(|s| (s.changes_flat, s.changes_tests_apart));
+    let (flat, apart) = shown_settings();
     let order = {
         let files = diff.read(cx).files();
-        let paths: Vec<(&str, bool)> = files.iter().map(|file| (file.path().as_ref(), file.is_test())).collect();
+        let paths: Vec<(&str, Kind)> = files.iter().map(|file| (file.path().as_ref(), kind_of(file))).collect();
         shown_order(&paths, flat, apart)
     };
     let count = diff.read(cx).files().len();
@@ -579,9 +641,9 @@ pub fn reorder_shown(diff: &Entity<DiffState>, cx: &mut App) {
     });
 }
 
-/// Where each of `paths` (each with whether it is a test's) goes: the indices in the order shown.
-pub(super) fn shown_order(paths: &[(&str, bool)], flat: bool, apart: bool) -> Vec<usize> {
-    let files: Vec<Shown> = paths.iter().enumerate().map(|(ix, &(path, test))| (ix, path, test)).collect();
+/// Where each of `paths` (each with its kind) goes: the indices in the order shown.
+pub(super) fn shown_order(paths: &[(&str, Kind)], flat: bool, apart: Apart) -> Vec<usize> {
+    let files: Vec<Shown> = paths.iter().enumerate().map(|(ix, &(path, kind))| (ix, path, kind)).collect();
     shown_nodes(&files, flat, apart)
         .into_iter()
         .filter_map(|node| match node {

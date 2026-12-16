@@ -146,7 +146,7 @@ impl TaskView {
                 .background_spawn(crate::procs::on_thread(move || {
                     let files = files.read().unwrap().clone();
                     let mut places = find_places(&root, &files, &query, &buffer, client.as_deref());
-                    places.split_tests(&crate::test_files::of_root(&root));
+                    places.split_tests(&crate::file_kinds::of_root(&root));
                     places
                 }))
                 .await;
@@ -196,7 +196,7 @@ impl TaskView {
         crate::finder::light_word(&mut up, &name);
         crate::finder::light_word(&mut down, &name);
         // The places in tests under headings of their own, as usages are.
-        let tests = crate::test_files::of_root(&self.root);
+        let tests = crate::file_kinds::of_root(&self.root);
         let (up_tests, up): (Vec<_>, Vec<_>) = up.into_iter().partition(|h| tests.is_test(&h.path));
         let (down_tests, down): (Vec<_>, Vec<_>) = down.into_iter().partition(|h| tests.is_test(&h.path));
         use crate::finder::Section;

@@ -294,6 +294,9 @@ layered! {
     tests: Vec<String> = Vec::new(),
         "Test files", "Files that are tests' besides those ideae tells by itself (a folder of tests, a name as tests have it in its language): globs from the project's root, comma-parted (qa/**, **/*.t). Their places are listed apart, their files marked in Changes.",
         [Global, Space, Team, Project];
+    translations: Vec<String> = Vec::new(),
+        "Translation files", "Files that are translations' besides those ideae tells by itself (a folder of them such as l10n/ or locales/, gettext, XLIFF, ARB or Apple's strings, an Android values*/strings.xml, one named by its language as messages_de.properties): globs from the project's root, comma-parted. Their files are marked in Changes, and can be put apart there.",
+        [Global, Space, Team, Project];
     closes: String = "refs".to_string(),
         "Ticket in a pull request", "What a request's description says of its tickets: fixes (the tracker may close them when it is merged), refs, or none. Asked each time; this is the first choice.",
         [Global, Space, Team, Project];
@@ -310,8 +313,8 @@ pub struct Resolved {
     pub prompts: Vec<(Snippet, Layer)>,
     /// Entries left out, and why: shown, never a reason to stop.
     pub errors: Vec<String>,
-    /// Which files are tests', by `values.tests` and the built-in rules.
-    pub tests: std::sync::Arc<crate::test_files::TestFiles>,
+    /// Which files are tests' and translations', by `values.tests`, `values.translations` and the built-in rules.
+    pub kinds: std::sync::Arc<crate::file_kinds::FileKinds>,
 }
 
 /// The layers of a project, the least specific first; a project in no
@@ -333,7 +336,7 @@ pub fn resolve(global: &Overrides, space: Option<&Overrides>, team: Option<&Over
         }
     }
     resolved.integrations.retain(|(entry, _)| !entry.disabled);
-    resolved.tests = std::sync::Arc::new(crate::test_files::TestFiles::new(&resolved.values.tests));
+    resolved.kinds = std::sync::Arc::new(crate::file_kinds::FileKinds::new(&resolved.values.tests, &resolved.values.translations));
     resolved
 }
 
@@ -375,6 +378,7 @@ pub fn global_layer(settings: &crate::state::Settings) -> Overrides {
         links_open_in: Some(settings.links_open_in.clone()).filter(|t| !t.trim().is_empty()),
         review: Some(settings.review_method.clone()).filter(|t| !t.trim().is_empty()),
         tests: Some(settings.test_files.clone()).filter(|t| !t.is_empty()),
+        translations: Some(settings.translation_files.clone()).filter(|t| !t.is_empty()),
         ..Default::default()
     }
 }
@@ -414,6 +418,9 @@ pub fn into_global(overrides: &Overrides, settings: &mut crate::state::Settings)
     }
     if let Some(t) = &overrides.tests {
         settings.test_files = t.clone();
+    }
+    if let Some(t) = &overrides.translations {
+        settings.translation_files = t.clone();
     }
     for entry in &overrides.integrations {
         match settings.integrations.iter_mut().find(|e| e.id == entry.id) {

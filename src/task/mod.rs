@@ -377,8 +377,8 @@ struct ChangedFile {
     status: DiffFileStatus,
     additions: usize,
     deletions: usize,
-    /// A test's, by the project's rules: marked in the list, apart with Tests apart.
-    test: bool,
+    /// A test's or a translation's, by the project's rules: marked in the list, apart when that kind is put apart.
+    kind: crate::file_kinds::Kind,
 }
 
 pub enum TaskEvent {

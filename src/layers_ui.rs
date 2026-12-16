@@ -350,6 +350,7 @@ fn text_of(o: &Overrides, id: &str) -> Option<String> {
         "stand_hosts" => o.stand_hosts.clone(),
         "review" => o.review.clone(),
         "tests" => o.tests.as_ref().map(|globs| globs.join(", ")),
+        "translations" => o.translations.as_ref().map(|globs| globs.join(", ")),
         _ => None,
     }
 }
@@ -369,6 +370,7 @@ fn put_text(o: &mut Overrides, id: &str, value: Option<String>) {
         "stand_hosts" => o.stand_hosts = value,
         "review" => o.review = value,
         "tests" => o.tests = value.map(|text| globs_of(&text)).filter(|globs| !globs.is_empty()),
+        "translations" => o.translations = value.map(|text| globs_of(&text)).filter(|globs| !globs.is_empty()),
         _ => {}
     }
 }
