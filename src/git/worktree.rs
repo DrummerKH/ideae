@@ -778,7 +778,7 @@ pub fn remove_task_worktree(repo: &Path, path: &Path, branch: &str, unlock: bool
     // A host that cannot be asked keeps the task: gone here, it would be left there, its branch and all.
     let exists = match crate::hostfs::stat(path) {
         Ok(_) => true,
-        Err(e) if matches!(e.kind(), std::io::ErrorKind::NotConnected | std::io::ErrorKind::TimedOut) => return Err(format!("{e}: the task stays until it is")),
+        Err(e) if matches!(e.kind(), std::io::ErrorKind::NotConnected | std::io::ErrorKind::ConnectionAborted | std::io::ErrorKind::TimedOut) => return Err(format!("{e}: the task stays until it is")),
         Err(_) => false,
     };
     let only_there: u32 = if named && exists && branch_exists(repo, branch) {

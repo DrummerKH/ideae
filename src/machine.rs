@@ -58,10 +58,30 @@ fn as_machine(state: &State) -> Result<Machine, String> {
     store::migrate::from_state(&state::for_store(state).map_err(|e| e.to_string())?)
 }
 
+/// How long this machine's store is waited for, its link dialled again
+/// included: a save at quit waits on the UI thread.
+#[cfg(unix)]
+const STORE_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// This machine's daemon handed over meanwhile (a restart's new build): asked
+/// again of the one that serves now, which says so if its store is not open.
 #[cfg(unix)]
 fn ask(daemon: &crate::daemon::client::Daemon, call: crate::daemon::proto::Call, body: &[u8]) -> Result<Vec<u8>, String> {
-    let (reply, out) = daemon.call(&call, body).map_err(|e| e.to_string())?;
-    reply.error.map_or(Ok(out), Err)
+    if daemon.wire().is_some() {
+        let (reply, out) = daemon.call(&call, body).map_err(|e| e.to_string())?;
+        return reply.error.map_or(Ok(out), Err);
+    }
+    let until = std::time::Instant::now() + STORE_WAIT;
+    loop {
+        let left = until.saturating_duration_since(std::time::Instant::now());
+        match daemon.call_within(&call, body, left) {
+            Ok((reply, out)) => return reply.error.map_or(Ok(out), Err),
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::NotConnected | std::io::ErrorKind::ConnectionAborted) && daemon.comes_back() && !left.is_zero() => {
+                std::thread::sleep(std::time::Duration::from_millis(50).min(left));
+            }
+            Err(e) => return Err(e.to_string()),
+        }
+    }
 }
 
 /// Opens the store at its keeper, made of `state` the first time.

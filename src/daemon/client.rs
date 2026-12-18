@@ -70,6 +70,10 @@ pub struct Daemon {
     quitting: std::sync::atomic::AtomicBool,
     /// It went away and did not come back: terminals run in the window.
     lost: std::sync::atomic::AtomicBool,
+    /// This machine's: its link dropped and is dialled again (a handover
+    /// to a newer build, as at a restart). A call made now fails at once,
+    /// not sent on the link that went away to wait for no answer.
+    down: std::sync::atomic::AtomicBool,
     /// The sessions it had when this window came: attached once their
     /// terminal's size holds.
     running: Mutex<std::collections::HashSet<String>>,
@@ -160,6 +164,7 @@ pub fn connect(on_hook: impl Fn(Hook) + Send + Sync + 'static) -> Option<(Arc<Da
         peers: Mutex::default(),
         quitting: Default::default(),
         lost: Default::default(),
+        down: Default::default(),
         running: Mutex::new(sessions.into_iter().collect()),
         wire: None,
         calls: Mutex::default(),
@@ -181,6 +186,7 @@ pub fn connect(on_hook: impl Fn(Hook) + Send + Sync + 'static) -> Option<(Arc<Da
                 while let Ok(frame) = proto::read_frame(&mut reader) {
                     reading.on_frame(frame, &on_hook);
                 }
+                reading.went_away();
                 // Told to end by this window: looking for it again would start
                 // another, and the agents just ended with it.
                 if reading.quitting.load(std::sync::atomic::Ordering::Relaxed) {
@@ -194,6 +200,7 @@ pub fn connect(on_hook: impl Fn(Hook) + Send + Sync + 'static) -> Option<(Arc<Da
                         reading.pid.store(peer_pid(&writer), std::sync::atomic::Ordering::Relaxed);
                         reading.mcp_port.store(mcp_port.unwrap_or(0), std::sync::atomic::Ordering::Relaxed);
                         *reading.writer.lock().unwrap() = Box::new(writer);
+                        reading.down.store(false, std::sync::atomic::Ordering::SeqCst);
                         reader = next;
                         reading.reopen(&running);
                         // What was reported while nobody listened: a turn's
@@ -760,6 +767,7 @@ impl Daemon {
             peers: Mutex::default(),
             quitting: Default::default(),
             lost: Default::default(),
+            down: Default::default(),
             running: Mutex::new(sessions.into_iter().collect()),
             wire: Some(wire),
             calls: Mutex::default(),
@@ -790,20 +798,35 @@ impl Daemon {
     /// at a file ([`proto::Call`]), and waits for the answer: off the UI
     /// thread. A link that drops meanwhile fails it.
     pub fn call(&self, call: &proto::Call, body: &[u8]) -> std::io::Result<(proto::Reply, Vec<u8>)> {
+        self.call_within(call, body, Duration::from_secs(120))
+    }
+
+    /// [`Self::call`], waiting `wait` at most. A link down or dropped
+    /// meanwhile: `NotConnected` or `ConnectionAborted`, at once.
+    pub fn call_within(&self, call: &proto::Call, body: &[u8], wait: Duration) -> std::io::Result<(proto::Reply, Vec<u8>)> {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let id = format!("call-{}", NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
         let (tx, rx) = std::sync::mpsc::channel();
         // Waiting first, then asked whether the link is up: one that drops
         // after this is told by `drop_calls`, which runs after it is down.
         self.calls.lock().unwrap().insert(id.clone(), tx);
-        if self.wire.as_ref().is_some_and(|wire| !wire.is_up()) {
+        if self.down.load(std::sync::atomic::Ordering::SeqCst) || self.wire.as_ref().is_some_and(|wire| !wire.is_up()) {
             self.calls.lock().unwrap().remove(&id);
             return Err(std::io::Error::new(std::io::ErrorKind::NotConnected, "the host is not connected now"));
         }
         self.send(proto::encode_bytes(proto::KIND_CALL, &id, &proto::pack(call, body)));
-        let answer = rx.recv_timeout(Duration::from_secs(120));
+        let answer = rx.recv_timeout(wait);
         self.calls.lock().unwrap().remove(&id);
-        answer.map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "no answer from the host"))
+        answer.map_err(|e| match e {
+            std::sync::mpsc::RecvTimeoutError::Disconnected => std::io::Error::new(std::io::ErrorKind::ConnectionAborted, "the link to the host dropped"),
+            std::sync::mpsc::RecvTimeoutError::Timeout => std::io::Error::new(std::io::ErrorKind::TimedOut, "no answer from the host"),
+        })
+    }
+
+    /// This machine's daemon, not gone for good: a call its link failed
+    /// is worth making again once it is dialled again (a handover is moments).
+    pub fn comes_back(&self) -> bool {
+        self.wire.is_none() && !self.lost.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Whom a change of what `id` watches is told to.
@@ -833,6 +856,14 @@ impl Daemon {
     /// the window watches itself, never asked; another's, when it said so.
     pub fn watches_folders(&self) -> bool {
         self.wire.as_ref().is_some_and(|wire| wire.watches())
+    }
+
+    /// This machine's daemon went away (handed over, or died): what waits
+    /// for its reply gets none, and is told now, not after its whole
+    /// timeout (the store's save at a restart's quit, on the UI thread).
+    fn went_away(&self) {
+        self.down.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.drop_calls();
     }
 
     /// The link dropped: what waits for a reply is told now.
@@ -918,3 +949,52 @@ impl Daemon {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::{Arc, Daemon, Duration, Instant, Mutex, proto};
+
+    fn local() -> Daemon {
+        Daemon {
+            pid: 0.into(),
+            writer: Mutex::new(Box::new(std::io::sink())),
+            peers: Mutex::default(),
+            quitting: Default::default(),
+            lost: Default::default(),
+            down: Default::default(),
+            running: Mutex::default(),
+            wire: None,
+            calls: Mutex::default(),
+            watches: Mutex::default(),
+            changes: Mutex::default(),
+            epoch: Default::default(),
+            killed: Mutex::default(),
+            kills: Default::default(),
+            pings: Mutex::default(),
+            acks: true.into(),
+            mcp_port: 0.into(),
+        }
+    }
+
+    #[test]
+    fn a_call_is_told_at_once_when_this_machine_s_daemon_goes() {
+        let daemon = Arc::new(local());
+        let call = proto::Call::Listening { task: "none".into() };
+        let asking = {
+            let (daemon, call) = (daemon.clone(), call.clone());
+            std::thread::spawn(move || daemon.call(&call, b"").map(|_| ()))
+        };
+        while daemon.calls.lock().unwrap().is_empty() {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let gone = Instant::now();
+        daemon.went_away();
+        assert_eq!(asking.join().unwrap().unwrap_err().kind(), std::io::ErrorKind::ConnectionAborted);
+        assert!(gone.elapsed() < Duration::from_secs(10));
+        // Made while it is dialled again: not sent on the link that went away, failed at once.
+        assert_eq!(daemon.call(&call, b"").unwrap_err().kind(), std::io::ErrorKind::NotConnected);
+        assert!(daemon.calls.lock().unwrap().is_empty());
+        assert!(daemon.comes_back());
+        daemon.lost.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(!daemon.comes_back());
+    }
+}
