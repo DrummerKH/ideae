@@ -14,6 +14,7 @@ pub mod github;
 pub mod gitlab;
 pub mod http;
 pub mod read;
+pub mod repos;
 pub mod secret_store;
 pub mod tickets;
 

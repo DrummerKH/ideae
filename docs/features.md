@@ -256,6 +256,23 @@ lets through only your user's processes there; another user's is closed
 unanswered (its root can still reach it: only for machines whose root you
 trust).
 
+## A repository cloned
+
+**Add project → Clone a repository…** lists your repositories on a code
+host you are signed in to: those your integrations set up (GitHub
+Enterprise, a GitLab of your own), then github.com and gitlab.com, through
+`gh` and `glab` as you signed in to them. Yours, your organizations' and
+those you work on, the last pushed first; words typed narrow the list, and
+the one they leave is the one cloned. A path there (`owner/repo`) or any
+address (`https://…`, `git@host:…`, a folder on disk) typed goes as it is.
+It goes into a folder of its name, in the folder most of your projects
+are in unless another is chosen: the others your projects are in are a
+click away under it, any other is typed or chosen. A hosted one is cloned by its CLI (its protocol, its
+credentials; gh adds a fork's upstream), an address by git; what ssh asks
+is asked in the window. Cloned, it is a project, its main thread open; the
+dialog closed meanwhile, the clone goes on and the project comes when it is
+done.
+
 ## Pause, archive, restore
 
 A task's menu ends with **Pause** and **Archive**. Pause stops its agent,

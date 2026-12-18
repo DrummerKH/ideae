@@ -182,7 +182,7 @@ impl Workspace {
 actions!(
     ideae,
     [
-        FindAndReplace, AddProject, AddRemoteProject, PresentationMode, PowerSaving, Restart, CheckForUpdates, KeyboardShortcuts, About, BringAllToFront, CloseWindow, Documentation, Hide, HideOthers, ShowAll,
+        FindAndReplace, AddProject, CloneProject, AddRemoteProject, PresentationMode, PowerSaving, Restart, CheckForUpdates, KeyboardShortcuts, About, BringAllToFront, CloseWindow, Documentation, Hide, HideOthers, ShowAll,
         Minimize, ZoomWindow, FullScreen, ResetTextSize, PinToDash, ListApp, OpenMenuBar
     ]
 );
@@ -264,6 +264,7 @@ pub fn init(cx: &mut App) {
     cx.on_action(|_: &crate::NewTask, cx| opens(cx, |w, window, cx| w.new_task(window, cx)));
     cx.on_action(|_: &crate::AskQuestion, cx| opens(cx, |w, window, cx| w.ask_question(window, cx)));
     cx.on_action(|_: &AddProject, cx| opens(cx, |w, window, cx| w.ask_for_project(window, cx)));
+    cx.on_action(|_: &CloneProject, cx| opens(cx, |w, window, cx| w.ask_for_clone(window, cx)));
     cx.on_action(|_: &AddRemoteProject, cx| opens(cx, |w, window, cx| w.ask_for_remote_project(window, cx)));
     cx.on_action(|_: &crate::OpenSettings, cx| opens(cx, |w, window, cx| w.open_settings(window, cx)));
     cx.on_action(|_: &KeyboardShortcuts, cx| opens(cx, |w, window, cx| w.open_settings_at(crate::settings_ui::KEYS_PAGE, window, cx)));
@@ -804,6 +805,7 @@ fn menus(shown: Shown) -> Vec<Menu> {
         project_item(ProjectCommand::Review),
         sep(),
         when(!presenting, act("Add Project…", AddProject)),
+        when(!presenting, act("Clone a Repository…", CloneProject)),
         when(!presenting, act("Add Project on Another Machine…", AddRemoteProject)),
         project_item(ProjectCommand::Remove),
         project_item(ProjectCommand::ArchiveMerged),

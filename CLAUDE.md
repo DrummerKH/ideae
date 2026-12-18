@@ -110,6 +110,7 @@ src/integrations/  trackers and code hosts, set up as layered entries: `Tracker`
   mod.rs           kinds, an entry made an integration, which code host a remote is, IntError
   tickets.rs       tickets in text: links of known trackers, keys owned by prefix, a task's links
   github.rs gitlab.rs   through gh and glab, signed in here; a stand-in glab in the tests
+  repos.rs         repositories to clone: the code hosts to list them of, their lists through gh and glab, the clone with its progress
   http.rs read.rs  a tracker's API with your token (ureq, a stand-in server in the tests); a ticket read: Jira Cloud/DC, Linear, YouTrack
   secret_store.rs  tokens by host and account in the keyring, asked on first use; sealed here where there is none
 src/insights/      Insights, no UI: tokens by day and model read from transcripts (tokens.rs, prices), ideae's own events log and the findings
@@ -199,6 +200,7 @@ src/hosts.rs       projects on another machine: their key `ssh:/<host>/<path the
                    path here; ssh_for (IDEAE_SSH); what ssh said, told in words (explain_ssh)
 src/askpass.rs     what ssh asks (a password, a passphrase, a host not met), asked in the window: ideae run as ssh's SSH_ASKPASS
 src/hostfs.rs      a task's programs and files there or here by its path: git, reads and writes of a remote task go through it; run_with a deadline, a session of its own
+src/workspace/clone_ui.rs  Add project → Clone a repository…: a code host's list of yours (integrations', github.com, gitlab.com), one typed, the folder; cloned, added, opened
 src/workspace/hosts_ui.rs  a remote project: added (checked there), its host connected before its tasks open, a task's worktree made there
 src/deep_link.rs   `ideae ticket KEY` and `ideae://ticket/KEY`: handed to the running window (a socket per state), or taken at start
 src/desktop.rs     launcher entry, dash pin, restart, `--install` / `--uninstall` (run by scripts/install.sh, install.ps1)

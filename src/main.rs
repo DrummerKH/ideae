@@ -543,6 +543,13 @@ impl Workspace {
         }
     }
 
+    /// A repository cloned and added.
+    pub fn ask_for_clone(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.is_presenting() {
+            self.clone_project_dialog(window, cx);
+        }
+    }
+
     /// The same, of another machine.
     pub fn ask_for_remote_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.is_presenting() {
@@ -722,6 +729,13 @@ impl Workspace {
                                 .outline()
                                 .label("Add project…")
                                 .on_click(cx.listener(|this, _, window, cx| this.add_project_dialog(window, cx))),
+                        )
+                        .child(
+                            Button::new("empty-clone")
+                                .small()
+                                .ghost()
+                                .label("Clone a repository…")
+                                .on_click(cx.listener(|this, _, window, cx| this.clone_project_dialog(window, cx))),
                         )
                         .child(
                             Button::new("empty-add-remote-project")

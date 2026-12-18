@@ -509,6 +509,13 @@ impl Workspace {
                                 .on_click(cx.listener(|this, _, window, cx| this.add_project_dialog(window, cx))),
                         )
                         .child(
+                            Button::new("add-first-clone")
+                                .small()
+                                .ghost()
+                                .label("Clone a repository…")
+                                .on_click(cx.listener(|this, _, window, cx| this.clone_project_dialog(window, cx))),
+                        )
+                        .child(
                             Button::new("add-first-remote-project")
                                 .small()
                                 .ghost()
@@ -793,9 +800,12 @@ impl Workspace {
                                 .dropdown_menu({
                                     let this = cx.weak_entity();
                                     move |menu, _, _| {
-                                        let (here, there) = (this.clone(), this.clone());
+                                        let (here, cloned, there) = (this.clone(), this.clone(), this.clone());
                                         menu.item(PopupMenuItem::new("A folder here…").icon(menu_icon("folder-plus")).on_click(move |_, window, cx| {
                                             let _ = here.update(cx, |w, cx| w.add_project_dialog(window, cx));
+                                        }))
+                                        .item(PopupMenuItem::new("Clone a repository…").icon(menu_icon("git-fork")).on_click(move |_, window, cx| {
+                                            let _ = cloned.update(cx, |w, cx| w.clone_project_dialog(window, cx));
                                         }))
                                         .item(PopupMenuItem::new("On another machine…").icon(menu_icon("server")).on_click(move |_, window, cx| {
                                             let _ = there.update(cx, |w, cx| w.add_remote_project_dialog(window, cx));

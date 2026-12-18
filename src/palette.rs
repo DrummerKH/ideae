@@ -349,6 +349,7 @@ impl Workspace {
                 if e.is_empty() { e } else { format!("{e} {e}") }
             }),
             own("Add project…", "task", |w, window, cx| w.ask_for_project(window, cx)),
+            own("Clone a repository…", "task: a project of a repository cloned from GitHub, GitLab or an address", |w, window, cx| w.ask_for_clone(window, cx)),
             own("Add project on another machine…", "task", |w, window, cx| w.ask_for_remote_project(window, cx)),
             own(&crate::commands::sentence(crate::commands::ProjectCommand::ArchiveMerged.name()), "task: of the project in hand", |w, window, cx| {
                 w.project_command(crate::commands::ProjectCommand::ArchiveMerged, window, cx)

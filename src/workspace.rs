@@ -32,6 +32,7 @@ mod steps_ui;
 mod insights;
 mod elsewhere;
 mod hosts_ui;
+mod clone_ui;
 pub(crate) use hosts_ui::HostState;
 mod merged_ui;
 pub mod overlaps;
