@@ -165,6 +165,7 @@ mod tests {
             agents: false,
             mask: None,
             masked_columns: None,
+            password_ref: None,
         };
         lock();
         assert_eq!(may_run(&connection(true)), Err(LOCKED.into()));

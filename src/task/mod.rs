@@ -157,7 +157,7 @@ pub use annotate::ToggleBlame;
 pub use preview::{CycleLook, PREVIEW_CONTEXT};
 pub use http::{HTTP_INPUT_CONTEXT, RunAllRequests, RunRequest};
 pub use sql::{RunFile, RunStatement, SQL_INPUT_CONTEXT, SqlDefinition, StopStatement};
-pub use sql_dialog::{bastion_dialog, connection_dialog, import_dialog};
+pub use sql_dialog::{ask_master_password, bastion_dialog, connection_dialog, import_dialog};
 pub use sql_guard::{lock_now, production_gate};
 pub use db_panel::{forget_in_panel, reload_locked};
 pub use db_ask::DbAsk;

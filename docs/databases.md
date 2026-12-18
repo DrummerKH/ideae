@@ -80,6 +80,29 @@ passwords: DataGrip's own, and those added to a project in any JetBrains IDE (it
 adds the projects in a folder and under it, four levels down and 20,000 folders at
 most, for older ones.
 
+### Where a password is
+
+**Password** in a connection's form says where its password is, each connection its
+own, so how finely they are kept apart is yours (a vault or a file for a space, a
+project, production, a connection):
+
+- **Keychain** (Credential Manager, Keyring): kept by ideae in the system's keyring,
+  as above.
+- **1Password**: a secret's reference, `op://vault/item/field` (in 1Password, the
+  arrow of a field: **Copy Secret Reference**), read with 1Password's CLI, `op`, which
+  its app lets in (its settings, Developer: integrate with the CLI). The connections
+  read at once, as an agent's query on several, are read in one call of `op`: its app
+  asks once for them all.
+- **KeePass**: a `.kdbx` file and an entry in it (its groups, then its title), read
+  with the file's master password, asked each time it is needed, once a file for the
+  connections read together. A file that also needs a key file, or has no master
+  password, is not read.
+
+A password from 1Password or KeePass is not stored by ideae: it is read from there
+each time a connection is made, and an open connection holds it only while it is
+open. A connection switched to one leaves no password in the keyring. One that cannot
+be read is told so, with the store's words.
+
 ## Production
 
 A connection's profile is **Development** or **Production**. Production is a safety

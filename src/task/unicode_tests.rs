@@ -473,3 +473,17 @@ fn change_marks_over_whole_characters() {
         }
     }
 }
+
+/// A KeePass reference is cut at its `#`s: a file and an entry named in any script, a `#` cut in at each place of
+/// them, come back whole.
+#[test]
+fn a_keepass_reference_in_any_script() {
+    for at in places(TEXT) {
+        let (before, after) = TEXT.split_at(at);
+        let k = db::secret_ref::Kdbx { file: format!("/секреты/{}#{}.kdbx", before.replace('\n', " "), "файл").into(), entry: format!("Группа/{}", after.replace('\n', " ").trim().trim_matches('/')) };
+        let reference = k.reference();
+        let back = db::secret_ref::Kdbx::parse(&reference).expect("parsed");
+        assert_eq!(back.file, k.file, "{reference}");
+        assert_eq!(back.entry, k.entry.trim().trim_matches('/'), "{reference}");
+    }
+}

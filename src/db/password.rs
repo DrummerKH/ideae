@@ -127,7 +127,17 @@ mod service {
     }
 }
 
+/// A saved connection's password, whatever its lock: [`read_for`] to connect as the user. Kept by the user in a store
+/// of their own, it is read from there, each time.
 pub fn read(id: &str, name: &str, cx: &App) -> Task<Result<Option<String>>> {
+    match super::config::find(id).and_then(|c| c.password_ref) {
+        Some(reference) => refs::read(reference, cx),
+        None => read_keyring(id, name, cx),
+    }
+}
+
+/// The password kept for a connection in the system's keyring.
+fn read_keyring(id: &str, name: &str, cx: &App) -> Task<Result<Option<String>>> {
     if let Some(password) = stand_in() {
         return Task::ready(Ok(Some(password)));
     }
@@ -143,12 +153,22 @@ pub fn read(id: &str, name: &str, cx: &App) -> Task<Result<Option<String>>> {
     }
 }
 
-/// A connection's password to connect with: a production one only while unlocked.
+/// Why a password was not read, in words: the lock's and a store's as they are, the keyring's said to be its.
+pub fn told(e: &anyhow::Error) -> String {
+    let said = e.to_string();
+    if said == super::guard::LOCKED || ["1Password", "KeePass", "Not read"].iter().any(|store| said.starts_with(store)) { said } else { format!("The keyring: {said}") }
+}
+
+/// A connection's password to connect with: a production one only while unlocked. One in a store of the user's is
+/// read by the reference `connection` has, a form's not saved yet too.
 pub fn read_for(connection: &super::config::Connection, cx: &App) -> Task<Result<Option<String>>> {
     if let Err(locked) = super::guard::may_run(connection) {
         return Task::ready(Err(anyhow::anyhow!(locked)));
     }
-    read(&connection.id, &connection.name, cx)
+    match connection.password_ref.clone() {
+        Some(reference) => refs::read(reference, cx),
+        None => read_keyring(&connection.id, &connection.name, cx),
+    }
 }
 
 pub fn write(id: &str, name: &str, password: &str, cx: &App) -> Task<Result<()>> {
@@ -212,6 +232,93 @@ pub fn kept(id: &str, name: &str, cx: &App) -> Task<Kept> {
     {
         let _ = (id, name, cx);
         Task::ready(Kept::Unknown)
+    }
+}
+
+/// How a KeePass file's master password is asked of the user, for the passwords of so many connections read from it
+/// now: the window's dialog (`task::ask_master_password`), set at the start. None: not given.
+pub type AskMaster = fn(std::path::PathBuf, usize, &mut App) -> futures::channel::oneshot::Receiver<Option<String>>;
+
+static ASK_MASTER: std::sync::OnceLock<AskMaster> = std::sync::OnceLock::new();
+
+/// Sets how master passwords are asked: once, at the start.
+pub fn ask_master_with(ask: AskMaster) {
+    let _ = ASK_MASTER.set(ask);
+}
+
+/// References read at the same moment (an agent's query on many connections), read together: 1Password's in one
+/// call of its CLI, so its question comes once; each KeePass file's master password asked once. Nothing is kept: the
+/// next read asks again.
+mod refs {
+    use std::cell::RefCell;
+
+    use anyhow::Result;
+    use futures::channel::oneshot;
+    use gpui_kit::{App, Task};
+
+    /// Those that join the read about to start.
+    #[derive(Default)]
+    struct Batch {
+        references: Vec<String>,
+        waiting: Vec<oneshot::Sender<Result<String, String>>>,
+    }
+
+    thread_local! {
+        static BATCH: RefCell<Option<Batch>> = const { RefCell::new(None) };
+    }
+
+    /// Debug builds only: a KeePass file's master password without asking (tests, the headless driver).
+    fn master_stand_in() -> Option<String> {
+        if cfg!(debug_assertions) { std::env::var("IDEAE_KDBX_MASTER").ok() } else { None }
+    }
+
+    /// How long reads asked together are gathered before they go.
+    const GATHER: std::time::Duration = std::time::Duration::from_millis(20);
+
+    pub fn read(reference: String, cx: &App) -> Task<Result<Option<String>>> {
+        let (tx, rx) = oneshot::channel();
+        let first = BATCH.with(|batch| {
+            let mut batch = batch.borrow_mut();
+            let first = batch.is_none();
+            let batch = batch.get_or_insert_with(Batch::default);
+            batch.references.push(reference);
+            batch.waiting.push(tx);
+            first
+        });
+        if first {
+            cx.spawn(async move |cx| {
+                cx.background_executor().timer(GATHER).await;
+                let Some(Batch { references, waiting }) = BATCH.with(|batch| batch.borrow_mut().take()) else { return };
+                // Each KeePass file's master password, asked once for all its entries read now; given only to this read.
+                let mut masters = std::collections::HashMap::new();
+                for (file, n) in crate::db::secret_ref::kdbx_files(&references) {
+                    let given = match (master_stand_in(), super::ASK_MASTER.get()) {
+                        (Some(master), _) => Some(master),
+                        (None, Some(ask)) => {
+                            let asked = cx.update(|cx| ask(file.clone(), n, cx));
+                            asked.await.ok().flatten()
+                        }
+                        (None, None) => None,
+                    };
+                    if let Some(master) = given {
+                        masters.insert(file, master);
+                    }
+                }
+                // Blocks while a store answers (1Password may ask first): on a thread of its own.
+                let read = crate::procs::on_thread(move || crate::db::secret_ref::read_all(&references, &masters)).await;
+                for (tx, value) in waiting.into_iter().zip(read) {
+                    let _ = tx.send(value);
+                }
+            })
+            .detach();
+        }
+        cx.background_executor().spawn(async move {
+            match rx.await {
+                Ok(Ok(password)) => Ok(Some(password)),
+                Ok(Err(e)) => Err(anyhow::anyhow!(e)),
+                Err(_) => Err(anyhow::anyhow!("Not read: the app was closing")),
+            }
+        })
     }
 }
 

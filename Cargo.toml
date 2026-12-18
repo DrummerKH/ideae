@@ -53,6 +53,8 @@ md-5 = "0.10"
 hmac = "0.12"
 # `.http` files' scripts (src/http_script.rs): QuickJS, its bindings as shipped (no libclang).
 rquickjs = { version = "0.15", default-features = false, features = ["std"] }
+# A connection's password read from a KeePass file of the user's (db/secret_ref.rs).
+keepass = "0.18"
 # Already in the tree (rustls): seals the agents' keys (src/secrets.rs).
 ring = "0.17"
 tar = { version = "0.4", default-features = false }
@@ -289,6 +291,8 @@ mermaid-rs-renderer = { path = "vendor/mermaid-rs-renderer" }
 
 [dev-dependencies]
 ctor = "1"
+# KeePass files made for the tests.
+keepass = { version = "0.18", features = ["save_kdbx4"] }
 gpui-kit = { version = "0.13.0", default-features = false, features = ["gpui-fast", "test-support"] }
 
 [build-dependencies]

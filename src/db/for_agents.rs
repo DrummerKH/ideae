@@ -1002,6 +1002,7 @@ mod tests {
             agents: true,
             mask: None,
             masked_columns: None,
+            password_ref: None,
         };
         let said = unnamed("SSH: jump@bastion.example was refused; Access denied for user 'me'@'85.12.3.4' to db.internal.example: message", &connection);
         assert_eq!(said, "SSH: …@… was refused; Access denied for user '…'@'…' to …: message", "{said}");

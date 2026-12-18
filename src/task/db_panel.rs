@@ -73,7 +73,7 @@ fn edit(cx: &mut App) -> &mut DbTree {
 }
 
 fn locked_or_keyring(e: anyhow::Error) -> String {
-    if e.to_string() == guard::LOCKED { e.to_string() } else { format!("The keyring: {e}") }
+    crate::db::password::told(&e)
 }
 
 fn load_databases(id: String, fresh: bool, cx: &mut App) {

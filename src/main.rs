@@ -947,6 +947,7 @@ fn main() {
             cx.observe_global::<gpui_kit::base::Theme>(visible_scrollbars).detach();
             menu::init(cx);
             keymap::bind_all(cx);
+            db::password::ask_master_with(task::ask_master_password);
             menu::install(cx);
             stalls::watch(cx);
 

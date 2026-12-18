@@ -162,6 +162,9 @@ pub struct Connection {
     /// The columns masked whole, where not those of `mask::PERSONAL`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub masked_columns: Option<Vec<String>>,
+    /// Its password read from a store of secrets the user keeps, by this reference (`secret_ref`): none kept by ideae.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password_ref: Option<String>,
 }
 
 impl Connection {
@@ -453,6 +456,7 @@ mod tests {
                 agents: false,
                 mask: None,
                 masked_columns: None,
+                password_ref: None,
             }],
             bastions: vec![Bastion { id: "b1".into(), name: "Main".into(), hop: SshHop { host: "bastion.example".into(), port: 22, user: "me".into(), key: Some("/keys/id".into()) } }],
             files: vec![FileChoice { path: "/work/a.sql".into(), connection: "a1".into(), database: Some("app".into()) }],
