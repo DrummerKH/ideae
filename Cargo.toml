@@ -55,6 +55,8 @@ hmac = "0.12"
 rquickjs = { version = "0.15", default-features = false, features = ["std"] }
 # A connection's password read from a KeePass file of the user's (db/secret_ref.rs).
 keepass = "0.18"
+# Already in the tree (rustls, keepass): a KeePass file's master password held a while, wiped when let go.
+zeroize = "1"
 # Already in the tree (rustls): seals the agents' keys (src/secrets.rs).
 ring = "0.17"
 tar = { version = "0.4", default-features = false }

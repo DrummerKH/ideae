@@ -1,7 +1,7 @@
 //! KeePass's: `kdbx:///path/to/file.kdbx#Group/Entry`, an entry's password in a `.kdbx` file opened with its master
-//! password, which the user gives each time (never kept); a file opened once for its entries read together.
+//! password, which the user gives (held a while or not at all: `unlocked.rs`); a file opened once for its entries read
+//! together.
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 /// An entry of a KeePass file: the file, and the entry's path in it (its groups, then its title).
@@ -50,50 +50,31 @@ pub(super) fn check(reference: &str) -> Result<(), String> {
     }
 }
 
-/// These references' passwords, each file opened once with its master password in `masters` (none there: not
-/// given, not read). Blocks.
-pub(super) fn read(references: &[&str], masters: &HashMap<PathBuf, String>) -> Vec<Result<String, String>> {
-    let mut read: Vec<Result<String, String>> = vec![Err("Not read".into()); references.len()];
-    for (file, of_it) in by_file(references) {
-        let entries: Vec<String> = of_it.iter().filter_map(|&n| Kdbx::parse(references[n])).map(|k| k.entry).collect();
-        let values = match masters.get(&file) {
-            Some(master) => read_file(&file, master, &entries.iter().map(String::as_str).collect::<Vec<_>>()),
-            None => vec![Err(format!("Not read: the master password of {} was not given", Kdbx::file_name(&file))); of_it.len()],
-        };
-        for (n, value) in of_it.into_iter().zip(values) {
-            read[n] = value;
-        }
-    }
-    read
+/// Why a file was not opened, in words: its master password is not right, or anything else.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NotOpened {
+    WrongMaster(String),
+    Failed(String),
 }
 
-/// These references by their file, each file once, in their order: which of them are of it.
-pub(super) fn by_file(references: &[&str]) -> Vec<(PathBuf, Vec<usize>)> {
-    let mut files: Vec<(PathBuf, Vec<usize>)> = Vec::new();
-    for (n, k) in references.iter().enumerate().filter_map(|(n, r)| Kdbx::parse(r).map(|k| (n, k))) {
-        match files.iter_mut().find(|(file, _)| *file == k.file) {
-            Some((_, of_it)) => of_it.push(n),
-            None => files.push((k.file, vec![n])),
+impl NotOpened {
+    pub fn said(&self) -> &str {
+        match self {
+            NotOpened::WrongMaster(said) | NotOpened::Failed(said) => said,
         }
     }
-    files
 }
 
-/// These entries' passwords from a KeePass file opened once with its master password.
-pub(super) fn read_file(file: &Path, master: &str, entries: &[&str]) -> Vec<Result<String, String>> {
+/// These entries' passwords from a KeePass file opened once with its master password, or why it was not opened.
+pub(super) fn read_file(file: &Path, master: &str, entries: &[&str]) -> Result<Vec<Result<String, String>>, NotOpened> {
     let name = Kdbx::file_name(file);
-    let opened = std::fs::File::open(file).map_err(|e| format!("KeePass: {name} could not be opened: {e}")).and_then(|mut f| {
-        keepass::Database::open(&mut f, keepass::DatabaseKey::new().with_password(master)).map_err(|e| match e {
-            keepass::error::DatabaseOpenError::Key(_) => format!("KeePass: the master password of {name} is not right"),
-            e => format!("KeePass: {name} could not be read: {e}"),
-        })
-    });
-    let db = match opened {
-        Ok(db) => db,
-        Err(e) => return vec![Err(e); entries.len()],
-    };
+    let mut opened = std::fs::File::open(file).map_err(|e| NotOpened::Failed(format!("KeePass: {name} could not be opened: {e}")))?;
+    let db = keepass::Database::open(&mut opened, keepass::DatabaseKey::new().with_password(master)).map_err(|e| match e {
+        keepass::error::DatabaseOpenError::Key(_) => NotOpened::WrongMaster(format!("KeePass: the master password of {name} is not right")),
+        e => NotOpened::Failed(format!("KeePass: {name} could not be read: {e}")),
+    })?;
     let root = db.root();
-    entries
+    Ok(entries
         .iter()
         .map(|entry| {
             let parts: Vec<&str> = entry.split('/').map(str::trim).filter(|p| !p.is_empty()).collect();
@@ -103,5 +84,5 @@ pub(super) fn read_file(file: &Path, master: &str, entries: &[&str]) -> Vec<Resu
             let found = group.as_ref().and_then(|g| g.entry_by_name(title)).ok_or_else(|| format!("KeePass: no entry {} in {name}", parts.join("/")))?;
             found.get_password().map(str::to_string).ok_or_else(|| format!("KeePass: {} in {name} has no password", parts.join("/")))
         })
-        .collect()
+        .collect())
 }

@@ -1,18 +1,19 @@
 //! A connection's password read from a store of secrets the user keeps, by a reference in place of a password kept
 //! by ideae, each connection its own: the store, the vault or file, the item are the user's to choose (one a
-//! project, a space, a connection: as fine-grained as they keep them). Nothing is kept: each connecting reads it
-//! again; references read at once (an agent's query on many connections) are read together, each store asking once.
+//! project, a space, a connection: as fine-grained as they keep them). No password is kept: each connecting reads
+//! it again; references read at once (an agent's query on many connections) are read together, each store asking
+//! once (`db/password.rs`). A KeePass file may stay open a while, its master password held (`unlocked.rs`).
 //!
 //! - `op://vault/item/field`: 1Password's (`onepassword.rs`).
 //! - `kdbx:///path/to/file.kdbx#Group/Entry`: an entry of a KeePass file (`keepass.rs`).
 
 mod keepass;
 mod onepassword;
+pub mod unlocked;
 
-use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::Path;
 
-pub use keepass::Kdbx;
+pub use keepass::{Kdbx, NotOpened};
 
 /// The stores a reference can be in, by its scheme.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,38 +45,14 @@ pub fn check(reference: &str) -> Result<Store, String> {
     }
 }
 
-/// The KeePass files of these references, each once, in their order, with how many connections' passwords are read
-/// from each (one read twice counts once): whose master passwords are asked.
-pub fn kdbx_files(references: &[String]) -> Vec<(PathBuf, usize)> {
-    let kept: Vec<&str> = references.iter().filter(|r| check(r) == Ok(Store::KeePass)).map(|r| r.trim()).collect();
-    keepass::by_file(&kept)
-        .into_iter()
-        .map(|(file, of_it)| {
-            let mut entries: Vec<&str> = of_it.iter().map(|&n| kept[n]).collect();
-            entries.sort_unstable();
-            entries.dedup();
-            (file, entries.len())
-        })
-        .collect()
+/// 1Password's references (checked already), each one's value or why not: all in one call of its CLI. Blocks.
+pub fn read_onepassword(references: &[String]) -> Vec<Result<String, String>> {
+    onepassword::read(&references.iter().map(|r| r.trim()).collect::<Vec<_>>())
 }
 
-/// Reads these references, each one's value or why not: 1Password's in one call of its CLI, KeePass's a file at a
-/// time with its master password in `masters`. Blocks.
-pub fn read_all(references: &[String], masters: &HashMap<PathBuf, String>) -> Vec<Result<String, String>> {
-    let checked: Vec<Result<Store, String>> = references.iter().map(|r| check(r)).collect();
-    let of = |store: Store| -> Vec<usize> { (0..references.len()).filter(|&n| checked[n] == Ok(store)).collect() };
-    let mut read: Vec<Result<String, String>> = checked.iter().map(|c| c.clone().and(Err("Not read".to_string()))).collect();
-    let onepassword = of(Store::OnePassword);
-    let values = onepassword::read(&onepassword.iter().map(|&n| references[n].trim()).collect::<Vec<_>>());
-    for (n, value) in onepassword.into_iter().zip(values) {
-        read[n] = value;
-    }
-    let keepass = of(Store::KeePass);
-    let values = keepass::read(&keepass.iter().map(|&n| references[n].trim()).collect::<Vec<_>>(), masters);
-    for (n, value) in keepass.into_iter().zip(values) {
-        read[n] = value;
-    }
-    read
+/// These entries' passwords from a KeePass file opened once with its master password, or why it was not. Blocks.
+pub fn read_keepass(file: &Path, master: &str, entries: &[String]) -> Result<Vec<Result<String, String>>, NotOpened> {
+    keepass::read_file(file, master, &entries.iter().map(String::as_str).collect::<Vec<_>>())
 }
 
 #[cfg(all(test, unix))]

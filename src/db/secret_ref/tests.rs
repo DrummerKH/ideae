@@ -11,6 +11,7 @@ fn stand_in(dir: &Path) -> (OsString, PathBuf) {
     std::fs::create_dir_all(dir).unwrap();
     let calls = dir.join("calls");
     let _ = std::fs::remove_file(&calls);
+    let _ = std::fs::remove_file(dir.join("calls.refs"));
     let op = dir.join("op");
     std::fs::write(
         &op,
@@ -20,6 +21,8 @@ echo "$1" >> "{calls}"
 case "$1" in
 inject)
   in=$(cat)
+  printf '%s\n' "$in" | grep -o 'op://[^ ]*' | cut -d/ -f4 | tr '\n' ' ' >> "{calls}.refs"; echo >> "{calls}.refs"
+  case "$in" in *"/slow/"*) sleep 0.5;; esac
   case "$in" in *"/missing/"*) echo "[ERROR] 2026/12/18 09:00:00 could not read secret 'op://Databases/missing/password': isn't an item" >&2; exit 1;; esac
   case "$in" in *"/deny/"*) echo "[ERROR] 2026/12/18 09:00:00 authorization prompt dismissed, please try again" >&2; exit 1;; esac
   printf '%s\n' "$in" | sed -E 's#\{{\{{ op://[^/]+/([^/]+)/[^ ]+ \}}\}}#pw-\1#'
@@ -102,50 +105,83 @@ fn no_cli_is_told_how_to_get_it() {
     assert!(read[0].as_ref().is_err_and(|e| e.contains("not installed")));
 }
 
-/// Reads asked at the same moment (an agent's query on many connections) go in one call; the next moment's in
-/// another: nothing is kept.
-#[gpui_kit::test]
-fn reads_at_once_share_one_call(cx: &mut gpui_kit::TestAppContext) {
-    use std::{cell::RefCell, rc::Rc};
-    cx.executor().allow_parking();
-    let (op, log) = stand_in(&std::env::temp_dir().join(format!("ideae-op-batch-{}", std::process::id())));
-    // SAFETY: only this test reads it.
-    unsafe { std::env::set_var("IDEAE_OP", &op) };
-    let connection = |item: &str| crate::db::config::Connection { id: item.into(), name: item.into(), driver: Default::default(), host: "db".into(), port: 3306, user: "u".into(), database: None, bastion: None, ssh: None, tls: Default::default(), color: None, production: false, agents: true, mask: None, masked_columns: None, password_ref: Some(format!("op://Databases/{item}/password")) };
-    let got: Rc<RefCell<Vec<String>>> = Rc::default();
-    let ask = |cx: &mut gpui_kit::TestAppContext, items: &[&str]| {
-        cx.update(|cx| {
-            for item in items {
-                let reading = crate::db::password::read_for(&connection(item), cx);
-                let got = got.clone();
-                cx.spawn(async move |_| {
-                    let value = reading.await.ok().flatten().unwrap_or_default();
-                    got.borrow_mut().push(value);
-                })
-                .detach();
-            }
-        });
-    };
-    let wait = |cx: &mut gpui_kit::TestAppContext, n: usize| {
-        for _ in 0..500 {
-            cx.executor().advance_clock(std::time::Duration::from_millis(10));
-            cx.run_until_parked();
-            if got.borrow().len() >= n {
-                return;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
+/// What a read by reference gave, as the tests compare it.
+type Got = std::rc::Rc<std::cell::RefCell<Vec<(String, String)>>>;
+
+fn connection(id: &str, reference: String) -> crate::db::config::Connection {
+    crate::db::config::Connection { id: id.into(), name: id.into(), driver: Default::default(), host: "db".into(), port: 3306, user: "u".into(), database: None, bastion: None, ssh: None, tls: Default::default(), color: None, production: false, agents: true, mask: None, masked_columns: None, password_ref: Some(reference), keyring_left: false }
+}
+
+/// Reads `connections`' passwords at one moment, as the user (or in the background, asking nobody); each one's
+/// value, or why not, goes into `got` under its id.
+fn read_now(cx: &mut gpui_kit::TestAppContext, got: &Got, connections: &[crate::db::config::Connection], asks: crate::db::password::Asks) {
+    cx.update(|cx| {
+        for connection in connections {
+            let reading = match asks {
+                crate::db::password::Asks::User => crate::db::password::read_for(connection, cx),
+                crate::db::password::Asks::Nobody => crate::db::password::read_unasked_for(connection, cx),
+            };
+            let (got, id) = (got.clone(), connection.id.clone());
+            cx.spawn(async move |_| {
+                let value = reading.await.map_or_else(|e| e.to_string(), |v| v.unwrap_or_default());
+                got.borrow_mut().push((id, value));
+            })
+            .detach();
         }
-        panic!("waited in vain");
-    };
-    ask(cx, &["t1", "t2", "t3"]);
-    wait(cx, 3);
+    });
+}
+
+/// Runs the app until `got` has `n` answers, or `until` holds.
+fn run_until(cx: &mut gpui_kit::TestAppContext, until: impl Fn() -> bool) {
+    for _ in 0..500 {
+        cx.executor().advance_clock(std::time::Duration::from_millis(10));
+        cx.run_until_parked();
+        if until() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("waited in vain");
+}
+
+fn sorted(got: &Got) -> Vec<(String, String)> {
     let mut each = got.borrow().clone();
     each.sort();
-    assert_eq!(each, ["pw-t1", "pw-t2", "pw-t3"]);
-    assert_eq!(calls(&log), ["inject"]);
-    ask(cx, &["t1"]);
-    wait(cx, 4);
-    assert_eq!(calls(&log), ["inject", "inject"], "read again, not kept");
+    each
+}
+
+/// Reads asked at the same moment (an agent's query on many connections) go in one call; those asked while a call
+/// goes, in the next, together; one of the call going joins it. Nothing is kept: a read later calls again. A read in
+/// the background is not made: 1Password's app would ask.
+#[gpui_kit::test]
+fn reads_at_once_share_one_call(cx: &mut gpui_kit::TestAppContext) {
+    use crate::db::password::Asks;
+    cx.executor().allow_parking();
+    let (op, log) = stand_in(&std::env::temp_dir().join(format!("ideae-op-batch-{}", std::process::id())));
+    let injected = |log: &Path| calls(&log.with_extension("refs")).into_iter().map(|l| l.trim().to_string()).collect::<Vec<_>>();
+    // SAFETY: only this test reads it.
+    unsafe { std::env::set_var("IDEAE_OP", &op) };
+    let of = |item: &str| connection(item, format!("op://Databases/{item}/password"));
+    let got: Got = Default::default();
+    read_now(cx, &got, &[of("t1"), of("t2"), of("t3")], Asks::User);
+    run_until(cx, || got.borrow().len() == 3);
+    assert_eq!(sorted(&got), [("t1".into(), "pw-t1".into()), ("t2".into(), "pw-t2".into()), ("t3".into(), "pw-t3".into())]);
+    assert_eq!(calls(&log), ["inject"], "one call: one question of 1Password's");
+
+    got.borrow_mut().clear();
+    read_now(cx, &got, &[of("slow")], Asks::User);
+    run_until(cx, || calls(&log).len() == 2);
+    // While that call goes: one more of it joins it, two others wait for the next.
+    read_now(cx, &got, &[of("slow"), of("t1"), of("t2")], Asks::User);
+    run_until(cx, || got.borrow().len() == 4);
+    assert_eq!(sorted(&got), [("slow".into(), "pw-slow".into()), ("slow".into(), "pw-slow".into()), ("t1".into(), "pw-t1".into()), ("t2".into(), "pw-t2".into())]);
+    assert_eq!(injected(&log), ["t1 t2 t3", "slow", "t1 t2"], "read again, not kept; those asked meanwhile in one call");
+
+    got.borrow_mut().clear();
+    read_now(cx, &got, &[of("t1")], Asks::Nobody);
+    run_until(cx, || got.borrow().len() == 1);
+    assert!(got.borrow()[0].1.starts_with("1Password: not read"), "{:?}", got.borrow());
+    assert_eq!(calls(&log).len(), 3, "nothing asked in the background");
     unsafe { std::env::remove_var("IDEAE_OP") };
 }
 
@@ -156,7 +192,7 @@ fn reads_at_once_share_one_call(cx: &mut gpui_kit::TestAppContext) {
 fn a_real_1password_reference() {
     let Ok(reference) = std::env::var("IDEAE_LIVE_OP_REF") else { return eprintln!("IDEAE_LIVE_OP_REF not set: skipped") };
     let started = std::time::Instant::now();
-    let read = read_all(&[reference.clone(), reference.clone(), reference], &HashMap::new());
+    let read = read_onepassword(&[reference.clone(), reference.clone(), reference]);
     eprintln!("read in {:.1}s: {:?}", started.elapsed().as_secs_f32(), read.iter().map(|r| r.as_ref().map(String::len)).collect::<Vec<_>>());
     assert!(read.iter().all(|r| r.as_ref().is_ok_and(|v| !v.is_empty())), "{:?}", read.iter().map(|r| r.as_ref().err()).collect::<Vec<_>>());
 }
@@ -171,11 +207,6 @@ fn a_keepass_reference_is_a_file_and_an_entry() {
     assert!(check("kdbx://keys/db.kdbx#Entry").is_err(), "a whole path");
     assert!(check("kdbx:///keys/db.txt#Entry").is_err(), "a .kdbx file");
     assert!(check("kdbx:///keys/db.kdbx#").is_err(), "an entry named");
-    let refs = [Kdbx { file: "/a.kdbx".into(), entry: "x".into() }, Kdbx { file: "/b.kdbx".into(), entry: "y".into() }, Kdbx { file: "/a.kdbx".into(), entry: "z".into() }].map(|k| k.reference());
-    let mut asked: Vec<String> = refs.to_vec();
-    asked.push("op://v/i/f".into());
-    asked.push(refs[0].clone());
-    assert_eq!(kdbx_files(&asked), [(PathBuf::from("/a.kdbx"), 2), (PathBuf::from("/b.kdbx"), 1)], "each file once, in order, its connections counted once: its master password asked once");
 }
 
 /// A KeePass file of the tests: a root named Root, a group Team with two entries, an entry at the root; a quick
@@ -209,63 +240,116 @@ fn a_keepass_file_is_opened_once_for_its_entries() {
     let dir = std::env::temp_dir().join(format!("ideae-kdbx-{}", std::process::id()));
     let file = dir.join("team.kdbx");
     kdbx_file(&file, "m");
-    let read = read_kdbx(&file, "m", &["Team/Stage", " Team / Billing ", "Plain", "Root/Team/Stage", "Team/Nope"]);
+    let read = read_kdbx(&file, "m", &["Team/Stage", " Team / Billing ", "Plain", "Root/Team/Stage", "Team/Nope"]).unwrap();
     assert_eq!(read[..4], [Ok("s1".to_string()), Ok("w1".to_string()), Ok("p".to_string()), Ok("s1".to_string())]);
     assert!(read[4].as_ref().is_err_and(|e| e.contains("no entry Team/Nope in team.kdbx")), "{:?}", read[4]);
-    let wrong = read_kdbx(&file, "not it", &["Plain", "Team/Billing"]);
-    assert!(wrong.iter().all(|r| r.as_ref().is_err_and(|e| e.contains("master password of team.kdbx is not right"))), "{wrong:?}");
+    assert!(matches!(read_kdbx(&file, "not it", &["Plain"]), Err(NotOpened::WrongMaster(said)) if said.contains("master password of team.kdbx is not right")));
+    assert!(matches!(read_kdbx(&dir.join("gone.kdbx"), "m", &["Plain"]), Err(NotOpened::Failed(said)) if said.contains("gone.kdbx could not be opened")));
     let _ = std::fs::remove_dir_all(dir);
 }
 
-#[test]
-fn references_of_several_stores_and_files_are_read_together() {
-    let dir = std::env::temp_dir().join(format!("ideae-kdbx-all-{}", std::process::id()));
-    let (one, two) = (dir.join("one.kdbx"), dir.join("two.kdbx"));
-    kdbx_file(&one, "m1");
-    kdbx_file(&two, "m2");
-    let refs: Vec<String> = [(&one, "Team/Stage"), (&two, "Plain"), (&one, "Team/Billing")].iter().map(|(file, entry)| Kdbx { file: file.to_path_buf(), entry: entry.to_string() }.reference()).collect();
-    let masters: HashMap<PathBuf, String> = [(one.clone(), "m1".to_string())].into();
-    let read = read_all(&refs, &masters);
-    assert_eq!((&read[0], &read[2]), (&Ok("s1".to_string()), &Ok("w1".to_string())));
-    assert!(read[1].as_ref().is_err_and(|e| e.contains("master password of two.kdbx was not given")), "{:?}", read[1]);
-    let _ = std::fs::remove_dir_all(dir);
+thread_local! {
+    /// The master password questions of a test: each file's, with how many connections wait, and its answer.
+    static QUESTIONS: std::cell::RefCell<Vec<(PathBuf, std::rc::Rc<std::cell::Cell<usize>>, futures::channel::oneshot::Sender<Option<crate::db::password::Given>>)>> = Default::default();
 }
 
-/// Connections read at once from one KeePass file each get theirs: the file opened once with its master password
-/// (given here by the debug builds' stand-in for its question).
+/// The window's question, in the tests: kept for the test to answer.
+fn asked_in_test(file: PathBuf, waiting: std::rc::Rc<std::cell::Cell<usize>>, _: &mut gpui_kit::App) -> futures::channel::oneshot::Receiver<Option<crate::db::password::Given>> {
+    let (tx, rx) = futures::channel::oneshot::channel();
+    QUESTIONS.with(|q| q.borrow_mut().push((file, waiting, tx)));
+    rx
+}
+
+/// The questions of `file` open now, each with how many connections wait for it.
+fn open_questions(file: &Path) -> Vec<usize> {
+    QUESTIONS.with(|q| q.borrow().iter().filter(|(f, _, tx)| f == file && !tx.is_canceled()).map(|(_, n, _)| n.get()).collect())
+}
+
+/// Answers the question of `file`: its master password, held for `keep` minutes; none, not given.
+fn answer(file: &Path, given: Option<(&str, u32)>) {
+    let tx = QUESTIONS.with(|q| {
+        let mut q = q.borrow_mut();
+        let at = q.iter().position(|(f, _, _)| f == file).expect("a question of this file");
+        q.remove(at).2
+    });
+    let _ = tx.send(given.map(|(master, keep)| crate::db::password::Given { master: zeroize::Zeroizing::new(master.into()), keep }));
+}
+
+/// Connections read at once from one KeePass file wait for one question of its master password, and so does one
+/// read while it is asked, the background's too; given, the file stays open for its time: read again, asked nothing,
+/// in the background too. Locked: the background reads nothing, a read as the user asks again.
 #[gpui_kit::test]
-fn keepass_entries_read_at_once(cx: &mut gpui_kit::TestAppContext) {
-    use std::{cell::RefCell, rc::Rc};
+fn one_question_a_keepass_file(cx: &mut gpui_kit::TestAppContext) {
+    use crate::db::password::Asks;
     cx.executor().allow_parking();
-    let dir = std::env::temp_dir().join(format!("ideae-kdbx-batch-{}", std::process::id()));
+    crate::db::password::ask_master_with(asked_in_test);
+    let dir = std::env::temp_dir().join(format!("ideae-kdbx-one-question-{}", std::process::id()));
     let file = dir.join("tenants.kdbx");
     kdbx_file(&file, "m");
-    // SAFETY: only this test reads it.
-    unsafe { std::env::set_var("IDEAE_KDBX_MASTER", "m") };
-    let connection = |entry: &str| crate::db::config::Connection { id: entry.into(), name: entry.into(), driver: Default::default(), host: "db".into(), port: 3306, user: "u".into(), database: None, bastion: None, ssh: None, tls: Default::default(), color: None, production: false, agents: true, mask: None, masked_columns: None, password_ref: Some(Kdbx { file: file.clone(), entry: entry.into() }.reference()) };
-    let got: Rc<RefCell<Vec<(String, String)>>> = Rc::default();
-    cx.update(|cx| {
-        for entry in ["Team/Stage", "Team/Billing"] {
-            let reading = crate::db::password::read_for(&connection(entry), cx);
-            let got = got.clone();
-            cx.spawn(async move |_| {
-                let value = reading.await.map_or_else(|e| e.to_string(), |v| v.unwrap_or_default());
-                got.borrow_mut().push((entry.to_string(), value));
-            })
-            .detach();
-        }
-    });
-    for _ in 0..500 {
-        cx.executor().advance_clock(std::time::Duration::from_millis(10));
-        cx.run_until_parked();
-        if got.borrow().len() == 2 {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    let mut each = got.borrow().clone();
-    each.sort();
-    assert_eq!(each, [("Team/Billing".to_string(), "w1".to_string()), ("Team/Stage".to_string(), "s1".to_string())]);
-    unsafe { std::env::remove_var("IDEAE_KDBX_MASTER") };
+    let of = |entry: &str| connection(entry, Kdbx { file: file.clone(), entry: entry.into() }.reference());
+    let got: Got = Default::default();
+    read_now(cx, &got, &[of("Team/Stage"), of("Team/Billing")], Asks::User);
+    run_until(cx, || !open_questions(&file).is_empty());
+    assert_eq!(open_questions(&file), [2]);
+    // While it is asked: one more connection, and the background's read of one of them, wait for the same answer.
+    read_now(cx, &got, &[of("Plain")], Asks::User);
+    read_now(cx, &got, &[of("Team/Stage")], Asks::Nobody);
+    cx.run_until_parked();
+    assert_eq!(open_questions(&file), [3], "one question, never two; one read twice counts once");
+    answer(&file, Some(("m", 5)));
+    run_until(cx, || got.borrow().len() == 4);
+    assert_eq!(sorted(&got), [("Plain".into(), "p".into()), ("Team/Billing".into(), "w1".into()), ("Team/Stage".into(), "s1".into()), ("Team/Stage".into(), "s1".into())]);
+    assert!(unlocked::is_open(&file), "open for its time");
+
+    got.borrow_mut().clear();
+    read_now(cx, &got, &[of("Team/Billing")], Asks::User);
+    read_now(cx, &got, &[of("Plain")], Asks::Nobody);
+    run_until(cx, || got.borrow().len() == 2);
+    assert_eq!(sorted(&got), [("Plain".into(), "p".into()), ("Team/Billing".into(), "w1".into())]);
+    assert!(open_questions(&file).is_empty(), "open: nothing asked");
+
+    unlocked::lock(&file);
+    got.borrow_mut().clear();
+    read_now(cx, &got, &[of("Plain")], Asks::Nobody);
+    run_until(cx, || got.borrow().len() == 1);
+    assert!(got.borrow()[0].1.contains("tenants.kdbx is not open"), "{:?}", got.borrow());
+    assert!(open_questions(&file).is_empty(), "the background asks nobody");
+    read_now(cx, &got, &[of("Plain")], Asks::User);
+    run_until(cx, || !open_questions(&file).is_empty());
+    answer(&file, None);
+    run_until(cx, || got.borrow().len() == 2);
+    assert!(got.borrow()[1].1.contains("master password of tenants.kdbx was not given"), "{:?}", got.borrow());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A master password that is not right is told and not held; one given for each time is not held either: the next
+/// read asks again.
+#[gpui_kit::test]
+fn a_master_password_not_right_or_for_each_time_is_not_held(cx: &mut gpui_kit::TestAppContext) {
+    use crate::db::password::Asks;
+    cx.executor().allow_parking();
+    crate::db::password::ask_master_with(asked_in_test);
+    let dir = std::env::temp_dir().join(format!("ideae-kdbx-not-held-{}", std::process::id()));
+    let file = dir.join("team.kdbx");
+    kdbx_file(&file, "m");
+    let stage = connection("stage", Kdbx { file: file.clone(), entry: "Team/Stage".into() }.reference());
+    let got: Got = Default::default();
+    read_now(cx, &got, std::slice::from_ref(&stage), Asks::User);
+    run_until(cx, || !open_questions(&file).is_empty());
+    answer(&file, Some(("not it", 5)));
+    run_until(cx, || got.borrow().len() == 1);
+    assert!(got.borrow()[0].1.contains("master password of team.kdbx is not right"), "{:?}", got.borrow());
+    assert!(!unlocked::is_open(&file), "not held");
+
+    read_now(cx, &got, std::slice::from_ref(&stage), Asks::User);
+    run_until(cx, || !open_questions(&file).is_empty());
+    answer(&file, Some(("m", unlocked::EACH_TIME)));
+    run_until(cx, || got.borrow().len() == 2);
+    assert_eq!(got.borrow()[1].1, "s1");
+    assert!(!unlocked::is_open(&file), "asked each time: not held");
+    read_now(cx, &got, std::slice::from_ref(&stage), Asks::User);
+    run_until(cx, || !open_questions(&file).is_empty());
+    answer(&file, None);
+    run_until(cx, || got.borrow().len() == 3);
     let _ = std::fs::remove_dir_all(dir);
 }

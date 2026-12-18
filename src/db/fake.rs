@@ -343,6 +343,7 @@ mod tests {
             mask: None,
             masked_columns: None,
             password_ref: None,
+            keyring_left: false,
         };
         // Production locked: running asks nothing of the lock (the question's Run unlocks it first, `task/db_ask.rs`).
         let _one = super::super::guard::TESTS.lock().unwrap_or_else(|e| e.into_inner());
@@ -386,6 +387,7 @@ mod tests {
             mask: None,
             masked_columns: None,
             password_ref: None,
+            keyring_left: false,
         };
         assert_eq!(super::super::browse::databases(&connection, Some("secret".into())), Ok(vec!["app".to_string(), "other".to_string()]));
 
@@ -445,6 +447,7 @@ mod tests {
             mask: None,
             masked_columns: None,
             password_ref: None,
+            keyring_left: false,
         };
 
         let (session, events) = Session::start(connection.clone(), Some("secret".into()), None);

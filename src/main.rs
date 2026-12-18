@@ -281,6 +281,18 @@ impl Render for Workspace {
                                         .tooltip("Statements run on production connections until then. Click to lock now")
                                         .on_click(|_, _, cx| crate::task::lock_now(cx))
                                 }))
+                                .children(crate::db::secret_ref::unlocked::files().into_iter().map(|(file, until)| {
+                                    use crate::db::secret_ref::{Kdbx, unlocked};
+                                    Button::new(SharedString::from(format!("kdbx-open-{}", file.display())))
+                                        .xsmall()
+                                        .ghost()
+                                        .label(format!("{} open {}", Kdbx::file_name(&file), unlocked::until(until)))
+                                        .tooltip("Connections read their passwords from this KeePass file without asking: its master password is held in memory until then. Click to lock it now")
+                                        .on_click(move |_, _, cx| {
+                                            unlocked::lock(&file);
+                                            cx.refresh_windows();
+                                        })
+                                }))
                                 .children(self.render_new_build(cx).filter(|_| !presenting))
                                 .child(self.render_power_saving(cx))
                                 .when(has_task, |bar| bar.child(

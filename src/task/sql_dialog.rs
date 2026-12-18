@@ -87,6 +87,8 @@ struct Fields {
     said: Rc<RefCell<Option<(bool, String)>>>,
     /// Whether a password is kept for it, once the keyring has said.
     kept: Rc<RefCell<Option<crate::db::password::Kept>>>,
+    /// The keyring may hold its password: it was kept there, or still is since it went to a store.
+    keyring_may_hold: bool,
 }
 
 fn default_key() -> String {
@@ -148,6 +150,7 @@ impl Fields {
             agents: self.agents.get(),
             mask: self.mask.get(),
             masked_columns: own_columns(&self.masked_columns.read(cx).value()),
+            keyring_left: password_ref.is_some() && self.keyring_may_hold,
             password_ref,
         })
     }
@@ -190,6 +193,7 @@ pub fn connection_dialog(id: Option<String>, saved: Option<Saved>, window: &mut 
         },
         said: Rc::default(),
         kept: Rc::default(),
+        keyring_may_hold: e.is_some_and(|c| c.password_ref.is_none() || c.keyring_left),
     };
     if let Some(connection) = e {
         let (asking, kept) = (crate::db::password::kept(&connection.id, &connection.name, cx), fields.kept.clone());
@@ -201,8 +205,6 @@ pub fn connection_dialog(id: Option<String>, saved: Option<Saved>, window: &mut 
             .detach();
     }
     let old_name = e.map(|c| c.name.clone());
-    // Its password was in the keyring: one read from a store now leaves none there.
-    let kept_before = e.is_some_and(|c| c.password_ref.is_none());
     let was_production = e.is_some_and(|c| c.production);
     fields.password.update(cx, |i, cx| i.set_masked(true, window, cx));
     let the_id = id.clone().unwrap_or_else(config::new_id);
@@ -223,12 +225,23 @@ pub fn connection_dialog(id: Option<String>, saved: Option<Saved>, window: &mut 
                 let password = fields.password.read(cx).value().to_string();
                 let (id, name) = (connection.id.clone(), connection.name.clone());
                 let by_reference = connection.password_ref.is_some();
+                let keyring_left = connection.keyring_left;
                 config::put(connection);
                 crate::task::forget_in_panel(&id, cx);
                 window.close_dialog(cx);
                 let saved = saved.clone();
-                if by_reference && kept_before {
-                    crate::db::password::delete(&id, cx).detach();
+                // Its password of before stays in the keyring until the store gives it: read now, as Test does,
+                // while the user expects the store's question; the keyring's is deleted once it is read.
+                if keyring_left {
+                    let (reading, name) = (crate::db::password::read(&id, &name, cx), name.clone());
+                    window
+                        .spawn(cx, async move |cx| {
+                            if let Err(e) = reading.await {
+                                let said = format!("{name}: its password stays in {} until its reference is read. {}", crate::db::password::keyring_name(), crate::db::password::told(&e));
+                                let _ = cx.update(|window, cx| window.push_notification(said, cx));
+                            }
+                        })
+                        .detach();
                 }
                 // Read from the user's store each time: nothing to keep here.
                 if password.is_empty() || by_reference {
@@ -370,6 +383,8 @@ pub fn connection_dialog(id: Option<String>, saved: Option<Saved>, window: &mut 
                                 })
                         })))
                         .map(|this| {
+                            // Moved from the keyring: there until the new reference is read (on Save, or connecting).
+                            let left_behind = || if f.keyring_may_hold && f.source.get() != Source::Keychain { format!(" Until this reference is read, its password of before stays in {} too.", crate::db::password::keyring_name()) } else { String::new() };
                             let blank = || div().w(px(96.)).flex_none();
                             let hint = |text: String, warn: bool| h_flex().gap_2().child(blank()).child(div().flex_1().min_w_0().text_xs().text_color(if warn { crate::theme::signals(cx).pending } else { muted }).child(text));
                             match f.source.get() {
@@ -388,7 +403,7 @@ pub fn connection_dialog(id: Option<String>, saved: Option<Saved>, window: &mut 
                                 }
                                 Source::OnePassword => this
                                     .child(row("Reference", &f.secret))
-                                    .child(hint("In 1Password, the arrow of its password field: Copy Secret Reference. Read each time it is needed with 1Password's CLI (op); none is kept here.".into(), false)),
+                                    .child(hint(format!("In 1Password, the arrow of its password field: Copy Secret Reference. Read each time it is needed with 1Password's CLI (op); none is kept here.{}", left_behind()), false)),
                                 Source::KeePass => {
                                     let file = f.kdbx_file.clone();
                                     this.child(
@@ -405,7 +420,17 @@ pub fn connection_dialog(id: Option<String>, saved: Option<Saved>, window: &mut 
                                         })),
                                     )
                                     .child(row("Entry", &f.kdbx_entry))
-                                    .child(hint("Its groups, then its title. The file's master password is asked each time a connection needs it, once for those read together; none is kept here.".into(), false))
+                                    .child(hint(
+                                        format!(
+                                            "Its groups, then its title. The file's master password is asked when a connection needs it, once for those read together; {}{}",
+                                            match config::kdbx_minutes() {
+                                                crate::db::secret_ref::unlocked::EACH_TIME => "asked each time (Settings, Databases).".to_string(),
+                                                m => format!("the file then stays open {} (Settings, Databases).", crate::db::guard::lasts_for(m)),
+                                            },
+                                            left_behind()
+                                        ),
+                                        false,
+                                    ))
                                 }
                             }
                         })
@@ -789,25 +814,28 @@ pub fn import_dialog(window: &mut Window, cx: &mut App) {
     });
 }
 
-/// A KeePass file's master password, asked over the window for the passwords of `n` connections read from it now:
-/// given to that read alone, never kept, asked again the next time. None: not given (closed, cancelled).
-pub fn ask_master_password(file: PathBuf, n: usize, cx: &mut App) -> futures::channel::oneshot::Receiver<Option<String>> {
+/// A KeePass file's master password, asked over the window for the connections whose passwords are read from it now
+/// (`waiting`, which grows while it is asked: they all wait for this one answer). The file then stays open for the
+/// time chosen in Settings, or it is asked again the next time. None: not given (closed, cancelled).
+pub fn ask_master_password(file: PathBuf, waiting: Rc<std::cell::Cell<usize>>, cx: &mut App) -> futures::channel::oneshot::Receiver<Option<crate::db::password::Given>> {
+    use crate::db::secret_ref::unlocked;
     let (tx, rx) = futures::channel::oneshot::channel();
     let answer = Rc::new(RefCell::new(Some(tx)));
     let Some(handle) = cx.active_window().or_else(|| cx.windows().into_iter().next()) else {
         return rx;
     };
     let name = crate::db::secret_ref::Kdbx::file_name(&file);
+    let keep = config::kdbx_minutes();
+    let kept = match keep {
+        unlocked::EACH_TIME => "Asked each time it is needed, never kept.".to_string(),
+        m => format!("It then stays open {}: its master password held in memory, never written. How long: Settings, Databases.", crate::db::guard::lasts_for(m)),
+    };
     let _ = handle.update(cx, move |_, window, cx| {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("Master password"));
         input.update(cx, |i, cx| i.set_masked(true, window, cx));
         let focused = Rc::new(std::cell::Cell::new(false));
-        let told = format!(
-            "{name}: its master password, to read the password of {} from it. Asked each time it is needed, never kept.",
-            if n == 1 { "a connection".to_string() } else { format!("{n} connections") }
-        );
         window.open_dialog(cx, move |dialog, _, _| {
-            let (input, answer, focused, told) = (input.clone(), answer.clone(), focused.clone(), told.clone());
+            let (input, answer, focused, kept, name, waiting) = (input.clone(), answer.clone(), focused.clone(), kept.clone(), name.clone(), waiting.clone());
             let unlock = {
                 let (input, answer) = (input.clone(), answer.clone());
                 move |window: &mut Window, cx: &mut App| {
@@ -816,7 +844,7 @@ pub fn ask_master_password(file: PathBuf, n: usize, cx: &mut App) -> futures::ch
                         return;
                     }
                     if let Some(tx) = answer.borrow_mut().take() {
-                        let _ = tx.send(Some(master));
+                        let _ = tx.send(Some(crate::db::password::Given { master: zeroize::Zeroizing::new(master), keep }));
                     }
                     window.close_dialog(cx);
                 }
@@ -844,7 +872,9 @@ pub fn ask_master_password(file: PathBuf, n: usize, cx: &mut App) -> futures::ch
                         let input = input.clone();
                         window.defer(cx, move |window, cx| input.read(cx).focus_handle(cx).focus(window, cx));
                     }
-                    content.child(v_flex().gap_2().child(div().text_sm().child(told.clone())).child(Input::new(&input).mask_toggle()))
+                    let n = waiting.get().max(1);
+                    let told = format!("{name}: its master password, to read the password of {} from it. {kept}", if n == 1 { "a connection".to_string() } else { format!("{n} connections") });
+                    content.child(v_flex().gap_2().child(div().text_sm().child(told)).child(Input::new(&input).mask_toggle()))
                 })
                 .footer(h_flex().justify_end().child(Button::new("kdbx-unlock").primary().label("Unlock").on_click(move |_, window, cx| unlock(window, cx))))
         });

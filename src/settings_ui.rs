@@ -1166,9 +1166,45 @@ fn databases_page() -> SettingPage {
                     }),
             )
     });
+    let keepass = SettingItem::render(|_, _, cx| {
+        use crate::db::secret_ref::{Kdbx, unlocked};
+        let muted = cx.theme().muted_foreground;
+        let minutes = crate::db::config::kdbx_minutes();
+        let open = unlocked::files();
+        gpui_kit::component::v_flex()
+            .gap_2()
+            .child(div().text_xs().text_color(muted).child(
+                "A connection's password in a KeePass file is read with the file's master password, asked when a connection needs it. Given, the file stays open for a while: its master password held in memory, never written, the file read again each time. Each time: asked every time, nothing held. Manual: open until you lock it. Production's Lock locks these too; so does quitting the app.",
+            ))
+            .child(div().text_sm().child(match open.len() {
+                0 => "No file open.".to_string(),
+                _ => open.iter().map(|(file, until)| format!("{} open {}.", Kdbx::file_name(file), unlocked::until(*until))).collect::<Vec<_>>().join(" "),
+            }))
+            .child(
+                h_flex()
+                    .gap_1()
+                    .items_center()
+                    .child(div().text_sm().pr_2().child("Stays open"))
+                    .children(unlocked::MINUTES.into_iter().map(|m| {
+                        Button::new(SharedString::from(format!("kdbx-minutes-{m}"))).xsmall().ghost().label(unlocked::lasts_label(m)).selected(minutes == m).on_click(move |_, window, _| {
+                            crate::db::config::set_kdbx_minutes(m);
+                            // Asked each time from now on: nothing is held any more.
+                            if m == unlocked::EACH_TIME {
+                                unlocked::lock_all();
+                            }
+                            window.refresh();
+                        })
+                    })),
+            )
+            .child(h_flex().child(Button::new("kdbx-lock").small().outline().label("Lock now").disabled(open.is_empty()).on_click(|_, _, cx| {
+                unlocked::lock_all();
+                cx.refresh_windows();
+            })))
+    });
     SettingPage::new("Databases").default_open(true).groups([
         SettingGroup::new().title("Connections").item(list),
         SettingGroup::new().title("Production").item(production),
+        SettingGroup::new().title("KeePass").item(keepass),
         SettingGroup::new().title("SSH bastions").item(bastions),
     ])
 }

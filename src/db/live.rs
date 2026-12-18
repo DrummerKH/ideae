@@ -35,6 +35,7 @@ fn connection(driver: Driver, host: &str, user: &str, database: Option<&str>) ->
         mask: None,
         masked_columns: None,
         password_ref: None,
+        keyring_left: false,
     })
 }
 
@@ -270,6 +271,7 @@ fn direct(driver: Driver, port_env: &str, user: &str, database: Option<&str>, mo
         mask: None,
         masked_columns: None,
         password_ref: None,
+        keyring_left: false,
     })
 }
 

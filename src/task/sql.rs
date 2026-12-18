@@ -253,7 +253,8 @@ pub(super) struct SqlFile {
     _events: Task<()>,
     _export: Task<()>,
     /// The schema asked for before the file connected, once for a database.
-    /// With whether production was locked then: asked again once it is not.
+    /// With whether it could not be read then without asking (production
+    /// locked, a password that asks first): asked again once it can.
     schema_asked: Option<(String, String, bool)>,
     _schema: Task<()>,
 }
@@ -1270,7 +1271,9 @@ impl FileView {
 
     /// Typing in a file that has a database and has not connected yet: its
     /// schema is read for the completions, as kept or from the server. A
-    /// locked production connection gives only what was kept.
+    /// locked production connection gives only what was kept, and so does one
+    /// whose password would ask first (its store's question, a KeePass file
+    /// not open): nothing is asked for what the user did not do.
     pub(super) fn want_schema(&mut self, cx: &mut Context<Self>) {
         let Some(sql) = &mut self.sql else { return };
         if sql.session.is_some() || sql.schema.borrow().is_some() {
@@ -1279,21 +1282,22 @@ impl FileView {
         let (Some(id), Some(database)) = (sql.connection.clone(), sql.database.clone()) else { return };
         let asked = (id, database);
         // Per keystroke: no more than comparing names, until something is to be read.
+        let unasked = |connection: &crate::db::config::Connection| crate::db::guard::may_run(connection).is_ok() && !crate::db::password::would_ask(connection);
         if let Some((id, database, was_locked)) = &sql.schema_asked
             && (id, database) == (&asked.0, &asked.1)
-            && !(*was_locked && crate::db::guard::is_open())
+            && !(*was_locked && crate::db::config::find(id).is_some_and(|c| unasked(&c)))
         {
             return;
         }
         let Some(connection) = crate::db::config::find(&asked.0) else { return };
-        let locked = crate::db::guard::may_run(&connection).is_err();
+        let locked = !unasked(&connection);
         sql.schema_asked = Some((asked.0.clone(), asked.1.clone(), locked));
         sql._schema = cx.spawn(async move |this: WeakEntity<FileView>, cx| {
             // What was kept first: the keyring is asked only when there is nothing.
             let (id, database) = (connection.id.clone(), asked.1.clone());
             let mut read = cx.background_spawn(async move { crate::db::schema_cache::read(&id, &database).map(|(_, schema)| schema) }).await;
             if read.is_none() && crate::db::guard::may_run(&connection).is_ok() {
-                let Ok(password) = this.update(cx, |_, cx| crate::db::password::read_for(&connection, cx)) else { return };
+                let Ok(password) = this.update(cx, |_, cx| crate::db::password::read_unasked_for(&connection, cx)) else { return };
                 if let Ok(password) = password.await {
                     let database = asked.1.clone();
                     read = cx.background_spawn(crate::procs::on_thread(move || crate::db::browse::schema(&connection, password, &database))).await.ok();
