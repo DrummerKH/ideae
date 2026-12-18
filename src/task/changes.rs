@@ -948,11 +948,17 @@ impl ChangesView {
 
     /// A scope's files in the diff, with their first lines and hunks.
     pub(super) fn show_scoped(&mut self, scope: DiffScope, scoped: super::refresh::ScopeDiff, cx: &mut Context<Self>) {
-        let super::refresh::ScopeDiff { files, lines, hunks, .. } = scoped;
+        let super::refresh::ScopeDiff { files, lines, hunks, keys } = scoped;
         self.scope = scope;
         self.first_lines = lines;
         self.set_hunks(hunks, cx);
-        self.diff.update(cx, |d, cx| d.set_files(files, cx));
+        // Keyed as a refresh keys them: more of a file is read only for one whose key is known.
+        let keyed = files.into_iter().map(|file| {
+            let key = keys.get(file.path().as_ref()).copied().unwrap_or(0);
+            (file, key)
+        });
+        self.diff.update(cx, |d, cx| d.set_keyed_files(keyed, cx));
+        self.shown_keys = keys;
         cx.notify();
     }
 
