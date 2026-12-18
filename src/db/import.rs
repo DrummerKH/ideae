@@ -131,6 +131,8 @@ fn connections(sources: HashMap<String, Source>, hops: &HashMap<String, SshHop>)
                 agents: false,
                 mask: None,
                 masked_columns: None,
+                password_ref: None,
+                keyring_left: false,
             })
         })
         .collect();

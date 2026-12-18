@@ -61,7 +61,9 @@ fn relock_later(cx: &mut App) {
     .detach();
 }
 
+/// Production locked by hand, and the KeePass files left open with it.
 pub fn lock_now(cx: &mut App) {
     guard::lock();
+    crate::db::secret_ref::unlocked::lock_all();
     cx.refresh_windows();
 }

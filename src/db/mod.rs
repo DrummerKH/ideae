@@ -23,6 +23,7 @@ pub mod postgres_backend;
 pub mod redis_backend;
 pub mod schema;
 pub mod schema_cache;
+pub mod secret_ref;
 pub mod scratch;
 pub mod session;
 pub mod statement;

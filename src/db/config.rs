@@ -162,6 +162,13 @@ pub struct Connection {
     /// The columns masked whole, where not those of `mask::PERSONAL`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub masked_columns: Option<Vec<String>>,
+    /// Its password read from a store of secrets the user keeps, by this reference (`secret_ref`): none kept by ideae.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password_ref: Option<String>,
+    /// Its password of before is still in the keyring: gone once the store of `password_ref` gives it, so a
+    /// reference that is not right loses nothing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keyring_left: bool,
 }
 
 impl Connection {
@@ -194,6 +201,9 @@ struct Store {
     /// How long production stays unlocked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     production_minutes: Option<u32>,
+    /// How long a KeePass file stays open once its master password is given (`secret_ref::unlocked`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    kdbx_minutes: Option<u32>,
 }
 
 impl Store {
@@ -327,6 +337,25 @@ pub fn set_production_minutes(minutes: u32) {
     change(|s| s.production_minutes = Some(minutes));
 }
 
+/// One of the choices offered; anything else written into the file is the default.
+pub fn kdbx_minutes() -> u32 {
+    use super::secret_ref::unlocked;
+    with(|s| s.kdbx_minutes).filter(|m| unlocked::MINUTES.contains(m)).unwrap_or(unlocked::DEFAULT)
+}
+
+pub fn set_kdbx_minutes(minutes: u32) {
+    change(|s| s.kdbx_minutes = Some(minutes));
+}
+
+/// Its password of before is gone from the keyring: its store gave it.
+pub fn keyring_emptied(id: &str) {
+    change(|s| {
+        if let Some(there) = s.connections.iter_mut().find(|c| c.id == id) {
+            there.keyring_left = false;
+        }
+    });
+}
+
 pub fn bastions() -> Vec<Bastion> {
     with(|s| s.bastions.clone())
 }
@@ -453,10 +482,13 @@ mod tests {
                 agents: false,
                 mask: None,
                 masked_columns: None,
+                password_ref: None,
+                keyring_left: false,
             }],
             bastions: vec![Bastion { id: "b1".into(), name: "Main".into(), hop: SshHop { host: "bastion.example".into(), port: 22, user: "me".into(), key: Some("/keys/id".into()) } }],
             files: vec![FileChoice { path: "/work/a.sql".into(), connection: "a1".into(), database: Some("app".into()) }],
             production_minutes: None,
+            kdbx_minutes: None,
         }
     }
 

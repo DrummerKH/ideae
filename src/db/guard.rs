@@ -58,7 +58,12 @@ pub fn lasts_label(minutes: u32) -> String {
 
 /// For how long an unlock lasts, in a sentence: "for 10 minutes", "until you lock it".
 pub fn lasts() -> String {
-    match config::production_minutes() {
+    lasts_for(config::production_minutes())
+}
+
+/// For `minutes` (or [`MANUAL`]), in a sentence.
+pub fn lasts_for(minutes: u32) -> String {
+    match minutes {
         MANUAL => "until you lock it again".into(),
         60 => "for an hour".into(),
         m if m % 60 == 0 => format!("for {} hours", m / 60),
@@ -165,6 +170,8 @@ mod tests {
             agents: false,
             mask: None,
             masked_columns: None,
+            password_ref: None,
+            keyring_left: false,
         };
         lock();
         assert_eq!(may_run(&connection(true)), Err(LOCKED.into()));

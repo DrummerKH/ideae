@@ -80,6 +80,46 @@ passwords: DataGrip's own, and those added to a project in any JetBrains IDE (it
 adds the projects in a folder and under it, four levels down and 20,000 folders at
 most, for older ones.
 
+### Where a password is
+
+**Password** in a connection's form says where its password is, each connection its
+own, so how finely they are kept apart is yours (a vault or a file for a space, a
+project, production, a connection):
+
+- **Keychain** (Credential Manager, Keyring): kept by ideae in the system's keyring,
+  as above.
+- **1Password**: a secret's reference, `op://vault/item/field` (in 1Password, the
+  arrow of a field: **Copy Secret Reference**), read with 1Password's CLI, `op`, which
+  its app lets in (its settings, Developer: integrate with the CLI). One call of `op`
+  goes at a time, with every connection read at once, as an agent's query on several:
+  its app asks once for them all; those read while it goes wait for the next, together.
+- **KeePass**: a `.kdbx` file and an entry in it (its groups, then its title), read
+  with the file's master password. It is asked once for the connections read together,
+  and while it is asked, every other read of that file waits for the same answer: one
+  question a file, never two. Given, the file stays open for 10 minutes (Each time, 5,
+  10, 15, 30 minutes, 1 or 2 hours, or Manual, in Settings, Databases): its master
+  password held in memory, never written, and the file read again each time, so what
+  KeePass changed in it is seen at once. The title bar says until when it is open, and
+  a click locks it; production's Lock and quitting lock it too; time asleep counts. A
+  master password that is not right is not held. A file that also needs a key file, or
+  has no master password, is not read.
+
+A password from 1Password or KeePass is not stored by ideae: it is read from there
+each time a connection is made, and an open connection holds it only while it is
+open. One that cannot be read is told so, with the store's words.
+
+Nothing is asked for what you did not do: the schema read for completions as you type
+in a `.sql` file, before it connects, is read only if no question would come (1Password
+always asks, a KeePass file asks while it is not open); otherwise it comes once you
+connect. A question comes for Run, Test, a connection opened in the panel, an agent's
+query you run.
+
+A connection moved from the keyring to a store keeps its password in the keyring until
+the store gives it: Save reads it at once, as Test does, and asks the store's question
+then; read, the keyring's is deleted. Not read (a reference that is not right, a
+question not answered), it stays, you are told why, and it goes the first time the
+reference is read.
+
 ## Production
 
 A connection's profile is **Development** or **Production**. Production is a safety
