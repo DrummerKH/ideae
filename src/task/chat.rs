@@ -41,6 +41,11 @@ pub struct ChatView {
     /// The list's rows: an entry each, a long message in blocks, so only the
     /// blocks in view are laid out, and only the last one changes as it streams.
     rows: Vec<Row>,
+    /// Your prompts, by entry, their first line: the Structure panel's list of
+    /// the conversation, made when one comes or changes, not each frame.
+    prompts: Rc<Vec<(usize, SharedString)>>,
+    prompts_changed: bool,
+    prompt_seen: Option<usize>,
     /// Diffs being made in the background, by entry: the one made last
     /// for an entry is the one kept.
     diff_jobs: HashMap<usize, u64>,
@@ -175,6 +180,8 @@ pub enum ChatEvent {
     Drafted(String),
     /// Its plan now: each step's text and status.
     Plan(Vec<(String, String)>),
+    /// Your prompts in it changed: the Structure panel lists them.
+    Prompts,
 }
 
 impl EventEmitter<ChatEvent> for ChatView {}
@@ -234,6 +241,18 @@ impl ChatView {
         .detach();
         let list = ListState::new(0, ListAlignment::Top, px(600.));
         list.set_follow_mode(FollowMode::Tail);
+        // The prompt in view, marked in the Structure panel, told as the list is scrolled.
+        // The list is held while this runs: its rows are read from the event, not from it.
+        let me = cx.weak_entity();
+        list.set_scroll_handler(move |event, _, cx| {
+            let top = event.visible_range.start;
+            let _ = me.update(cx, |this, cx| {
+                let seen = this.prompt_at(top);
+                if std::mem::replace(&mut this.prompt_seen, seen) != seen {
+                    cx.emit(ChatEvent::Prompts);
+                }
+            });
+        });
         cx.observe(&input, |_, _, cx| cx.notify()).detach();
         let this = Self {
             id,
@@ -253,6 +272,9 @@ impl ChatView {
             plan_open: false,
             asleep: false,
             rows: Vec::new(),
+            prompts: Rc::default(),
+            prompts_changed: false,
+            prompt_seen: None,
             diff_jobs: HashMap::new(),
             diff_job: 0,
             search: None,
@@ -398,7 +420,49 @@ impl ChatView {
         if changed {
             cx.emit(ChatEvent::Changed);
         }
+        if std::mem::take(&mut self.prompts_changed) {
+            cx.emit(ChatEvent::Prompts);
+        }
         cx.notify();
+    }
+
+    /// Your prompts, by entry, their first line.
+    pub(super) fn prompts(&self) -> Rc<Vec<(usize, SharedString)>> {
+        self.prompts.clone()
+    }
+
+    /// The prompt (or any entry) `ix` at the top of the list.
+    pub(super) fn show_entry(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let row = self.rows_of(ix).start;
+        self.list.scroll_to(gpui_kit::ListOffset { item_ix: row, offset_in_item: px(0.) });
+        cx.notify();
+    }
+
+    /// The prompt whose turn is at the top of the list now, by its place in `prompts`.
+    pub(super) fn prompt_in_view(&self) -> Option<usize> {
+        self.prompt_at(self.list.logical_scroll_top().item_ix)
+    }
+
+    fn prompt_at(&self, row: usize) -> Option<usize> {
+        let entry = self.rows.get(row)?.entry;
+        self.prompts.iter().rposition(|(ix, _)| *ix <= entry)
+    }
+
+    fn make_prompts(&mut self) {
+        let prompts: Vec<(usize, SharedString)> = self
+            .thread
+            .entries
+            .iter()
+            .enumerate()
+            .filter_map(|(ix, e)| match e {
+                Entry::User { text } => Some((ix, SharedString::from(ideae_core::text::ellipsized(text.trim().lines().next().unwrap_or_default(), 200).into_owned()))),
+                _ => None,
+            })
+            .collect();
+        if *self.prompts != prompts {
+            self.prompts = Rc::new(prompts);
+            self.prompts_changed = true;
+        }
     }
 
     pub(super) fn send(&self, msg: ToHost) {
@@ -1224,11 +1288,16 @@ impl ChatView {
         let same = if same == new.len() && same == range.len() { same.saturating_sub(1) } else { same };
         self.list.splice(range.start + same..range.end, new.len() - same);
         self.rows.splice(range, new);
+        // Only when a prompt came or changed: the conversation is not gone over for each streamed word.
+        if matches!(self.thread.entries.get(ix), Some(Entry::User { .. })) || self.prompts.last().is_some_and(|(last, _)| *last >= ix) {
+            self.make_prompts();
+        }
     }
 
     fn rebuild_rows(&mut self) {
         self.rows = (0..self.thread.entries.len()).flat_map(|ix| self.make_rows(ix, &[])).collect();
         self.list.reset(self.rows.len());
+        self.make_prompts();
     }
 
     /// The files of the task a prompt mentions as `@path`: sent along as

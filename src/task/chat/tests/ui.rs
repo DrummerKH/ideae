@@ -105,3 +105,35 @@ fn files_go_back_once_confirmed(cx: &mut TestAppContext) {
     assert!(matches!(sent.as_slice(), [ToHost::Preview { ix: 0 }, ToHost::Restore { ix: 0 }]), "{sent:?}");
     assert!(view.read_with(cx, |v, _| v.restoring.is_none()));
 }
+
+/// Your prompts, listed for the Structure panel: their first lines, made
+/// again when one comes, not as an answer streams; one gone to is the one in view.
+#[gpui_kit::test]
+fn prompts_are_listed_to_go_to(cx: &mut TestAppContext) {
+    use crate::acp::thread::Op;
+    let (handle, view) = chat(cx);
+    let told = std::rc::Rc::new(std::cell::Cell::new(0));
+    cx.update(|cx| {
+        let told = told.clone();
+        cx.subscribe(&view, move |_, event: &super::ChatEvent, _| {
+            if matches!(event, super::ChatEvent::Prompts) {
+                told.set(told.get() + 1);
+            }
+        })
+        .detach();
+    });
+    let long = "An answer.\n\n".repeat(80);
+    let entries = vec![Entry::User { text: "  first\nmore of it".into() }, Entry::Agent { text: long.clone() }, Entry::User { text: "second".into() }, Entry::Agent { text: long }];
+    view.update(cx, |v, cx| v.hear(vec![ToWindow::Hello { version: crate::acp::wire::VERSION, thread: Box::new(thread(Status::Done, entries)) }], cx));
+    let firsts = |cx: &mut TestAppContext| view.read_with(cx, |v, _| v.prompts().iter().map(|(ix, text)| (*ix, text.to_string())).collect::<Vec<_>>());
+    assert_eq!(firsts(cx), vec![(0, "first".to_string()), (2, "second".to_string())]);
+    assert_eq!(told.get(), 1);
+    view.update(cx, |v, cx| v.hear(vec![ToWindow::Op { op: Op::Append { ix: 3, text: "more".into() } }], cx));
+    assert_eq!(told.get(), 1, "an answer streaming is not a prompt");
+    view.update(cx, |v, cx| v.hear(vec![ToWindow::Op { op: Op::Push { entry: Entry::User { text: "third".into() } } }], cx));
+    assert_eq!(firsts(cx).last(), Some(&(4, "third".to_string())));
+    assert_eq!(told.get(), 2);
+    view.update(cx, |v, cx| v.show_entry(2, cx));
+    cx.update_window(handle, |_, window, cx| window.render_frame(cx)).unwrap();
+    assert_eq!(view.read_with(cx, |v, _| v.prompt_in_view()), Some(1));
+}

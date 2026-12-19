@@ -1743,17 +1743,20 @@ impl TaskView {
         self.keyed = strip::PANES[which.min(strip::PANES.len() - 1)];
         self.open_panel(self.keyed, cx);
         self.side_selected = match self.keyed {
-            // Start on the declaration the cursor is in.
+            // Start on the prompt in view, or the declaration the cursor is in.
+            RightPane::Structure if self.agent_in_view().is_some() => self.chat_in_view().and_then(|(_, chat)| chat.read(cx).prompt_in_view()).unwrap_or(0),
             RightPane::Structure => at_cursor(&self.structure_items(cx), self.structure_cursor(cx)).unwrap_or(0),
             _ => 0,
         };
-        self.structure_panel.structure_select = self.keyed == RightPane::Structure && !self.structure_ready();
+        self.structure_panel.structure_select = self.keyed == RightPane::Structure && self.agent_in_view().is_none() && !self.structure_ready();
         cx.notify();
     }
 
     fn side_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let len = match self.keyed {
             RightPane::Changes => self.diffs.files.len(),
+            // Over an agent's tab: its prompts, or a plan to read.
+            RightPane::Structure if self.agent_in_view().is_some() => self.structure_prompts(cx).len(),
             RightPane::Structure => self.structure_items(cx).len(),
             RightPane::Tabs => self.listed_tabs().len(),
             RightPane::Files | RightPane::Run | RightPane::Database | RightPane::Http | RightPane::Plan => return,
@@ -1773,6 +1776,7 @@ impl TaskView {
                             self.activate(tab, window, cx);
                         }
                     }
+                    _ if self.agent_in_view().is_some() => self.go_to_prompt(ix, window, cx),
                     _ => {
                         let line = self.structure_items(cx)[ix].line;
                         if let Some((id, file)) = self.structure_target() {

@@ -420,9 +420,6 @@ impl TaskView {
                     if id == "tree-follow" && !on {
                         this.locate_in_tree(cx);
                     }
-                    if id == "changes-tree" {
-                        this.reorder_diffs(cx);
-                    }
                     cx.refresh_windows();
                 }))
                 .into_any_element()
@@ -441,11 +438,12 @@ impl TaskView {
                         .on_click(cx.listener(move |this, _, window, cx| this.stage_all(stage, window, cx)))
                         .into_any_element()
                 };
-                let tree = kept("changes-tree", "side-icons/folder-tree.svg", "As a tree of folders, here and beside a diff", !settings.0, |s, on| s.changes_flat = !on, cx);
-                // The ⋯ of the list, as the sidebar has: how it is ordered beyond tree or list.
+                // The ⋯ of the list, as the sidebar has: how it is shown. There with no changes too,
+                // so it is set before they come.
+                let as_tree = !settings.0;
                 let (tests_apart, translations_apart) = settings.5;
                 let task = cx.weak_entity();
-                let tests = Button::new("changes-view")
+                let view = Button::new("changes-view")
                     .xsmall()
                     .ghost()
                     .child(svg().path("side-icons/ellipsis.svg").size(px(14.)).text_color(muted))
@@ -481,15 +479,15 @@ impl TaskView {
                                 cx.refresh_windows();
                             })
                         };
-                        menu.item(switch(tests_apart, "Tests apart, at the end", |s, on| s.changes_tests_apart = on))
+                        menu.item(switch(as_tree, "As a tree of folders, here and beside a diff", |s, on| s.changes_flat = !on))
+                            .item(switch(tests_apart, "Tests apart, at the end", |s, on| s.changes_tests_apart = on))
                             .item(switch(translations_apart, "Translations apart, at the end", |s, on| s.changes_translations_apart = on))
                     })
                     .into_any_element();
                 match (staged, unstaged) {
-                    (0, 1..) => vec![tree, tests, all(true, cx)],
-                    (1.., 0) => vec![tree, tests, all(false, cx)],
-                    (0, 0) => Vec::new(),
-                    _ => vec![tree, tests],
+                    (0, 1..) => vec![view, all(true, cx)],
+                    (1.., 0) => vec![view, all(false, cx)],
+                    _ => vec![view],
                 }
             }
             RightPane::Files => vec![
@@ -506,6 +504,8 @@ impl TaskView {
                     }))
                     .into_any_element(),
             ],
+            // Its switches are of a file's outline.
+            RightPane::Structure if self.agent_in_view().is_some() => Vec::new(),
             RightPane::Structure => vec![
                 kept("structure-public", "side-icons/lock-open.svg", "Only what is public", settings.2, |s, on| s.structure_public = on, cx),
                 kept("structure-fields", "side-icons/variable.svg", "Fields, constants and variables too", !settings.3, |s, on| s.structure_no_fields = !on, cx),
@@ -558,6 +558,8 @@ impl TaskView {
     /// One panel: its name, what acts on it, and what it shows.
     fn render_panel(&self, pane: RightPane, cx: &mut Context<Self>) -> AnyElement {
         let name = match pane {
+            // What it shows over an agent's tab, where no file has an outline.
+            RightPane::Structure if self.agent_in_view().is_some() => if self.chat_in_view().is_some() { "STRUCTURE · PROMPTS" } else { "STRUCTURE · PLAN" }.to_string(),
             RightPane::Changes if !self.diffs.files.is_empty() => {
                 let viewed = (0..self.diffs.files.len()).filter(|&ix| self.is_viewed(ix)).count();
                 if viewed > 0 { format!("CHANGES ({}) · {viewed} viewed", self.diffs.files.len()) } else { format!("CHANGES ({})", self.diffs.files.len()) }
@@ -596,7 +598,7 @@ impl TaskView {
             RightPane::Database => panel.child(self.render_db_panel(cx)),
             RightPane::Http => panel.child(with_scrollbar(self.render_http_panel(cx), &self.http_scroll)),
             RightPane::Tabs => panel.child(with_scrollbar(self.render_tab_list(cx), &self.tabs_scroll)),
-            RightPane::Plan => panel.child(with_scrollbar(self.render_plan_panel(cx), &self.plan_scroll)),
+            RightPane::Plan => panel.child(with_scrollbar(self.render_plan_panel(&self.plan_scroll, cx), &self.plan_scroll)),
             RightPane::Files => panel.child(self.render_tree(cx)),
             RightPane::Structure => panel.child(self.render_structure(cx)),
             // A chat's files are no work to commit: it has no project.

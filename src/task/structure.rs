@@ -89,7 +89,99 @@ impl TaskView {
         *self.structure_panel.structure_job.borrow_mut() = (current, job);
     }
 
+    /// An agent's tab in view where no file is: its own if focused, else
+    /// one beside, as `file_in_view` finds a file.
+    pub(super) fn agent_in_view(&self) -> Option<usize> {
+        if self.structure_panel.structure_file.is_some() {
+            return None;
+        }
+        let agent = |id: usize| self.ix_of(id).filter(|&ix| self.tabs[ix].agent.is_some());
+        let focused = self.shown_in(self.current).and_then(agent);
+        focused.or_else(|| Pane::ALL.into_iter().filter(|&pane| pane != self.current).find_map(|pane| self.shown_in(pane).and_then(agent)))
+    }
+
+    /// The chat of the agent's tab in view: Structure lists your prompts in it.
+    pub(super) fn chat_in_view(&self) -> Option<(usize, Entity<ChatView>)> {
+        let ix = self.agent_in_view()?;
+        match &self.tabs[ix].kind {
+            TabKind::Chat(chat) => Some((ix, chat.clone())),
+            _ => None,
+        }
+    }
+
+    /// Your prompts of the chat in view, to go to.
+    pub(super) fn structure_prompts(&self, cx: &App) -> Rc<Vec<(usize, SharedString)>> {
+        self.chat_in_view().map(|(_, chat)| chat.read(cx).prompts()).unwrap_or_default()
+    }
+
+    /// The chat in view brought to the front, at prompt `n` of its list.
+    pub(super) fn go_to_prompt(&mut self, n: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((tab, chat)) = self.chat_in_view() else { return };
+        let Some(&(entry, _)) = chat.read(cx).prompts().get(n) else { return };
+        self.activate(tab, window, cx);
+        chat.update(cx, |chat, cx| chat.show_entry(entry, cx));
+        cx.notify();
+    }
+
+    /// Over an agent's tab: a chat's prompts to go to, else its plan.
+    fn render_agent_structure(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.agent_in_view()?;
+        let Some((_, chat)) = self.chat_in_view() else {
+            return Some(div().relative().flex_1().min_h_0().child(self.render_plan_panel(&self.structure_panel.plan_scroll, cx)).child(gpui_kit::component::scroll::Scrollbar::vertical(&self.structure_panel.plan_scroll)).into_any_element());
+        };
+        let (prompts, current) = {
+            let chat = chat.read(cx);
+            (chat.prompts(), chat.prompt_in_view())
+        };
+        if prompts.is_empty() {
+            return Some(div().p_3().text_sm().text_color(cx.theme().muted_foreground).child("Your prompts in this chat, to go to").into_any_element());
+        }
+        let keyboard = self.side_has_focus.get();
+        Some(
+            div()
+                .id("prompts")
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .child(
+                    uniform_list(
+                        "prompt-rows",
+                        prompts.len(),
+                        cx.processor(move |this: &mut Self, range: std::ops::Range<usize>, _, cx| {
+                            range
+                                .map(|ix| {
+                                    let text = prompts[ix].1.clone();
+                                    div()
+                                        .id(("prompt", ix))
+                                        .test_support()
+                                        .w_full()
+                                        .px_3()
+                                        .py_0p5()
+                                        .text_sm()
+                                        .truncate()
+                                        .cursor_pointer()
+                                        .when(Some(ix) == current, |d| d.bg(cx.theme().accent))
+                                        .when(keyboard && ix == this.side_selected, |d| d.border_l_2().border_color(cx.theme().primary))
+                                        .hover(|d| d.bg(cx.theme().accent))
+                                        .child(text.clone())
+                                        .on_click(cx.listener(move |this, _, window, cx| this.go_to_prompt(ix, window, cx)))
+                                        .context_menu(move |menu, _, _| menu.item(crate::copying::item("Copy", text.to_string())))
+                                })
+                                .collect::<Vec<_>>()
+                        }),
+                    )
+                    .size_full()
+                    .track_scroll(&self.structure_panel.prompts_scroll),
+                )
+                .child(gpui_kit::component::scroll::Scrollbar::vertical(&self.structure_panel.prompts_scroll))
+                .into_any_element(),
+        )
+    }
+
     pub(super) fn render_structure(&self, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(agent) = self.render_agent_structure(cx) {
+            return agent;
+        }
         let file = self.structure_panel.structure_file.and_then(|id| {
             self.tabs.iter().find_map(|t| match &t.kind {
                 TabKind::File(f) if t.id == id => Some((id, f.clone())),
@@ -232,6 +324,9 @@ pub(super) struct Panel {
     /// The panel opened before its file's outline was made: the cursor's
     /// declaration is selected when it comes.
     pub(super) structure_select: bool,
+    /// The plan where an agent's tab is in view, scrolled apart from the Plan panel's.
+    pub(super) plan_scroll: ScrollHandle,
+    pub(super) prompts_scroll: UniformListScrollHandle,
 }
 
 impl Default for Panel {
@@ -243,6 +338,8 @@ impl Default for Panel {
             structure_shown: Default::default(),
             structure_job: std::cell::RefCell::new((None, Task::ready(()))),
             structure_select: Default::default(),
+            plan_scroll: ScrollHandle::new(),
+            prompts_scroll: UniformListScrollHandle::new(),
         }
     }
 }

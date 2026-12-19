@@ -52,7 +52,7 @@ src/task/          one task, a module: what is private to it is seen by all of i
   preview.rs       a file drawn beside or instead of its text: Markdown, SVG, CSV/TSV; HTML in a Web tab
   refresh.rs       the files watched, git read in the background (`refresh_loop`), what it read applied: diffs (Diffs), files, the branch
   tabs.rs          tab kinds, which is in front, closing (one, many, a pane's) and reopening, dragging
-  structure.rs     the Structure panel: the file's outline, sorted or not, the cursor's item followed
+  structure.rs     the Structure panel: the file's outline, sorted or not, the cursor's item followed; over an agent's tab its plan, a chat's prompts to go to
   git_ui.rs        the commit box, the changed files, stashes, single changes, git actions
   branch_bar.rs    the branch line above the tabs
   branches.rs      the branches of the repository: open, compare, delete

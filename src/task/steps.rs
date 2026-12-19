@@ -603,10 +603,11 @@ impl TaskView {
     /// (each to its diff, each to review), and the reviews: what each read,
     /// its verdict, summary and the order to read the files in, and what all
     /// of them cost.
-    pub(super) fn render_plan_panel(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// `scroll` its own where it is shown: the Plan panel's, or Structure's over an agent's tab.
+    pub(super) fn render_plan_panel(&self, scroll: &ScrollHandle, cx: &mut Context<Self>) -> AnyElement {
         let muted = cx.theme().muted_foreground;
         let head = |text: String| div().px_3().pt_3().pb_1().text_xs().text_color(muted).child(text);
-        let mut panel = v_flex().id("plan-panel").size_full().overflow_y_scroll().track_scroll(&self.plan_scroll).text_sm().pb_3();
+        let mut panel = v_flex().id("plan-panel").size_full().overflow_y_scroll().track_scroll(scroll).text_sm().pb_3();
         let plan = &self.steps.plan;
         if plan.is_empty() && self.steps.done.is_empty() && self.steps.past.is_empty() && self.reviews.done.is_empty() && !self.reviewing() {
             let when = match self.review_when() {

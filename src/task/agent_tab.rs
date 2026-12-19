@@ -1308,6 +1308,8 @@ impl TaskView {
             ChatEvent::Drafted(text) => cx.emit(TaskEvent::Drafted(who, text.clone())),
             ChatEvent::Plan(plan) if who == Who::Main => this.plan_changed(plan.clone(), super::steps::PlanFrom::Kept("chat"), cx),
             ChatEvent::Plan(_) => {}
+            // The Structure panel lists them, and marks the one in view.
+            ChatEvent::Prompts => cx.notify(),
             ChatEvent::Chose { id, value } => crate::state::update_profile(&profile, |p| p.choices.insert(id.clone(), value.clone()).as_ref() != Some(value)),
             ChatEvent::Offered => {
                 let offered = chat.read(cx).thread.options.clone();
