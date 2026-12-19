@@ -52,14 +52,25 @@ type Questions = Rc<RefCell<Vec<(ClosedQuestion, Fields)>>>;
 #[derive(Default)]
 struct Search {
     query: String,
-    shows: Option<Shows>,
+    shows: Option<(Shows, Which)>,
+    /// What the words find, of any kind and state: kept while only the
+    /// switches change.
+    found: Option<Found>,
     rows: Option<Vec<Row>>,
+    /// How many rows each kind and each state would show, the rest as
+    /// chosen: a switch to none is grey.
+    counts: Option<([usize; 4], [usize; 5])>,
+    /// Which kinds the list has at all: tasks, reviews, questions.
+    present: Option<[bool; 3]>,
     hits: std::collections::HashMap<String, Option<Hit>>,
 }
 
 impl Search {
     fn forget(&mut self) {
+        self.found = None;
         self.rows = None;
+        self.counts = None;
+        self.present = None;
         self.hits.clear();
     }
 }
@@ -85,17 +96,36 @@ struct ClosedQuestion {
 }
 
 /// What the archived list shows, as last chosen.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 enum Shows {
     All,
     Tasks,
+    /// Reviews of a colleague's work (`Meta::reviewing`).
+    Reviews,
     Questions,
 }
+
+const SHOWS: [(Shows, &str); 4] = [(Shows::All, "All"), (Shows::Tasks, "Tasks"), (Shows::Reviews, "Reviews"), (Shows::Questions, "Questions")];
+
+/// Which of them by their state; not kept, the dialog opens on all.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Which {
+    All,
+    Deferred,
+    /// Archived for good, not deferred; a closed question too.
+    Done,
+    /// With commits on no remote or changes not committed.
+    NotPushed,
+    Noted,
+}
+
+const WHICH: [(Which, &str); 5] = [(Which::All, "All"), (Which::Deferred, "Deferred"), (Which::Done, "Done"), (Which::NotPushed, "Not pushed"), (Which::Noted, "With notes")];
 
 impl Shows {
     fn saved() -> Self {
         match state::with_settings(|s| s.archived_shows.clone()).as_str() {
             "tasks" => Shows::Tasks,
+            "reviews" => Shows::Reviews,
             "questions" => Shows::Questions,
             _ => Shows::All,
         }
@@ -106,6 +136,7 @@ impl Shows {
         settings.archived_shows = match self {
             Shows::All => "",
             Shows::Tasks => "tasks",
+            Shows::Reviews => "reviews",
             Shows::Questions => "questions",
         }
         .into();
@@ -120,24 +151,69 @@ enum Row {
     Question(usize),
 }
 
-/// The rows the search finds, of the kind shown: the deferred first, then
-/// archived tasks and closed questions together, the latest first.
-fn rows_of(all: &[(Archived, Fields)], asked: &[(ClosedQuestion, Fields)], shows: Shows, words: &[String]) -> Vec<Row> {
-    let tasks: Vec<usize> = match shows {
-        Shows::Questions => Vec::new(),
-        _ => (0..all.len())
-            .filter(|&i| {
-                let (item, fields) = &all[i];
-                // "deferred" finds the deferred ones.
-                let rest: Vec<String> = words.iter().filter(|w| !(item.deferred.is_some() && "deferred".contains(w.as_str()))).cloned().collect();
-                fields.matches(&rest)
-            })
-            .collect(),
+/// The archives and questions the words find, by their places, of every
+/// kind and state.
+#[derive(Clone, Default)]
+struct Found {
+    tasks: Vec<usize>,
+    questions: Vec<usize>,
+}
+
+fn found_of(all: &[(Archived, Fields)], asked: &[(ClosedQuestion, Fields)], words: &[String]) -> Found {
+    let tasks = (0..all.len())
+        .filter(|&i| {
+            let (item, fields) = &all[i];
+            // "deferred" finds the deferred ones.
+            let rest: Vec<String> = words.iter().filter(|w| !(item.deferred.is_some() && "deferred".contains(w.as_str()))).cloned().collect();
+            fields.matches(&rest)
+        })
+        .collect();
+    Found { tasks, questions: (0..asked.len()).filter(|&i| asked[i].1.matches(words)).collect() }
+}
+
+fn task_shown(item: &Archived, shows: Shows, which: Which) -> bool {
+    let kind = match shows {
+        Shows::All => true,
+        Shows::Tasks => !item.meta.reviewing,
+        Shows::Reviews => item.meta.reviewing,
+        Shows::Questions => false,
     };
-    let questions: Vec<usize> = match shows {
-        Shows::Tasks => Vec::new(),
-        _ => (0..asked.len()).filter(|&i| asked[i].1.matches(words)).collect(),
-    };
+    kind && match which {
+        Which::All => true,
+        Which::Deferred => item.deferred.is_some(),
+        Which::Done => item.deferred.is_none(),
+        Which::NotPushed => !item.meta.unpushed.is_empty() || !item.meta.uncommitted.is_empty(),
+        Which::Noted => !item.memo.trim().is_empty(),
+    }
+}
+
+fn question_shown(q: &ClosedQuestion, shows: Shows, which: Which) -> bool {
+    matches!(shows, Shows::All | Shows::Questions)
+        && match which {
+            Which::All | Which::Done => true,
+            Which::Deferred | Which::NotPushed => false,
+            Which::Noted => !q.memo.trim().is_empty(),
+        }
+}
+
+/// Which kinds the list has: tasks, reviews, questions.
+fn present_of(all: &[(Archived, Fields)], asked: &[(ClosedQuestion, Fields)]) -> [bool; 3] {
+    [all.iter().any(|(a, _)| !a.meta.reviewing), all.iter().any(|(a, _)| a.meta.reviewing), !asked.is_empty()]
+}
+
+/// How many rows each kind would show in the state chosen, and each state
+/// in the kind chosen.
+fn counts_of(all: &[(Archived, Fields)], asked: &[(ClosedQuestion, Fields)], found: &Found, shows: Shows, which: Which) -> ([usize; 4], [usize; 5]) {
+    let count = |s: Shows, w: Which| found.tasks.iter().filter(|&&i| task_shown(&all[i].0, s, w)).count() + found.questions.iter().filter(|&&i| question_shown(&asked[i].0, s, w)).count();
+    (SHOWS.map(|(s, _)| count(s, which)), WHICH.map(|(w, _)| count(shows, w)))
+}
+
+/// The rows the search finds, of the kind and state shown: the deferred
+/// first (by their day), then archived tasks and closed questions together,
+/// the latest first.
+fn rows_of(all: &[(Archived, Fields)], asked: &[(ClosedQuestion, Fields)], found: &Found, shows: Shows, which: Which) -> Vec<Row> {
+    let tasks = found.tasks.iter().copied().filter(|&i| task_shown(&all[i].0, shows, which));
+    let questions: Vec<usize> = found.questions.iter().copied().filter(|&i| question_shown(&asked[i].0, shows, which)).collect();
     let (deferred, archived): (Vec<usize>, Vec<usize>) = tasks.into_iter().partition(|&i| all[i].0.deferred.is_some());
     let mut rows: Vec<Row> = deferred.into_iter().map(Row::Task).collect();
     let (mut t, mut q) = (archived.into_iter().peekable(), questions.into_iter().peekable());
@@ -671,9 +747,10 @@ impl Workspace {
         let several = project.is_none();
         let hits: Hits = Rc::default();
         let shows = Rc::new(std::cell::Cell::new(Shows::saved()));
+        let which = Rc::new(std::cell::Cell::new(Which::All));
         window.open_dialog(cx, move |dialog, _, _| {
             let (listed, questions, query, this, focused, names, _keep) = (listed.clone(), questions.clone(), query.clone(), this.clone(), focused.clone(), names.clone(), listening.clone());
-            let (hits, shows) = (hits.clone(), shows.clone());
+            let (hits, shows, which) = (hits.clone(), shows.clone(), which.clone());
             // Enter in the search reaches the dialog: the list stays.
             dialog.title(title.clone()).w(px(720.)).on_ok(|_, _, _| false).content(move |content, window, cx| {
                 if !focused.replace(true) {
@@ -684,15 +761,33 @@ impl Workspace {
                 let typed = query.read(cx).value().to_string();
                 let words = crate::found::words(&typed);
                 let asked = questions.borrow();
-                let kind = if asked.is_empty() { Shows::Tasks } else { shows.get() };
+                let shown = listed.borrow();
+                let state = which.get();
+                // Kinds the list has: a kind chosen of none shows all.
+                let present = match shown.as_ref() {
+                    Some(all) => *hits.borrow_mut().present.get_or_insert_with(|| present_of(all, &asked)),
+                    None => [false, false, !asked.is_empty()],
+                };
+                let kind = match shows.get() {
+                    Shows::Tasks if !present[0] => Shows::All,
+                    Shows::Reviews if !present[1] => Shows::All,
+                    Shows::Questions if !present[2] => Shows::All,
+                    kind => kind,
+                };
                 {
                     let mut search = hits.borrow_mut();
-                    if search.query != typed || search.shows != Some(kind) {
-                        *search = Search { query: typed.clone(), shows: Some(kind), ..Default::default() };
+                    if search.query != typed {
+                        *search = Search { query: typed.clone(), present: search.present, ..Default::default() };
+                    }
+                    if search.shows != Some((kind, state)) {
+                        search.shows = Some((kind, state));
+                        search.rows = None;
+                        search.counts = None;
+                        search.hits.clear();
                     }
                 }
+                let mut counts = None;
                 let mut list = v_flex().id("archived-list").gap_0p5().max_h(px(460.)).overflow_y_scroll();
-                let shown = listed.borrow();
                 match shown.as_ref() {
                     _ if presenting => list = list.child(div().text_sm().text_color(muted).child("Not shown while presenting.")),
                     None => list = list.child(div().text_sm().text_color(muted).child("Reading…")),
@@ -705,19 +800,25 @@ impl Workspace {
                             .upgrade()
                             .map(|w| w.read(cx).projects.iter().flat_map(|p| &p.tasks).filter(|t| !t.archive.is_empty()).map(|t| (t.archive.clone(), (t.path.clone(), t.archive_keep))).collect())
                             .unwrap_or_default();
-                        let rows = hits.borrow_mut().rows.get_or_insert_with(|| rows_of(all, &asked, kind, &words)).clone();
+                        let rows = {
+                            let mut search = hits.borrow_mut();
+                            let found = search.found.get_or_insert_with(|| found_of(all, &asked, &words)).clone();
+                            counts = Some(*search.counts.get_or_insert_with(|| counts_of(all, &asked, &found, kind, state)));
+                            search.rows.get_or_insert_with(|| rows_of(all, &asked, &found, kind, state)).clone()
+                        };
                         // Deferred and the rest apart, when there are both.
                         let both = rows.iter().any(|r| matches!(r, Row::Task(i) if all[*i].0.deferred.is_some())) && rows.iter().any(|r| !matches!(r, Row::Task(i) if all[*i].0.deferred.is_some()));
+                        let closed = rows.iter().any(|r| matches!(r, Row::Question(_)));
                         let mut heading: Option<bool> = None;
                         for row in rows {
                             any = true;
                             let deferred_row = matches!(row, Row::Task(i) if all[i].0.deferred.is_some());
                             if both && heading != Some(deferred_row) {
                                 heading = Some(deferred_row);
-                                let label = match (deferred_row, kind) {
+                                let label = match (deferred_row, closed) {
                                     (true, _) => "Deferred: kept, back on their day",
-                                    (false, Shows::Tasks) => "Archived",
-                                    (false, _) => "Archived and closed",
+                                    (false, false) => "Archived",
+                                    (false, true) => "Archived and closed",
                                 };
                                 list = list.child(div().pt_1().px_2().text_xs().text_color(muted).child(label));
                             }
@@ -844,24 +945,46 @@ impl Workspace {
                     }
                 }
                 drop(asked);
-                let switch = (!questions.borrow().is_empty()).then(|| {
-                    use gpui_kit::component::button::ButtonGroup;
-                    let kinds = [(Shows::All, "All"), (Shows::Tasks, "Tasks"), (Shows::Questions, "Questions")];
+                drop(shown);
+                use gpui_kit::component::button::ButtonGroup;
+                // A switch whose rows would be none is grey, the one chosen aside.
+                let grey = |n: Option<usize>, chosen: bool| !chosen && n == Some(0);
+                // Kinds the list has none of are not offered.
+                let kinds: Vec<usize> = (0..SHOWS.len()).filter(|&i| i == 0 || present[i - 1]).collect();
+                let switch = (kinds.len() > 2).then(|| {
                     let shows = shows.clone();
+                    let offered = kinds.clone();
                     ButtonGroup::new("archived-shows")
                         .small()
                         .outline()
-                        .children(kinds.iter().map(|&(each, label)| Button::new(SharedString::from(format!("archived-shows-{}", label.to_lowercase()))).label(label).selected(kind == each)))
+                        .children(kinds.iter().map(|&i| {
+                            let (each, label) = SHOWS[i];
+                            Button::new(SharedString::from(format!("archived-shows-{}", label.to_lowercase()))).label(label).selected(kind == each).disabled(grey(counts.map(|c| c.0[i]), kind == each))
+                        }))
                         .on_click(move |clicked: &Vec<usize>, window, _| {
-                            if let Some(&ix) = clicked.first() {
-                                let each = kinds[ix.min(2)].0;
+                            if let Some(each) = clicked.first().and_then(|&ix| offered.get(ix)).map(|&i| SHOWS[i].0) {
                                 shows.set(each);
                                 each.save();
                                 window.refresh();
                             }
                         })
                 });
-                content.child(v_flex().gap_2().child(h_flex().gap_2().child(div().flex_1().child(Input::new(&query))).children(switch)).child(list))
+                let states = (present[0] || present[1]).then(|| {
+                    let which = which.clone();
+                    ButtonGroup::new("archived-which")
+                        .xsmall()
+                        .ghost()
+                        .children(WHICH.iter().enumerate().map(|(i, &(each, label))| {
+                            Button::new(SharedString::from(format!("archived-which-{}", label.to_lowercase().replace(' ', "-")))).label(label).selected(state == each).disabled(grey(counts.map(|c| c.1[i]), state == each))
+                        }))
+                        .on_click(move |clicked: &Vec<usize>, window, _| {
+                            if let Some(&(each, _)) = clicked.first().and_then(|&ix| WHICH.get(ix)) {
+                                which.set(each);
+                                window.refresh();
+                            }
+                        })
+                });
+                content.child(v_flex().gap_2().child(h_flex().gap_2().child(div().flex_1().child(Input::new(&query))).children(switch)).children(states).child(list))
             })
         });
     }
