@@ -270,7 +270,7 @@ with_defaults! {
         pub dark_theme: String = String::new(),
         /// A new task's prompt is sent once its agent is up, not left in the
         /// agent's input to finish.
-        pub send_new_prompt: bool = false,
+        pub send_new_prompt: bool = true,
         /// A review's task first opens with Changes on its branch in the
         /// column beside its agent; off, as a tab behind the agent's (by default).
         pub review_changes_beside: bool = false,

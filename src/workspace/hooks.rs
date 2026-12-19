@@ -136,10 +136,13 @@ impl Workspace {
                 cx.notify();
             }
             if turn_over && event.replayed.is_none() {
-                t.deliver_queued(crate::task::Who::Main, window, cx);
+                // What went out now may be review comments the agent has yet to read: looked at after the next turn.
+                let delivered = t.deliver_queued(crate::task::Who::Main, window, cx);
                 t.reload_own_pages(cx);
                 t.pick_up_results(cx);
-                t.recheck_review(cx);
+                if !delivered {
+                    t.recheck_review(cx);
+                }
                 // In view, what it did is looked at next: a review's language servers index the project now.
                 t.warm_language_servers(cx);
             }

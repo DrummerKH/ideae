@@ -325,18 +325,32 @@ impl ChangesView {
         );
     }
 
-    /// The open review comments to the agent in one message, pasted for
-    /// the user to send: new ones, and those sent before whose code is
-    /// still as it was after the agent's turn. They stay, marked sent, to
-    /// be looked at again when its turn ends ([`Self::recheck_review`]).
+    /// The open review comments to the agent in one message, sent: new
+    /// ones, and those sent before whose code is still as it was after the
+    /// agent's turn. They stay, marked sent, to be looked at again when its
+    /// turn ends ([`Self::recheck_review`]); with no agent running to take
+    /// them, as they were.
     pub(super) fn send_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let before: Vec<_> = self.review.iter().map(|c| (c.sent, c.changed)).collect();
         let Some(message) = self.review_message() else { return };
         cx.notify();
         // Once this view's own update is over: the task may show this view
         // a newer diff on the way, which reads it.
-        let task = self.task.clone();
+        let (task, this) = (self.task.clone(), cx.entity().downgrade());
         window.defer(cx, move |window, cx| {
-            let _ = task.update(cx, |t, cx| t.paste_to_agent(message, window, cx));
+            let told = task.update(cx, |t, cx| t.hand_to_agent(message, window, cx));
+            if told.is_ok_and(|t| t != Told::Not) {
+                return;
+            }
+            let _ = this.update(cx, |c, cx| {
+                if c.review.len() == before.len() {
+                    for (note, (sent, changed)) in c.review.iter_mut().zip(before) {
+                        (note.sent, note.changed) = (sent, changed);
+                    }
+                }
+                cx.notify();
+            });
+            window.push_notification(Notification::warning("Start the task's agent first: the comments stay as they were.").title("Review not sent"), cx);
         });
     }
 

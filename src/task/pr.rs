@@ -13,7 +13,7 @@ impl TaskView {
                 .ghost()
                 .disabled(self.job.busy.is_some())
                 .label(format!("PR #{}: {n} comment{} → agent", pr.number, if n == 1 { "" } else { "s" }))
-                .tooltip("Put the unresolved review threads and change requests into the agent's prompt")
+                .tooltip("Send the unresolved review threads and change requests to the agent")
                 .on_click(cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
                     this.send_pr_feedback(pr.clone(), window, cx)
@@ -36,8 +36,8 @@ impl TaskView {
                 this.job.busy = None;
                 match feedback {
                     Some(f) if f.len() > 0 => {
-                        this.paste_to_agent(f.message(&pr), window, cx);
-                        this.job.action = Some((true, format!("{} review point(s) in the agent's prompt", f.len())));
+                        let told = this.hand_to_agent(f.message(&pr), window, cx);
+                        this.job.action = Some((true, format!("{} review point(s) {}", f.len(), told.said())));
                     }
                     Some(_) => this.job.action = Some((true, "No open review comments".into())),
                     None => this.job.action = Some((false, "PR feedback: gh could not read the review".into())),

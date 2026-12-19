@@ -213,7 +213,7 @@ impl TaskView {
                         .primary()
                         .disabled(self.job.busy.is_some())
                         .label(format!("Review again ↓{}", b.behind))
-                        .tooltip("Bring in origin's new commits and put a review of what they change in the agent's input, to send as it is or edit")
+                        .tooltip("Bring in origin's new commits and ask the agent to review what they change")
                         .on_click(cx.listener(|this, _, window, cx| {
                             cx.stop_propagation();
                             this.review_again(window, cx)

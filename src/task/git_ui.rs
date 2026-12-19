@@ -1110,13 +1110,12 @@ impl TaskView {
     }
 
     /// Origin's new commits of the branch under review brought in, and the
-    /// agent's input given a review of what they change: there to send as
-    /// it is or edit, not sent.
+    /// agent asked to review what they change.
     pub(super) fn review_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.job.busy.is_some() {
             return;
         }
-        // Its review goes to the agent's input: with none running it would be
+        // Its review goes to the agent: with none running it would be
         // lost, and the commits brought in with nothing said of them.
         if self.agent_of(Who::Main).is_none_or(|a| a.launch.is_none()) {
             self.job.action = Some((false, "Review again: start the agent first".into()));
@@ -1141,7 +1140,6 @@ impl TaskView {
             let _ = this.update_in(cx, |this, window, cx| {
                 match brought {
                     Ok((old, new, has_mark)) if old != new => {
-                        this.job.action = Some((true, format!("Review again: {old}..{new}")));
                         let mut told = format!("The branch has new commits since the last review ({old}..{new}): review what they change, `git diff {old}..{new}`, as before: each finding tried before you keep it, those that hold put on their lines with report_findings. Do not push.");
                         // Your findings not yet posted or dropped: whether the new commits deal with them, not found again.
                         let open: Vec<String> = this
@@ -1159,7 +1157,8 @@ impl TaskView {
                                 open.join("\n")
                             ));
                         }
-                        this.queue_prompt(told, false, window, cx);
+                        let told = this.hand_to_agent(told, window, cx);
+                        this.job.action = Some((true, format!("Review again: {old}..{new}, {}", told.said())));
                         // Yours to read too: Changes turns to what came since, once it is read.
                         this.diffs.since_asked = true;
                         this.diffs.turn_to_since = has_mark;
@@ -1363,8 +1362,11 @@ impl TaskView {
         if !crate::state::with_settings(|s| s.conflicts_to_agent) {
             return "";
         }
-        self.paste_to_agent(request, window, cx);
-        "; the agent's prompt has a request"
+        match self.hand_to_agent(request, window, cx) {
+            Told::Now => "; the agent is asked to resolve it",
+            Told::Later => "; the agent is asked to resolve it when it is ready",
+            Told::Not => "; the agent is not running to resolve it",
+        }
     }
 
     /// Rebase onto the base; conflicts go to the agent as a request.

@@ -1160,7 +1160,11 @@ impl TaskView {
                 }
                 cx.notify()
             }
-            crate::browser::BrowserEvent::ToAgent(message) => this.paste_to_agent(message.clone(), window, cx),
+            crate::browser::BrowserEvent::ToAgent(message) => {
+                if this.hand_to_agent(message.clone(), window, cx) == Told::Not {
+                    window.push_notification(Notification::warning("Start the task's agent first.").title("Not sent to the agent"), cx);
+                }
+            }
             crate::browser::BrowserEvent::Closed => {
                 if let Some(ix) = this.tabs.iter().position(|t| matches!(&t.kind, TabKind::Browser(v) if v == view)) {
                     this.remove_tab(ix, window, cx);

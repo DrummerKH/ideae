@@ -1232,6 +1232,39 @@ impl TaskView {
         }
     }
 
+    /// What the user handed the agent whole with a button: sent, when its
+    /// turn ends if it is busy. One starting gets it once it says it is up
+    /// (left in its input, if it never says so: Enter could answer what it
+    /// asks), after a prompt already waiting for that. One not running gets
+    /// nothing: typed there, the shell would read it.
+    pub fn hand_to_agent(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) -> Told {
+        use crate::agent::AgentStatus::*;
+        if !self.takes_handed() {
+            return Told::Not;
+        }
+        if self.agent.status != Unknown {
+            return self.message_agent(text, window, cx);
+        }
+        if self.agent.pending_prompt.is_some() {
+            self.agent.queued = Some(match self.agent.queued.take() {
+                Some(waiting) => format!("{waiting}\n\n{text}"),
+                None => text,
+            });
+        } else {
+            self.queue_prompt_to(Who::Main, text, true, window, cx);
+        }
+        Told::Later
+    }
+
+    /// The task's agent is running or starting: what [`Self::hand_to_agent`] gives it gets there.
+    pub fn takes_handed(&self) -> bool {
+        self.agent.launch.is_some() && self.agent.status != crate::agent::AgentStatus::Exited && self.agent_terminal_or_chat()
+    }
+
+    fn agent_terminal_or_chat(&self) -> bool {
+        self.agent_ix(Who::Main).is_some_and(|ix| matches!(self.tabs[ix].kind, TabKind::Terminal(_) | TabKind::Chat(_)))
+    }
+
     /// An agent's terminal.
     pub(super) fn agent_terminal(&self, who: Who, cx: &App) -> Option<Entity<TerminalState>> {
         match &self.tabs[self.agent_ix(who)?].kind {
@@ -1244,11 +1277,12 @@ impl TaskView {
         self.agent.has_queued_message()
     }
 
-    /// An agent's turn ended: what waited for that goes out.
-    pub fn deliver_queued(&mut self, who: Who, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(text) = self.agent_of_mut(who).and_then(|a| a.queued.take()) {
-            self.submit_to(who, text, window, cx);
-        }
+    /// An agent's turn ended: what waited for that goes out. Whether
+    /// anything did.
+    pub fn deliver_queued(&mut self, who: Who, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(text) = self.agent_of_mut(who).and_then(|a| a.queued.take()) else { return false };
+        self.submit_to(who, text, window, cx);
+        true
     }
 }
 

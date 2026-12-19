@@ -72,7 +72,7 @@ PR, ask first: the branch is someone else's. What is pushed to a branch
 following origin's is fetched with the request's state, and the branch bar offers **Review again ↓N**: the
 new commits brought in (after a force-push, the branch moved onto them, the
 old ones not brought back) and a review of what they change (`git diff
-old..new`) put in the agent's input, to send as it is or edit, with the
+old..new`) sent to the agent (when its turn ends, if it is busy), with the
 agent's findings still in Changes: it says whether the new commits deal
 with them and reports only what is new. Changes in a
 review has **Mark reviewed**: read to here. Then **Since review (N)** shows
@@ -107,9 +107,15 @@ discussion on each line, the text as a note (Request changes said in it:
 GitLab has none) and an approval. Posted, they leave Changes and come back
 as the request's threads.
 
-A prompt written with the title waits in the agent's input for you to finish
-and send; Settings → Tasks → "Send the prompt at once" sends it once the agent
-is up.
+A prompt written with the title is sent once the agent is up; with
+Settings → Tasks → "Send the prompt at once" off, it waits in the agent's
+input for you to finish and send.
+
+What a button hands the agent whole (review comments from Changes, PR
+feedback, a conflict to resolve, Review again, what is picked on a page or its
+errors) is sent: at once, or when its turn ends if it is busy. Only an agent
+not up yet gets it in its input, for you to send. Code sent from the editor
+and a snippet stay in the input, to add your question to.
 
 Worktrees made outside the app show up as tasks too. Those an agent made for
 itself (Claude Code's subagents in `.claude/worktrees/`, a try in a temporary

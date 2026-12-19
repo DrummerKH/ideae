@@ -17,6 +17,17 @@ pub enum Told {
     Not,
 }
 
+impl Told {
+    /// Of a message handed over by a button ([`super::TaskView::hand_to_agent`]).
+    pub(crate) fn said(self) -> &'static str {
+        match self {
+            Told::Now => "sent to the agent",
+            Told::Later => "sent to the agent when it is ready",
+            Told::Not => "not sent: the agent is not running",
+        }
+    }
+}
+
 pub(crate) fn human_size(bytes: u64) -> String {
     match bytes {
         b if b >= 1 << 20 => format!("{:.1} MB", b as f64 / (1u64 << 20) as f64),
