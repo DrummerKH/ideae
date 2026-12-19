@@ -287,8 +287,10 @@ impl Workspace {
             _ => None,
         });
         // Asked by a task's agent, for it: whose, when nothing else is to say.
-        let by = q.asked_by.as_ref().map(|by| match self.projects[pi].tasks.iter().find(|o| o.path == *by) {
-            Some(o) => format!("for {}", o.label()),
+        // Another project's task: named with its project.
+        let by = q.asked_by.as_ref().map(|by| match self.find(by) {
+            Some((bi, bt)) if bi == pi => format!("for {}", self.projects[bi].tasks[bt].label()),
+            Some((bi, bt)) => format!("for {}: {}", self.projects[bi].name, self.projects[bi].tasks[bt].label()),
             None => "for an agent".to_string(),
         });
         let state = if q.unread && !asks && !works {
@@ -1186,9 +1188,11 @@ impl Workspace {
         if let Some(info) = self.groups.variant_info.get(&path).filter(|i| listed && i.files > 0) {
             details.push(format!("+{} −{}", info.additions, info.deletions));
         }
-        // Started by another task's agent: whose, where it is not listed under that task.
-        if let Some(by) = t.spawned_by.as_ref().filter(|_| in_active).and_then(|by| project.tasks.iter().find(|o| o.path == *by)) {
-            details.push(format!("↳ by {}", by.label()));
+        // Started by another task's agent: whose, where it is not listed under that task; of another project, always.
+        match t.spawned_by.as_ref().and_then(|by| self.find(by)) {
+            Some((bi, bt)) if bi != pi => details.push(format!("← {}: {}", self.projects[bi].name, self.projects[bi].tasks[bt].label())),
+            Some((bi, bt)) if in_active => details.push(format!("↳ by {}", self.projects[bi].tasks[bt].label())),
+            _ => {}
         }
         let mut clash: Option<String> = None;
         if let Some(view) = &t.live.view {
@@ -1718,5 +1722,36 @@ impl Workspace {
             });
         }
         row.test_support().context_menu(menu).into_any_element()
+    }
+}
+
+impl Workspace {
+    /// A line under a task for a task its agent started in another project:
+    /// that project and task, its agent's state; a click goes there, to its
+    /// space when it is another.
+    pub(super) fn render_elsewhere(&self, bi: usize, bt: usize, cx: &mut Context<Self>) -> AnyElement {
+        let (project, t) = (&self.projects[bi], &self.projects[bi].tasks[bt]);
+        let muted = cx.theme().muted_foreground;
+        let status = t.live.view.as_ref().and_then(|v| task::status_glyph(&v.read(cx).agent.status, cx));
+        let (glyph, color) = status.unwrap_or(("", muted));
+        let path = t.path.clone();
+        let cards = crate::style::look().cards;
+        h_flex()
+            .id(SharedString::from(format!("elsewhere-{}", path.display())))
+            .test_support()
+            .when(cards, |s| s.mx(air_inset(cx)).rounded(px(AIR_RADIUS)))
+            .pl(spx(26.))
+            .pr_3()
+            .py_0p5()
+            .gap_2()
+            .min_w_0()
+            .items_center()
+            .cursor_pointer()
+            .hover(|s| s.bg(cx.theme().accent.opacity(0.6)))
+            .child(div().flex_none().w(spx(10.)).text_xs().text_color(color).child(glyph))
+            .child(div().flex_1().min_w_0().truncate().text_size(spx(12.)).line_height(spx(17.)).child(format!("→ {}: {}", project.name, t.label())))
+            .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("A task its agent started in another project").build(window, cx))
+            .on_click(cx.listener(move |this, _, window, cx| this.go_to_task_anywhere(&path, window, cx)))
+            .into_any_element()
     }
 }

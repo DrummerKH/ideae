@@ -149,7 +149,7 @@ impl Workspace {
                     });
                 });
             }
-            "ask_agent" | "start_task" | "wait_for" | "tell_agent" | "agent_changes" => self.on_crew(request, answer, window, cx),
+            "ask_agent" | "start_task" | "wait_for" | "tell_agent" | "agent_changes" | "projects" => self.on_crew(request, answer, window, cx),
             "ticket" => self.mcp_ticket(request, answer, window, cx),
             "report_findings" => {
                 let who = crate::task::Who::of_tag(request.agent.as_deref());

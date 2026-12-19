@@ -1362,7 +1362,7 @@ fn agents_page(draft: &Draft, layers: &LayersDraft, lsp_switch: SettingItem, off
             "A task's agent can ask other agents of its project a question, which starts at once, can only read and spends your subscription's limit or tokens as any agent does, and propose tasks of their own, which you start or decline in Needs you. For agents started after a change.",
             |s| s.agents_start_agents,
             |s, v| s.agents_start_agents = v,
-        )).item(offer_rules))
+        )).item(crate::layers_ui::all_links(layers)).item(offer_rules))
         .group(crate::layers_ui::snippets_group(draft, layers, crate::layers_ui::Scope::Global))
         .group(SettingGroup::new().title("Claude Code").item(lsp_switch))
         .group(
@@ -1860,6 +1860,8 @@ impl Workspace {
             }))
         });
         let layers = self.layer_drafts();
+        // As the layers were at the opening: only what the dialog changed of them is applied.
+        let opened = layers.clone();
         // Which language servers are there takes a look on disk, and rust-analyzer a run of
         // it (rustup's stand-in may be slow to answer): asked first, off this thread.
         if std::mem::replace(&mut self.settings_opening, true) {
@@ -1875,7 +1877,7 @@ impl Workspace {
                 let at = SelectIndex { page_ix: page, group_ix: None };
                 open_layered(state::settings(), appearance, at, layers, scope, installed, window, cx, move |settings, appearance, layers, window, cx| {
                     let _ = this.update(cx, |w, cx| {
-                        w.apply_layer_drafts(layers, cx);
+                        w.apply_layer_drafts(layers, &opened, cx);
                         w.apply_settings(settings, cx);
                         w.offer_agent_hooks(window, cx);
                         if appearance != w.appearance {

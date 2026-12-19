@@ -26,6 +26,19 @@ pub struct CrewRecord {
     pub title: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub prompt: String,
+    /// Started by a question's agent of the task (its tag, `q-3`); none, by the task's own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+    /// A proposal's project, another than its asker's (its path); whether it is not linked yet; whether it is a
+    /// question to that project's agent (`prompt` the question, `context` asked with its asker's conversation).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project: Option<PathBuf>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub link: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub question: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub context: bool,
 }
 
 /// A task's link: a ticket, its pull or merge request, or any address

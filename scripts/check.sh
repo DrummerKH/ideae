@@ -36,6 +36,7 @@ cargo test -- --ignored \
   two_agents \
   a_question_beside \
   agents_start_agents \
+  agents_work_across_projects \
   agents_start_subagents \
   a_ticket_task_is_named \
   a_task_being_made \

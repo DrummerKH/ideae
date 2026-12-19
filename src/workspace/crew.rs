@@ -5,9 +5,12 @@
 //! `wait_for`, as long as it likes, in calls of a few minutes each; a
 //! task's work it reads with `agent_changes`.
 //!
-//! None of them starts agents of its own: not a question's agent, not the
-//! agent of a task an agent started. Their ids are kept in the state, the
-//! latest hundred: an agent resumed after a restart can still wait for them.
+//! A question's agent of the task proposes tasks too, under the task, and
+//! reaches only those it started: it shares the task's folder and token, and
+//! is told apart by its tag. None of them starts agents of its own: not a
+//! question an agent asked, not the agent of a task an agent started. Their
+//! ids are kept in the state, the latest hundred: an agent resumed after a
+//! restart can still wait for them.
 
 use super::*;
 use std::collections::HashMap;
@@ -27,15 +30,49 @@ enum Child {
     Asking,
     Question { main: PathBuf, n: u32 },
     /// Waiting for the user to allow it, in Needs you.
-    Proposed { title: String, prompt: String },
+    Proposed(Proposal),
     Task(PathBuf),
     Declined,
     /// It could not be started: why.
     Failed(String),
 }
 
+/// A task an agent proposes, or a question to the agent of a project not
+/// linked with its own: what waits for the user to allow it.
+#[derive(Clone, PartialEq, Default)]
+struct Proposal {
+    title: String,
+    /// What its agent is told: the task's prompt, or the question.
+    prompt: String,
+    /// The project it is for, by its path; none, the asking task's own.
+    project: Option<PathBuf>,
+    /// That project not linked with the asking one: allowed, linked too, unless only this once.
+    link: bool,
+    /// A question to that project's agent, asked with its asker's conversation when `context`; else a task.
+    question: bool,
+    context: bool,
+}
+
+/// What the user answered a proposal.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Allow {
+    No,
+    Once,
+    /// Its project linked with the asking one too.
+    AndLink,
+}
+
+/// Where an agent's `ask_agent` or `start_task` goes: its own project, a linked one, or one to link first.
+enum Target {
+    Here(usize),
+    Linked(usize),
+    Unlinked(usize),
+}
+
 struct Started {
     parent: PathBuf,
+    /// A question's agent of `parent` that started it (its tag); none, the task's own.
+    by: Option<String>,
     child: Child,
     /// When it was last told something: what it says after that is its
     /// answer. None when known from the state, after a restart: what it said
@@ -47,6 +84,8 @@ struct Started {
 pub struct Crew {
     next: u32,
     started: HashMap<u32, Started>,
+    /// Projects a task's agent named that the user would not link, by name: not asked again.
+    refused: std::collections::HashSet<(PathBuf, String)>,
 }
 
 /// What one started is at, as `wait_for` tells it.
@@ -56,14 +95,29 @@ enum Now {
 }
 
 impl Workspace {
-    /// `ask_agent`, its id given (by the store; none: the window's own).
+    /// `ask_agent` of project `pi`'s agent, its id given (by the store; none: the window's own).
     #[allow(clippy::too_many_arguments)]
-    fn ask_for_crew(&mut self, parent: PathBuf, question: String, with_context: bool, given: Option<u32>, answer: async_channel::Sender<Answer>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((pi, _)) = self.find(&parent) else {
+    fn ask_for_crew(&mut self, parent: PathBuf, pi: usize, question: String, with_context: bool, given: Option<u32>, answer: async_channel::Sender<Answer>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.find(&parent).is_none() {
             let _ = answer.try_send(Answer::error("This task is not open in ideae now."));
             return;
+        }
+        let id = self.crew.add(parent.clone(), None, Child::Asking, given);
+        self.begin_question(id, parent, pi, question, with_context, window, cx);
+        let _ = answer.try_send(Answer::ok(format!("Asked, as id {id}. wait_for with id {id} gives its answer.")));
+    }
+
+    /// The question of id `id` asked of project `pi`'s agent, beside its main
+    /// thread; one of another project's told whose agent asks it.
+    #[allow(clippy::too_many_arguments)]
+    fn begin_question(&mut self, id: u32, parent: PathBuf, pi: usize, question: String, with_context: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(started) = self.crew.started.get_mut(&id) {
+            started.child = Child::Asking;
+        }
+        let question = match self.find(&parent) {
+            Some((own, ti)) if own != pi => format!("Asked by the agent of the task «{}» in the project {}:\n\n{question}", self.projects[own].tasks[ti].label(), self.projects[own].name),
+            _ => question,
         };
-        let id = self.crew.add(parent.clone(), Child::Asking, given);
         let by = parent.clone();
         let then: questions::AskedThen = Box::new(move |this, main, n, _, cx| {
             if let Some(q) = n.and_then(|n| this.entry_mut(main).and_then(|e| e.questions.iter_mut().find(|q| q.id == n))) {
@@ -81,7 +135,36 @@ impl Workspace {
         let from = with_context.then_some(parent.as_path());
         self.ask_for_agent(pi, question, from, then, window, cx);
         self.save_later(cx);
-        let _ = answer.try_send(Answer::ok(format!("Asked, as id {id}. wait_for with id {id} gives its answer.")));
+    }
+
+    /// Where an agent of the task at `parent` means by `project`: none, its own.
+    fn target(&self, parent: &Path, project: Option<&str>) -> Result<Target, String> {
+        let (pi, _) = self.find(parent).ok_or("This task is not open in ideae now.")?;
+        let Some(name) = project else { return Ok(Target::Here(pi)) };
+        if self.projects[pi].name.to_lowercase() == name.to_lowercase() {
+            return Ok(Target::Here(pi));
+        }
+        // One that is not and one the user would not link are told alike: which projects there are is not told by it.
+        let not_open = format!("No project called {name} is open to you: projects lists those that are, and the user can link another.");
+        let several = || format!("Several projects are called {name}: the user links the one meant (Settings → the project → Linked projects).");
+        let named = self.named(pi, name);
+        // A linked one of the name wherever it is, before one of its space that is not.
+        let linked: Vec<usize> = named.iter().copied().filter(|&b| self.is_linked(pi, b)).collect();
+        match linked.as_slice() {
+            [b] => return Ok(Target::Linked(*b)),
+            [] => {}
+            _ => return Err(several()),
+        }
+        if self.crew.refused.contains(&(parent.to_path_buf(), name.to_lowercase())) {
+            return Err(not_open);
+        }
+        let space = &self.projects[pi].space;
+        let near: Vec<usize> = named.iter().copied().filter(|&b| space.is_some() && &self.projects[b].space == space).collect();
+        match if near.is_empty() { named.as_slice() } else { near.as_slice() } {
+            [] => Err(not_open),
+            [b] => Ok(Target::Unlinked(*b)),
+            _ => Err(several()),
+        }
     }
 
     /// `ask_agent`, `start_task`, `wait_for`, `tell_agent`, for the task whose
@@ -98,36 +181,73 @@ impl Workspace {
             return reply(Answer::error("The user has not allowed agents to start other agents (ideae: Settings → Agents)."));
         }
         // A question's agent shares its folder, and so its token, with the main thread's:
-        // what that one started is not its to wait for, tell or read.
-        if request.agent.is_some() {
-            return reply(Answer::error("A question's agent cannot start other agents, nor use those another started."));
-        }
+        // told apart by its tag, it reaches only what it started.
+        let by = request.agent.clone();
+        let mine = |s: &Started| s.parent == parent && s.by == by;
         match request.tool.as_str() {
+            "ask_agent" if by.is_some() => reply(Answer::error("A question's agent cannot ask other agents; start_task proposes a task to the user.")),
             "ask_agent" => {
                 let Some(question) = text("question") else { return reply(Answer::error("No question given.")) };
                 if let Err(why) = self.may_start(&request, cx) {
                     return reply(Answer::error(why));
                 }
-                if self.find(&parent).is_none() {
-                    return reply(Answer::error("This task is not open in ideae now."));
-                }
+                let target = match self.target(&parent, text("project").as_deref()) {
+                    Ok(target) => target,
+                    Err(why) => return reply(Answer::error(why)),
+                };
                 let with_context = request.args.get("with_my_context").and_then(serde_json::Value::as_bool).unwrap_or(false);
+                // By its path across the wait: the list may change meanwhile.
+                let (linked, there) = match target {
+                    Target::Here(pi) | Target::Linked(pi) => (true, self.projects[pi].path.clone()),
+                    Target::Unlinked(pi) => (false, self.projects[pi].path.clone()),
+                };
+                // A conversation is carried between folders of one machine, not to another.
+                if with_context && !same_machine(&parent, &there) {
+                    return reply(Answer::error("with_my_context reaches no project on another machine: ask without it, and put in the question what its agent needs to know."));
+                }
                 // Its id the machine's store's (another window's agents ask too), given off the UI thread.
                 cx.spawn_in(window, async move |this, cx| {
                     let given = cx.background_spawn(async { crate::machine::reserve(None) }).await;
-                    let _ = this.update_in(cx, |this, window, cx| this.ask_for_crew(parent, question, with_context, given, answer, window, cx));
+                    let _ = this.update_in(cx, |this, window, cx| match this.project_at(&there) {
+                        None => {
+                            let _ = answer.try_send(Answer::error("That project is no longer open in ideae."));
+                        }
+                        Some(pi) if linked => this.ask_for_crew(parent, pi, question, with_context, given, answer, window, cx),
+                        Some(pi) => {
+                            let (name, path) = (this.projects[pi].name.clone(), this.projects[pi].path.clone());
+                            let proposal = Proposal { title: format!("Ask the agent of {name}"), prompt: question, project: Some(path), link: true, question: true, context: with_context };
+                            let id = this.crew.add(parent.clone(), None, Child::Proposed(proposal), given);
+                            this.tell_proposals(&parent, window, cx);
+                            this.propose_task(&parent, &format!("a question to the agent of {name}"), window, cx);
+                            this.save_later(cx);
+                            let _ = answer.try_send(Answer::ok(format!(
+                                "{name} is not linked with this project: the user is asked to let you ask, as id {id}. wait_for with id {id} tells whether it was allowed, and then its answer."
+                            )));
+                        }
+                    });
                 })
                 .detach();
             }
+            "projects" => match self.may_reach(&request) {
+                Ok(()) => self.on_projects(request, answer, window, cx),
+                Err(why) => reply(Answer::error(why)),
+            },
             "start_task" => {
                 let (Some(title), Some(prompt)) = (text("title"), text("prompt")) else { return reply(Answer::error("A title and a prompt are needed.")) };
                 if let Err(why) = self.may_start(&request, cx) {
                     return reply(Answer::error(why));
                 }
+                let (project, link) = match self.target(&parent, text("project").as_deref()) {
+                    Ok(Target::Here(_)) => (None, false),
+                    Ok(Target::Linked(pi)) => (Some(self.projects[pi].path.clone()), false),
+                    Ok(Target::Unlinked(pi)) => (Some(self.projects[pi].path.clone()), true),
+                    Err(why) => return reply(Answer::error(why)),
+                };
                 cx.spawn_in(window, async move |this, cx| {
                     let given = cx.background_spawn(async { crate::machine::reserve(None) }).await;
                     let _ = this.update_in(cx, |this, window, cx| {
-                        let id = this.crew.add(parent.clone(), Child::Proposed { title: title.clone(), prompt }, given);
+                        let proposal = Proposal { title: title.clone(), prompt, project, link, ..Default::default() };
+                        let id = this.crew.add(parent.clone(), by, Child::Proposed(proposal), given);
                         this.tell_proposals(&parent, window, cx);
                         this.propose_task(&parent, &title, window, cx);
                         this.save_later(cx);
@@ -139,7 +259,7 @@ impl Workspace {
                 .detach();
             }
             "wait_for" => {
-                let Some(id) = id.filter(|id| self.crew.started.get(id).is_some_and(|s| s.parent == parent)) else {
+                let Some(id) = id.filter(|id| self.crew.started.get(id).is_some_and(mine)) else {
                     return reply(Answer::error("No agent of that id was started by this task's agent."));
                 };
                 let seconds = request.args.get("timeout_seconds").and_then(serde_json::Value::as_u64).unwrap_or(WAIT).clamp(1, WAIT_MOST);
@@ -166,7 +286,7 @@ impl Workspace {
                 .detach();
             }
             "agent_changes" => {
-                let Some(started) = id.and_then(|id| self.crew.started.get(&id)).filter(|s| s.parent == parent) else {
+                let Some(started) = id.and_then(|id| self.crew.started.get(&id)).filter(|s| mine(s)) else {
                     return reply(Answer::error("No agent of that id was started by this task's agent."));
                 };
                 let Child::Task(path) = started.child.clone() else {
@@ -185,7 +305,7 @@ impl Workspace {
             }
             "tell_agent" => {
                 let Some(message) = text("message") else { return reply(Answer::error("No message given.")) };
-                let Some(started) = id.and_then(|id| self.crew.started.get(&id)).filter(|s| s.parent == parent) else {
+                let Some(started) = id.and_then(|id| self.crew.started.get(&id)).filter(|s| mine(s)) else {
                     return reply(Answer::error("No agent of that id was started by this task's agent."));
                 };
                 let told = match started.child.clone() {
@@ -214,7 +334,7 @@ impl Workspace {
                             }
                         })
                     }),
-                    Child::Asking | Child::Proposed { .. } => return reply(Answer::error("It has not started yet: wait_for first.")),
+                    Child::Asking | Child::Proposed(_) => return reply(Answer::error("It has not started yet: wait_for first.")),
                     Child::Declined => return reply(Answer::error("The user declined it.")),
                     Child::Failed(why) => return reply(Answer::error(why)),
                 };
@@ -232,20 +352,30 @@ impl Workspace {
         }
     }
 
-    /// Only a task's own agent, not one an agent started, and not too many
-    /// at work at once.
+    /// Only a task's own agent or one of its questions the user asked, not
+    /// one an agent started, and not too many at work at once.
     fn may_start(&self, request: &Request, cx: &App) -> Result<(), String> {
-        if request.agent.is_some() {
-            return Err("A question's agent cannot start other agents.".into());
-        }
-        let (pi, ti) = self.find(&request.root).ok_or("This task is not open in ideae now.")?;
-        if self.projects[pi].tasks[ti].spawned_by.is_some() {
-            return Err("An agent started by another agent cannot start more.".into());
-        }
+        self.may_reach(request)?;
         let ids: Vec<u32> = self.crew.started.iter().filter(|(_, s)| s.parent == request.root).map(|(id, _)| *id).collect();
         let busy = ids.into_iter().filter(|id| matches!(self.child_now(*id, cx), Some(Now::Busy(_)))).count();
         if busy >= MOST {
             return Err(format!("{MOST} agents you started are at work already: wait for them first."));
+        }
+        Ok(())
+    }
+
+    /// Only a task's own agent or one of its questions the user asked, not one an agent started.
+    fn may_reach(&self, request: &Request) -> Result<(), String> {
+        let (pi, ti) = self.find(&request.root).ok_or("This task is not open in ideae now.")?;
+        let entry = &self.projects[pi].tasks[ti];
+        if entry.spawned_by.is_some() {
+            return Err("An agent started by another agent cannot start more.".into());
+        }
+        if let Some(tag) = &request.agent {
+            let question = entry.questions.iter().find(|q| Some(q.id) == question_of(tag)).ok_or("This question is not open in ideae now.")?;
+            if question.asked_by.is_some() {
+                return Err("An agent started by another agent cannot start more.".into());
+            }
         }
         Ok(())
     }
@@ -262,7 +392,21 @@ impl Workspace {
     /// there as in the list; one answered or gone taken away. A task out of view has its agent's tab put in front.
     pub(super) fn tell_proposals(&self, root: &Path, window: &mut Window, cx: &mut Context<Self>) {
         let Some(view) = self.entry(root).and_then(|t| t.live.view.clone()) else { return };
-        let proposals: Vec<(u32, String, String)> = self.proposals().into_iter().filter(|p| p.1 == root).map(|(id, _, title, prompt)| (id, title, prompt)).collect();
+        // Each with the name of the project it is for, when another than its asker's.
+        let mut proposals: Vec<(u32, Proposal, Option<String>)> = self
+            .crew
+            .started
+            .iter()
+            .filter(|(_, s)| s.parent == root)
+            .filter_map(|(id, s)| match &s.child {
+                Child::Proposed(p) => Some((*id, p.clone(), p.project.as_ref().map(|path| self.projects.iter().find(|b| &b.path == path).map_or_else(|| path.display().to_string(), |b| b.name.clone())))),
+                _ => None,
+            })
+            .collect();
+        proposals.sort_by_key(|p| p.0);
+        // Over the tab of the agent that proposed it: a question's, or the task's own.
+        let by: HashMap<u32, Who> = proposals.iter().map(|(id, _, _)| (*id, self.crew.started.get(id).and_then(|s| s.by.as_deref()).and_then(question_of).map_or(Who::Main, Who::Question))).collect();
+        let who_of = move |id: u32| by.get(&id).copied().unwrap_or(Who::Main);
         let in_view = self.active.as_deref() == Some(root);
         let ws = cx.weak_entity();
         view.update(cx, |t, cx| {
@@ -272,18 +416,17 @@ impl Workspace {
                     t.take_tab_ask(&there, cx);
                 }
             }
-            let new = proposals.iter().zip(&keys).filter(|(_, key)| !t.tab_ask_keys(key).contains(key)).count();
-            for ((id, title, prompt), key) in proposals.into_iter().zip(keys) {
+            let new: Option<u32> = proposals.iter().zip(&keys).find(|(_, key)| !t.tab_ask_keys(key).contains(key)).map(|(p, _)| p.0);
+            for ((id, proposal, project), key) in proposals.into_iter().zip(keys) {
                 if t.tab_ask_keys(&key).contains(&key) {
                     continue;
                 }
                 let ws = ws.clone();
-                let (title, prompt): (SharedString, SharedString) = (title.into(), prompt.into());
-                let draw = Rc::new(move |_: &crate::task::TaskView, cx: &mut Context<crate::task::TaskView>| proposal_card(id, &title, &prompt, ws.clone(), cx));
-                t.put_tab_ask(crate::task::TabAsk { key, who: crate::task::Who::Main, draw }, cx);
+                let draw = Rc::new(move |_: &crate::task::TaskView, cx: &mut Context<crate::task::TaskView>| proposal_card(id, &proposal, project.as_deref(), ws.clone(), cx));
+                t.put_tab_ask(crate::task::TabAsk { key, who: who_of(id), draw }, cx);
             }
-            if new > 0 && !in_view {
-                t.front_for_ask(crate::task::Who::Main, window, cx);
+            if let Some(id) = new.filter(|_| !in_view) {
+                t.front_for_ask(who_of(id), window, cx);
             }
         });
     }
@@ -309,15 +452,20 @@ impl Workspace {
         }
     }
 
-    /// Tasks proposed by agents, waiting for an answer: id, whose agent,
-    /// title, prompt.
+    /// Tasks proposed by agents, and questions to the agents of projects not
+    /// linked yet, waiting for an answer: id, whose agent, title (with its
+    /// project's name, another's), prompt.
     pub(crate) fn proposals(&self) -> Vec<(u32, PathBuf, String, String)> {
         let mut all: Vec<_> = self
             .crew
             .started
             .iter()
             .filter_map(|(id, s)| match &s.child {
-                Child::Proposed { title, prompt } => Some((*id, s.parent.clone(), title.clone(), prompt.clone())),
+                Child::Proposed(p) => {
+                    let there = p.project.as_ref().filter(|_| !p.question).and_then(|path| self.projects.iter().find(|b| &b.path == path));
+                    let title = there.map_or_else(|| p.title.clone(), |b| format!("{}: {}", b.name, p.title));
+                    Some((*id, s.parent.clone(), title, p.prompt.clone()))
+                }
                 _ => None,
             })
             .collect();
@@ -325,23 +473,67 @@ impl Workspace {
         all
     }
 
-    /// Allowed, the task is made out of view, its agent sent the prompt.
+    /// Allowed, the task is made out of view, its agent sent the prompt; or
+    /// the question asked. Start in a list allows it this once.
     pub(crate) fn answer_proposal(&mut self, id: u32, allowed: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.answer_proposal_as(id, if allowed { Allow::Once } else { Allow::No }, window, cx);
+    }
+
+    /// As [`Self::answer_proposal`]; `AndLink`, its project is linked with the asking one too.
+    pub(crate) fn answer_proposal_as(&mut self, id: u32, allow: Allow, window: &mut Window, cx: &mut Context<Self>) {
         let Some(started) = self.crew.started.get(&id) else { return };
-        let Child::Proposed { title, prompt } = started.child.clone() else { return };
+        let Child::Proposed(p) = started.child.clone() else { return };
         let parent = started.parent.clone();
-        let made = allowed.then(|| self.find(&parent).map(|(pi, _)| pi)).flatten().and_then(|pi| {
-            let before = self.projects[pi].tasks.len();
-            // Sent: its agent's task, nobody to press Enter.
-            self.made_aside = true;
-            self.create_worktree_task(pi, title, prompt, vec![String::new()], Vec::new(), true, Vec::new(), window, cx);
-            self.made_aside = false;
-            let entry = self.projects[pi].tasks.get_mut(before)?;
-            entry.spawned_by = Some(parent.clone());
-            Some(entry.path.clone())
-        });
+        let asker = self.find(&parent).map(|(pi, _)| pi);
+        let there = match &p.project {
+            Some(path) => self.projects.iter().position(|b| &b.path == path),
+            None => asker,
+        };
+        if allow == Allow::No && p.link {
+            // Not asked again for this task, by that name.
+            if let Some(bi) = there {
+                self.crew.refused.insert((parent.clone(), self.projects[bi].name.to_lowercase()));
+            }
+        }
+        if let (Allow::AndLink, Some(a), Some(b)) = (allow, asker, there) {
+            self.link_projects(a, b, cx);
+        }
+        let child = match (allow, there) {
+            (Allow::No, _) => Child::Declined,
+            (_, None) => Child::Failed("Its project is gone from ideae.".into()),
+            (_, Some(pi)) if p.question => {
+                self.begin_question(id, parent.clone(), pi, p.prompt, p.context, window, cx);
+                self.tell_proposals(&parent, window, cx);
+                cx.notify();
+                return;
+            }
+            (_, Some(pi)) => {
+                // Another project's: told whose agent asked for it, which follows its work.
+                let prompt = match self.find(&parent) {
+                    Some((own, ti)) if own != pi => format!(
+                        "The agent of the task «{}» in the project {} asked for this task and follows your work: what you say at the end of a turn goes to it.\n\n{}",
+                        self.projects[own].tasks[ti].label(),
+                        self.projects[own].name,
+                        p.prompt
+                    ),
+                    _ => p.prompt,
+                };
+                let before = self.projects[pi].tasks.len();
+                // Sent: its agent's task, nobody to press Enter.
+                self.made_aside = true;
+                self.create_worktree_task(pi, p.title, prompt, vec![String::new()], Vec::new(), true, Vec::new(), window, cx);
+                self.made_aside = false;
+                match self.projects[pi].tasks.get_mut(before) {
+                    Some(entry) => {
+                        entry.spawned_by = Some(parent.clone());
+                        Child::Task(entry.path.clone())
+                    }
+                    None => Child::Declined,
+                }
+            }
+        };
         if let Some(started) = self.crew.started.get_mut(&id) {
-            started.child = made.map_or(Child::Declined, Child::Task);
+            started.child = child;
             started.told = Some(std::time::Instant::now());
         }
         self.tell_proposals(&parent, window, cx);
@@ -399,7 +591,7 @@ impl Workspace {
         let started = self.crew.started.get(&id)?;
         Some(match started.child.clone() {
             Child::Asking => Now::Busy("being set up".into()),
-            Child::Proposed { .. } => Now::Busy("waiting for the user to allow it".into()),
+            Child::Proposed(_) => Now::Busy("waiting for the user to allow it".into()),
             Child::Declined => Now::Over("The user declined it.".into()),
             Child::Failed(why) => Now::Over(why),
             Child::Question { main, n } => {
@@ -439,11 +631,21 @@ impl Crew {
             .started
             .iter()
             .filter_map(|(&id, s)| {
-                let record = state::CrewRecord { id, parent: s.parent.clone(), ..Default::default() };
+                let record = state::CrewRecord { id, parent: s.parent.clone(), by: s.by.clone(), ..Default::default() };
                 Some(match &s.child {
                     Child::Asking | Child::Failed(_) => return None,
                     Child::Question { main, n } => state::CrewRecord { kind: "question".into(), path: Some(main.clone()), n: *n, ..record },
-                    Child::Proposed { title, prompt } => state::CrewRecord { kind: "proposed".into(), title: title.clone(), prompt: prompt.clone(), ..record },
+                    // Another project's, or a question: a kind an older build sharing the store skips, not one it would start here.
+                    Child::Proposed(p) => state::CrewRecord {
+                        kind: if p.project.is_some() || p.question { "proposed_in" } else { "proposed" }.into(),
+                        title: p.title.clone(),
+                        prompt: p.prompt.clone(),
+                        project: p.project.clone(),
+                        link: p.link,
+                        question: p.question,
+                        context: p.context,
+                        ..record
+                    },
                     Child::Task(path) => state::CrewRecord { kind: "task".into(), path: Some(path.clone()), ..record },
                     Child::Declined => state::CrewRecord { kind: "declined".into(), ..record },
                 })
@@ -461,22 +663,22 @@ impl Crew {
             let child = match (r.kind.as_str(), &r.path) {
                 ("question", Some(main)) => Child::Question { main: main.clone(), n: r.n },
                 ("task", Some(path)) => Child::Task(path.clone()),
-                ("proposed", _) => Child::Proposed { title: r.title.clone(), prompt: r.prompt.clone() },
+                ("proposed" | "proposed_in", _) => Child::Proposed(Proposal { title: r.title.clone(), prompt: r.prompt.clone(), project: r.project.clone(), link: r.link, question: r.question, context: r.context }),
                 ("declined", _) => Child::Declined,
                 _ => continue,
             };
-            crew.started.insert(r.id, Started { parent: r.parent.clone(), child, told: None });
+            crew.started.insert(r.id, Started { parent: r.parent.clone(), by: r.by.clone(), child, told: None });
             crew.next = crew.next.max(r.id);
         }
         crew
     }
 
     /// `given`: its id, by the machine's store; none, the next of this window's.
-    fn add(&mut self, parent: PathBuf, child: Child, given: Option<u32>) -> u32 {
+    fn add(&mut self, parent: PathBuf, by: Option<String>, child: Child, given: Option<u32>) -> u32 {
         // Ids go on from the highest kept, never given twice.
         let id = given.filter(|id| !self.started.contains_key(id)).unwrap_or(self.next + 1);
         self.next = self.next.max(id);
-        self.started.insert(id, Started { parent, child, told: Some(std::time::Instant::now()) });
+        self.started.insert(id, Started { parent, by, child, told: Some(std::time::Instant::now()) });
         id
     }
 
@@ -494,13 +696,18 @@ impl Crew {
             if changed_here(&id) {
                 continue;
             }
-            let same = self.started.get(&id).is_some_and(|m| m.parent == started.parent && m.child == started.child);
+            let same = self.started.get(&id).is_some_and(|m| m.parent == started.parent && m.by == started.by && m.child == started.child);
             if !same {
                 self.started.insert(id, started);
             }
         }
         self.next = self.next.max(theirs.next);
     }
+}
+
+/// The question a tag names (`q-3`, as [`Who::tag`] gives it).
+pub(super) fn question_of(tag: &str) -> Option<u32> {
+    tag.strip_prefix("q-")?.parse().ok()
 }
 
 /// A task's commits since it left `base`, its diff against that point
@@ -554,21 +761,43 @@ mod tests;
 /// The keys of proposals among the questions over a tab: `proposal-` and its id.
 const PROPOSAL: &str = "proposal-";
 
-/// A proposal over its agent's tab: what the new task is to be, Start or Decline.
-fn proposal_card(id: u32, title: &SharedString, prompt: &SharedString, ws: WeakEntity<Workspace>, cx: &App) -> AnyElement {
+/// A proposal over its agent's tab: what the new task is to be, or the
+/// question to another project's agent; Start or Decline, and for a project
+/// not linked yet, whether to link it or allow this once.
+fn proposal_card(id: u32, p: &Proposal, project: Option<&str>, ws: WeakEntity<Workspace>, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let (muted, mono, code_ground) = (theme.muted_foreground, theme.mono_font_family.clone(), theme.muted);
-    let answer = move |allowed: bool| {
+    let answer = move |allow: Allow| {
         let ws = ws.clone();
         move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-            let _ = ws.update(cx, |w, cx| w.answer_proposal(id, allowed, window, cx));
+            let _ = ws.update(cx, |w, cx| w.answer_proposal_as(id, allow, window, cx));
         }
     };
+    let heading = match (project, p.question, p.link) {
+        (Some(name), true, _) => format!("The agent asks to ask the agent of {name}, a project not linked with this one"),
+        (Some(name), false, true) => format!("The agent proposes a task in {name}, a project not linked with this one"),
+        (Some(name), false, false) => format!("The agent proposes a task in {name}"),
+        (None, _, _) => "The agent proposes a task of its own".to_string(),
+    };
+    let told = match (p.question, p.link) {
+        (true, _) => "Asked beside that project's main thread, its agent only reads, and its answer goes to this agent. Linked, both ways, agents of either ask the other's and propose tasks there from now on.",
+        (false, true) => "Started, it is a task of that project: a new worktree and branch from its base, with an agent told this, whose answers go to this agent. Linked, both ways, agents of either ask the other's and propose tasks there from now on.",
+        (false, false) => "Started, it is a task of its own: a new worktree and branch from the base, with an agent told this.",
+    };
+    let (once, linked) = if p.question { ("Only this question", "Link and ask") } else { ("Only this one", "Link and start") };
+    let buttons = h_flex()
+        .gap_2()
+        .child(Button::new(("proposal-card-decline", id)).small().label("Decline").on_click(answer(Allow::No)))
+        .when(p.link, |row| {
+            row.child(Button::new(("proposal-card-once", id)).small().label(once).on_click(answer(Allow::Once)))
+                .child(Button::new(("proposal-card-link", id)).small().primary().label(linked).on_click(answer(Allow::AndLink)))
+        })
+        .when(!p.link, |row| row.child(Button::new(("proposal-card-start", id)).small().primary().label("Start").on_click(answer(Allow::Once))));
     v_flex()
         .id(("proposal-card", id))
         .gap_2()
-        .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("The agent proposes a task of its own"))
-        .child(div().text_sm().child(title.clone()))
+        .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(heading))
+        .when(!p.question, |card| card.child(div().text_sm().child(p.title.clone())))
         .child(
             div()
                 .id(("proposal-prompt", id))
@@ -580,15 +809,13 @@ fn proposal_card(id: u32, title: &SharedString, prompt: &SharedString, ws: WeakE
                 .font_family(mono)
                 .text_sm()
                 .whitespace_normal()
-                .child(crate::copying::text(("proposal-prompt-text", id), prompt.clone())),
+                .child(crate::copying::text(("proposal-prompt-text", id), SharedString::from(p.prompt.clone()))),
         )
-        .child(
-            h_flex()
-                .gap_2()
-                .items_end()
-                .child(div().flex_1().min_w_0().text_xs().text_color(muted).child("Started, it is a task of its own: a new worktree and branch from the base, with an agent told this."))
-                .child(Button::new(("proposal-card-decline", id)).small().label("Decline").on_click(answer(false)))
-                .child(Button::new(("proposal-card-start", id)).small().primary().label("Start").on_click(answer(true))),
-        )
+        .child(h_flex().gap_2().items_end().child(div().flex_1().min_w_0().text_xs().text_color(muted).child(told)).child(buttons))
         .into_any_element()
+}
+
+/// Whether two paths are of one machine: both here, or both of one host.
+pub(super) fn same_machine(a: &Path, b: &Path) -> bool {
+    crate::hosts::split(a).map(|(host, _)| host) == crate::hosts::split(b).map(|(host, _)| host)
 }

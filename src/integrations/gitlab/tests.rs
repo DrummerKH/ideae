@@ -124,14 +124,11 @@ fn a_trace_without_its_sections() {
 #[cfg(unix)]
 #[test]
 fn a_stand_in_glab_is_asked() {
-    use std::os::unix::fs::PermissionsExt as _;
     let dir = std::env::temp_dir().join(format!("ideae-glab-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let script = dir.join("glab");
     // The endpoint is the sixth word: api --hostname H --method M ENDPOINT.
-    std::fs::write(
-        &script,
-        r#"#!/bin/sh
+    crate::testing::script(&script, r#"#!/bin/sh
 case "$6" in
   graphql) echo '{"data":{"project":{"mergeRequests":{"nodes":[{"iid":"9","webUrl":"https://gitlab.example.com/g/s/a/-/merge_requests/9","state":"opened","draft":false,"sourceBranch":"fix","headPipeline":{"status":"SUCCESS"},"discussions":{"nodes":[]}}]}}}}' ;;
   *pipelines\?ref=*) echo '[{"id":77,"status":"failed","web_url":"https://gitlab.example.com/g/s/a/-/pipelines/77"}]' ;;
@@ -140,9 +137,7 @@ case "$6" in
   *) echo "404 Not Found" >&2; exit 1 ;;
 esac
 "#,
-    )
-    .unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let gl = GitLab { program: script.display().to_string(), host: "gitlab.example.com".into(), path: "g/s/a".into() };
     let root = Path::new("/nowhere");
     let prs = gl.prs_for_branches(root, &["fix".into(), "other".into(), String::new()]).unwrap();
@@ -159,13 +154,10 @@ esac
 #[cfg(unix)]
 #[test]
 fn a_review_is_posted_on_a_merge_request() {
-    use std::os::unix::fs::PermissionsExt as _;
     let dir = crate::testing::fresh("glab-review");
     let script = dir.join("glab");
     let log = dir.join("calls");
-    std::fs::write(
-        &script,
-        format!(
+    crate::testing::script(&script, format!(
             r#"#!/bin/sh
 body=""
 case " $* " in *" --input - "*) body=$(cat) ;; esac
@@ -177,9 +169,7 @@ esac
 "#,
             log.display()
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let gl = GitLab { program: script.display().to_string(), host: "gitlab.example.com".into(), path: "g/a".into() };
     let (root, pr) = (Path::new("/nowhere"), Pr {
         number: 9,
@@ -224,12 +214,9 @@ esac
 #[cfg(unix)]
 #[test]
 fn a_review_failed_part_way_tells_what_was_posted() {
-    use std::os::unix::fs::PermissionsExt as _;
     let dir = crate::testing::fresh("glab-part");
     let (script, log) = (dir.join("glab"), dir.join("calls"));
-    std::fs::write(
-        &script,
-        format!(
+    crate::testing::script(&script, format!(
             r#"#!/bin/sh
 body=""
 case " $* " in *" --input - "*) body=$(cat) ;; esac
@@ -239,9 +226,7 @@ echo '{{}}'
 "#,
             log.display()
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let gl = GitLab { program: script.display().to_string(), host: "gitlab.example.com".into(), path: "g/a".into() };
     let pr = Pr { number: 9, url: "https://gitlab.example.com/g/a/-/merge_requests/9".into(), state: crate::pr::PrState::Open, failed: Default::default(), checks: Checks::None, open_feedback: 0, open_threads: 0, review: crate::pr::Review::Waiting, conflicts: false, target: "main".into() };
     let refs = super::super::ReviewRefs { base: "b".into(), start: "s".into(), head: "h".into() };
@@ -263,14 +248,11 @@ echo '{{}}'
 #[cfg(unix)]
 #[test]
 fn an_older_gitlab_is_asked_without_the_review_fields() {
-    use std::os::unix::fs::PermissionsExt as _;
     let dir = std::env::temp_dir().join(format!("ideae-glab-old-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let (script, asked) = (dir.join("glab"), dir.join("asked"));
     // The host is the third word, the query the eighth: api --hostname H --method M graphql -f query=…
-    std::fs::write(
-        &script,
-        format!(
+    crate::testing::script(&script, format!(
             r#"#!/bin/sh
 echo "$3 $8" >> '{}'
 case "$3 $8" in
@@ -281,9 +263,7 @@ esac
 "#,
             asked.display()
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     // A test on another thread that forks while the script is written holds it open for writing until its child
     // runs its own program: run before then, it is busy (ETXTBSY). Tried until it runs; its line is of no host.
     for _ in 0..200 {

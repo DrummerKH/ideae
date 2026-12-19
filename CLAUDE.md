@@ -30,6 +30,7 @@ src/workspace/automation.rs  a project's setup, teardown and check, the trust it
 src/workspace/agents_ui.rs choosing agents: the picker, a project's agent, Continue with another agent
 src/workspace/db_ui.rs     an agent's database tools through the MCP server: the connections open to agents, a query checked and handed to its task, the user told
 src/workspace/crew.rs      agents a task's agent starts through the MCP server: a question beside the main thread, a task the user allows (asked over its agent's tab too); waiting for what they say
+src/workspace/linked.rs    projects linked for their agents (by name both ways, or all of a space): asked of the user when an agent first asks (`projects`) or names one, kept in each project's layer; another project's tasks under their asker
 src/workspace/children.rs  subagents of a task's agents (Claude Code's `Agent` tool): heard by their hooks, read from their files, a row under their agent while they work or until its next prompt; an agent's turn that ends with some in the background is not over
 src/workspace/questions.rs questions asked aside: an agent of their own beside the main thread's (`Who::Question`), their rows, closing and asking again
 src/workspace/insights.rs  Insights read in the background (on the tab's opening, new ones counted hourly), their actions, events noted
@@ -230,7 +231,7 @@ scripts/           Xvfb driver for UI checks, ui-scale-traits.py (in check.sh), 
 - Variants have an end-to-end test on a real repository with real terminals, `#[ignore]` too: `cargo test -- --ignored two_variants` after changing them.
 - So do agent profiles (two agents, session ids, guessed status, carrying a task on): `cargo test -- --ignored two_agents` after changing agents/ or how an agent is started.
 - And questions asked aside (their agent, its reports apart from the task's, the main thread's session kept): `cargo test -- --ignored a_question_beside` after changing questions or how a task's agents are told apart.
-- And agents started by agents (a question, a task the user allows, waiting for their answers): `cargo test -- --ignored agents_start_agents` after changing crew.rs or the MCP server's tools.
+- And agents started by agents (a question, a task the user allows, waiting for their answers): `cargo test -- --ignored agents_start_agents` after changing crew.rs or the MCP server's tools; `agents_work_across_projects` after changing linked.rs or what an agent reaches of another project (projects asked for and linked, a task and a question there, a name refused).
 - And subagents (their rows, their tab, an agent waiting for those in the background): `cargo test -- --ignored agents_start_subagents` after changing children.rs, child.rs or the hooks of subagents.
 - And a task being made: `cargo test -- --ignored a_task_being_made` after changing pending.rs or how a task is made (in view at once, its draft, a pause in typing, not taken from the task you went to).
 - And a task made from a ticket's key alone, named after its agent's first turn (its title, not its branch): `cargo test -- --ignored a_ticket_task_is_named` after changing how a new task's title comes about.

@@ -16,7 +16,6 @@ use ideae_core::status::{Sub, Waiting};
 fn agents_start_subagents(cx: &mut gpui_kit::TestAppContext) {
     use crate::agents::Profile;
     use gpui_kit::{AppContext as _, Bounds, Point, WindowBounds, WindowOptions, px, size};
-    use std::os::unix::fs::PermissionsExt as _;
     let _one = crate::workspace::variants::tests::ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
     cx.executor().allow_parking();
     let dir = std::env::temp_dir().join(format!("ideae-subagents-{}", std::process::id()));
@@ -25,8 +24,7 @@ fn agents_start_subagents(cx: &mut gpui_kit::TestAppContext) {
     assert!(std::process::Command::new("sh").arg("-ec").arg("git init -q -b main repo; cd repo; git config user.email t@t; git config user.name t; echo one > f.txt; git add f.txt; git commit -qm base").current_dir(&dir).status().unwrap().success());
     let repo = dir.join("repo").canonicalize().unwrap();
     let claude = dir.join("bin").join("claude");
-    std::fs::write(&claude, "#!/bin/sh\n[ \"$1\" = -p ] && exit 0\nexec cat > /dev/null\n").unwrap();
-    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::testing::script(&claude, "#!/bin/sh\n[ \"$1\" = -p ] && exit 0\nexec cat > /dev/null\n");
     // SAFETY: set before anything of the app reads them.
     unsafe {
         std::env::set_var("IDEAE_STATE", dir.join("state.json"));

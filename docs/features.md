@@ -538,14 +538,48 @@ and wait for what they say; off, it is not shown those tools at all:
   `agent_changes` gives a task's commits and diff since it left the base, to
   review or take over its work.
 
-Only a task's own agent starts others, four at work at once at most: not a
-question's agent, not the agent of a task another agent started. A proposed
+A task's own agent starts others, four at work at once at most. A question's
+agent you asked proposes tasks too (`start_task`, not `ask_agent`): they go
+under its task, and it alone waits for them, tells them and reads their work.
+A question an agent asked starts none, nor does the agent of a task another
+agent started. A proposed
 task waits in Needs you (Start / Decline) and is told of, nothing comes over
 what you do; a started one is listed under the task whose agent asked, and
 Pause or Archive of that task asks whether its tasks go too. Questions an
 agent asks are its to read: they are not unread for you, their row says
 whose, and only one that asks you something notifies. The ids are kept in
 the state (the latest hundred).
+
+### Other projects
+
+An app and its server, say: a task's agent can work with another project
+too, once you link the two. Its agent is shown only the projects linked with
+its own, by name and what each project's **About, for agents** says (its own
+settings, or the team's `.ideae.toml`), never their paths.
+
+- `projects`: which it may work with. The first time a project's agent asks,
+  you are asked over its tab: tick the projects of its space (all of them, in
+  none), link the whole space, or keep them apart. Kept apart, it is not asked
+  again; Ask again in the project's settings.
+- `ask_agent` and `start_task` take `project`: a linked one's name. A question
+  there starts beside its main thread at once; a task there is asked of you as
+  any, made in that project (its worktree, its branch, its base), its agent
+  told whose agent asked for it. It is listed in its own project with "← app:
+  the task", and the task whose agent asked has a line "→ server: the task"
+  under it, a click away even in another space; `wait_for`, `tell_agent` and
+  `agent_changes` reach it as any. A question asked with the asker's
+  conversation (`with_my_context`) goes to a project of the same machine
+  only.
+- A project not linked that you named to the agent ("make a task in abc for
+  this"): its card asks Link and start (or Link and ask), Only this one, or
+  Decline. Declined, that name is not asked again for the task, and the agent
+  is told of it as of a project that is not there.
+
+A link holds both ways: agents of either ask the other's agents (whose answers
+read its code) and propose tasks there. Settings → a project → Linked projects
+lists them, Unlink, Link with…; a space's **Projects work together** links all
+of its projects, those added later too; Settings → Agents lists every link. A
+project removed from the list takes its links with it.
 
 ## Subagents
 

@@ -300,6 +300,19 @@ layered! {
     closes: String = "refs".to_string(),
         "Ticket in a pull request", "What a request's description says of its tickets: fixes (the tracker may close them when it is merged), refs, or none. Asked each time; this is the first choice.",
         [Global, Space, Team, Project];
+    /// Both of a pair hold each other's key: written so, read as linked when either does.
+    linked: Vec<String> = Vec::new(),
+        "Linked projects", "Projects this one works with: their agents and this one's ask each other's agents and propose tasks there, each task asked of you.",
+        [Project];
+    linked_declined: bool = false,
+        "Other projects kept from agents", "An agent here asked which other projects it may work with, and you kept them apart: it is not asked again. One named to it can still be asked for.",
+        [Project];
+    space_linked: bool = false,
+        "Projects work together", "Every project of this space, those added later too, is linked with the others: their agents ask each other's agents and propose tasks there, each task asked of you.",
+        [Space];
+    about: String = String::new(),
+        "About, for agents", "What agents of linked projects are told of this one when they ask which they may work with: what it is, what is where.",
+        [Team, Project];
 }
 
 /// What applies to a project: its values and where each came from, and
@@ -605,6 +618,75 @@ pub fn new_space_id(taken: &[&str]) -> String {
         let id = format!("s{:08x}", seed as u32);
         if !taken.contains(&id.as_str()) {
             return id;
+        }
+    }
+}
+
+/// A layer after an edit of it as it was (`opened`) into `draft`: the fields
+/// the edit changed from the draft, the others as the layer is `now`, which
+/// may have changed meanwhile (a link made from an agent's card).
+pub fn merged(now: &Overrides, opened: &Overrides, draft: &Overrides) -> Overrides {
+    use serde_json::{Map, Value};
+    let as_map = |o: &Overrides| match serde_json::to_value(o) {
+        Ok(Value::Object(m)) => m,
+        _ => Map::new(),
+    };
+    let (mut out, opened_map, draft_map) = (as_map(now), as_map(opened), as_map(draft));
+    let keys: std::collections::BTreeSet<&String> = opened_map.keys().chain(draft_map.keys()).collect();
+    for key in keys {
+        if opened_map.get(key) != draft_map.get(key) {
+            match draft_map.get(key) {
+                Some(value) => out.insert(key.clone(), value.clone()),
+                None => out.remove(key),
+            };
+        }
+    }
+    serde_json::from_value(Value::Object(out)).unwrap_or_else(|_| draft.clone())
+}
+
+/// How two projects are linked for their agents.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Linked {
+    /// Linked by name: either holds the other's key.
+    Pair,
+    /// Both are in a space that links all of its projects.
+    Space,
+}
+
+/// A project as links read it: its key (its path), its space's id, its own layer.
+pub type LinkSide<'a> = (&'a str, Option<&'a str>, &'a Overrides);
+
+/// Whether `a` and `b` are linked, and how; `space_links` says whether a space (by id) links all of its projects.
+pub fn linked(a: LinkSide, b: LinkSide, space_links: impl Fn(&str) -> bool) -> Option<Linked> {
+    let names = |o: &Overrides, key: &str| o.linked.as_ref().is_some_and(|l| l.iter().any(|k| k == key));
+    if a.0 != b.0 && (names(a.2, b.0) || names(b.2, a.0)) {
+        return Some(Linked::Pair);
+    }
+    match (a.1, b.1) {
+        (Some(x), Some(y)) if x == y && a.0 != b.0 && space_links(x) => Some(Linked::Space),
+        _ => None,
+    }
+}
+
+/// `a` (key `a_key`) and `b` linked both ways; neither keeps other projects from its agents any more.
+pub fn link(a: &mut Overrides, a_key: &str, b: &mut Overrides, b_key: &str) {
+    for (own, other) in [(a, b_key), (b, a_key)] {
+        let list = own.linked.get_or_insert_with(Vec::new);
+        if !list.iter().any(|k| k == other) {
+            list.push(other.to_string());
+        }
+        own.linked_declined = None;
+    }
+}
+
+/// Their link by name undone, both ways; a space's is the space's.
+pub fn unlink(a: &mut Overrides, a_key: &str, b: &mut Overrides, b_key: &str) {
+    for (own, other) in [(a, b_key), (b, a_key)] {
+        if let Some(list) = own.linked.as_mut() {
+            list.retain(|k| k != other);
+            if list.is_empty() {
+                own.linked = None;
+            }
         }
     }
 }

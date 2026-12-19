@@ -46,6 +46,7 @@ mod tickets_ui;
 pub mod present;
 pub mod questions;
 mod crew;
+mod linked;
 mod db_ui;
 pub mod side;
 pub mod spaces;
@@ -106,6 +107,8 @@ pub struct Workspace {
     restoring: Vec<PathBuf>,
     /// Agents tasks' agents started (crew.rs).
     crew: crew::Crew,
+    /// What agents asked of the user about other projects (linked.rs).
+    link_asks: linked::Asks,
     /// The machine's store this window opened (crate::machine): its saves go to that one alone.
     store: u64,
     pub(crate) hosts: hosts_ui::Hosts,

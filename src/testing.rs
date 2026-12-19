@@ -19,6 +19,25 @@ pub fn sh(dir: &Path, script: &str) {
     assert!(std::process::Command::new("bash").arg("-ec").arg(script).current_dir(dir).status().unwrap().success(), "{script}");
 }
 
+/// An executable script for a test, written by `sh`, not by this process: a
+/// file this process held open to write would be held by every process
+/// another test forks meanwhile (until it execs), and running it then fails
+/// as busy (ETXTBSY), now and then.
+#[cfg(unix)]
+pub fn script(path: &Path, body: impl AsRef<[u8]>) {
+    use std::io::Write as _;
+    let mut child = std::process::Command::new("sh")
+        .arg("-c")
+        .arg("cat > \"$1\" && chmod 755 \"$1\"")
+        .arg("sh")
+        .arg(path)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(body.as_ref()).unwrap();
+    assert!(child.wait().unwrap().success(), "{}", path.display());
+}
+
 /// `repo` in `dir`, on `main`, with a name and an address to commit as
 /// (the app commits there too), then `then` run in it.
 #[cfg_attr(not(unix), allow(dead_code))]

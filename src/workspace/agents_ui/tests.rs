@@ -28,7 +28,6 @@ fn two_agents_in_two_variants_and_one_carried_on(cx: &mut gpui_kit::TestAppConte
     use crate::agent::{AgentStatus, HookEvent};
     use crate::agents::{Kind, Profile};
     use gpui_kit::{AppContext as _, Bounds, Point, WindowBounds, WindowOptions, px, size};
-    use std::os::unix::fs::PermissionsExt as _;
     let _one = crate::workspace::variants::tests::ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
     cx.executor().allow_parking();
     let dir = std::env::temp_dir().join(format!("ideae-agents-{}", std::process::id()));
@@ -38,8 +37,7 @@ fn two_agents_in_two_variants_and_one_carried_on(cx: &mut gpui_kit::TestAppConte
     let repo = dir.join("repo").canonicalize().unwrap();
     let script = |name: &str, body: &str| {
         let path = dir.join("bin").join(name);
-        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::testing::script(&path, format!("#!/bin/sh\n{body}\n"));
         path
     };
     // Claude Code's stand-in: how it was started, then it waits.

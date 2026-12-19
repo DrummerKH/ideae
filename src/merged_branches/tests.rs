@@ -114,11 +114,7 @@ fn deletes_from_a_local_origin() {
     }
     git(&repo, &["fetch", "-q", "origin"]);
     git(&root.join("origin.git"), &["branch", "-D", "gone"]);
-    std::fs::write(root.join("origin.git/hooks/update"), "#!/bin/sh\n[ \"$1\" = refs/heads/kept ] && exit 1\nexit 0\n").unwrap();
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(root.join("origin.git/hooks/update"), std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    crate::testing::script(&root.join("origin.git/hooks/update"), "#!/bin/sh\n[ \"$1\" = refs/heads/kept ] && exit 1\nexit 0\n");
     let done = delete(&repo, &["done".into(), "gone".into(), "kept".into()]);
     assert_eq!(done.deleted, ["gone", "done"]);
     assert_eq!(done.failed.iter().map(|(b, _)| b.as_str()).collect::<Vec<_>>(), ["kept"]);

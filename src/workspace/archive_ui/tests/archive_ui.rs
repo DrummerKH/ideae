@@ -19,7 +19,7 @@ use super::Choice;
 use crate::state::{ProjectState, State};
 use crate::workspace::Workspace;
 use gpui_kit::{AppContext as _, Bounds, Point, TestAppContext, WindowBounds, WindowOptions, px, size};
-use std::{os::unix::fs::PermissionsExt as _, path::Path, time::Duration};
+use std::{path::Path, time::Duration};
 
 /// A task whose agent (a stand-in for Claude Code that keeps a
 /// transcript where Claude Code would) left a commit on no remote and a
@@ -48,9 +48,7 @@ fn an_archived_task_comes_back_with_its_conversation(cx: &mut TestAppContext) {
     // Claude Code's stand-in: how it was started, a transcript under
     // its session's id where Claude Code keeps it, then what it is told.
     let claude = dir.join("bin/claude");
-    std::fs::write(
-        &claude,
-        r#"#!/bin/sh
+    crate::testing::script(&claude, r#"#!/bin/sh
 name=$(basename "$PWD")
 echo "$@" >> "$OUT/$name.args"
 id=""; prev=""
@@ -59,10 +57,7 @@ d="$CLAUDE_CONFIG_DIR/projects/$(printf %s "$PWD" | sed 's/[^A-Za-z0-9]/-/g')"
 mkdir -p "$d"
 [ -f "$d/$id.jsonl" ] || printf '{"type":"assistant","message":{"content":[{"type":"text","text":"Made the form."}]}}\n' > "$d/$id.jsonl"
 exec cat > "$OUT/$name.told"
-"#,
-    )
-    .unwrap();
-    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+"#,);
 
     // SAFETY: set before anything of the app reads them.
     unsafe {

@@ -165,7 +165,7 @@ pub fn page(draft: &Rc<RefCell<state::Settings>>, layers: &LayersDraft, scope: S
     };
     let all = layers.borrow();
     let under = all.under(&draft.borrow(), scope);
-    let items: Vec<SettingItem> = layers::FIELDS.iter().filter(|f| f.allowed(layer)).map(|f| item(f, draft, layers, scope, &under)).collect();
+    let items: Vec<SettingItem> = layers::FIELDS.iter().filter(|f| f.allowed(layer) && !OWN_GROUP.contains(&f.id)).map(|f| item(f, draft, layers, scope, &under)).collect();
     let (title, about) = match scope {
         Scope::Space(si) => (
             all.spaces.get(si).map(|s| s.name.clone()).unwrap_or_default(),
@@ -176,14 +176,21 @@ pub fn page(draft: &Rc<RefCell<state::Settings>>, layers: &LayersDraft, scope: S
             "What this project sets is kept on this machine and goes over its space, its team's .ideae.toml and Settings.",
         ),
     };
-    SettingPage::new(title)
+    let page = SettingPage::new(title)
         .default_open(true)
         .resettable(false)
         .description(about)
         .group(SettingGroup::new().title("Settings").items(items))
         .group(integrations_group(draft, layers, scope))
-        .group(snippets_group(draft, layers, scope))
+        .group(snippets_group(draft, layers, scope));
+    match scope {
+        Scope::Project(pi) => page.group(linked_group(layers, pi)),
+        _ => page,
+    }
 }
+
+/// Fields shown in a group of their own, not as a row each.
+const OWN_GROUP: [&str; 2] = ["linked", "linked_declined"];
 
 /// One setting of a layer: its control shows what applies, its own value
 /// or the one under it; a change sets it here, ↺ gives it back.
@@ -233,11 +240,12 @@ fn item(field: &'static Field, draft: &Rc<RefCell<state::Settings>>, layers: &La
                     .on_reset(dirty, reset),
             )
         }
-        "pull_requests" | "language_servers" | "remote_browser" => {
+        "pull_requests" | "language_servers" | "remote_browser" | "space_linked" => {
             let (get, set) = (get.clone(), set.clone());
             let fallback = match id {
                 "pull_requests" => values.pull_requests,
                 "language_servers" => values.language_servers,
+                "space_linked" => values.space_linked,
                 _ => values.remote_browser,
             };
             SettingItem::new(
@@ -248,6 +256,7 @@ fn item(field: &'static Field, draft: &Rc<RefCell<state::Settings>>, layers: &La
                         match id {
                             "pull_requests" => o.pull_requests,
                             "language_servers" => o.language_servers,
+                            "space_linked" => o.space_linked,
                             _ => o.remote_browser,
                         }
                         .unwrap_or(fallback)
@@ -256,6 +265,7 @@ fn item(field: &'static Field, draft: &Rc<RefCell<state::Settings>>, layers: &La
                         set(&|o| match id {
                             "pull_requests" => o.pull_requests = Some(on),
                             "language_servers" => o.language_servers = Some(on),
+                            "space_linked" => o.space_linked = Some(on),
                             _ => o.remote_browser = Some(on),
                         })
                     },
@@ -349,6 +359,7 @@ fn text_of(o: &Overrides, id: &str) -> Option<String> {
         "base" => o.base.clone(),
         "stand_hosts" => o.stand_hosts.clone(),
         "review" => o.review.clone(),
+        "about" => o.about.clone(),
         "tests" => o.tests.as_ref().map(|globs| globs.join(", ")),
         "translations" => o.translations.as_ref().map(|globs| globs.join(", ")),
         _ => None,
@@ -369,6 +380,7 @@ fn put_text(o: &mut Overrides, id: &str, value: Option<String>) {
         "base" => o.base = value,
         "stand_hosts" => o.stand_hosts = value,
         "review" => o.review = value,
+        "about" => o.about = value,
         "tests" => o.tests = value.map(|text| globs_of(&text)).filter(|globs| !globs.is_empty()),
         "translations" => o.translations = value.map(|text| globs_of(&text)).filter(|globs| !globs.is_empty()),
         _ => {}
@@ -936,4 +948,162 @@ fn snippet_dialog(editing: Option<Snippet>, over: bool, draft: Rc<RefCell<state:
                     .child(Button::new("snippet-save").primary().label(if editing_now { "Keep" } else { "Add" }).on_click(move |_, window, cx| save_btn(window, cx))),
             )
     });
+}
+
+// ---------------------------------------------------------------- linked projects
+
+/// A project's linked projects: those by name, with Unlink, both ways; those
+/// of its space, when the space links all of its projects; Link with… for
+/// another; asks for them kept apart, with Ask again.
+fn linked_group(layers: &LayersDraft, pi: usize) -> SettingGroup {
+    let layers = layers.clone();
+    let list = SettingItem::render(move |_, _, cx| {
+        let muted = cx.theme().muted_foreground;
+        let all = layers.borrow();
+        let Some(me) = all.projects.get(pi) else { return v_flex() };
+        let keys: Vec<String> = all.projects.iter().map(|p| p.path.to_string_lossy().into_owned()).collect();
+        let space_links = |id: &str| all.spaces.iter().any(|s| s.id == id && s.settings.space_linked == Some(true));
+        let mut rows = v_flex().gap_1();
+        let mut others: Vec<(usize, String)> = Vec::new();
+        for (bi, b) in all.projects.iter().enumerate().filter(|(bi, b)| *bi != pi && !b.chats) {
+            let how = layers::linked((&keys[pi], me.space.as_deref(), &me.settings), (&keys[bi], b.space.as_deref(), &b.settings), space_links);
+            let Some(how) = how else {
+                others.push((bi, b.name.clone()));
+                continue;
+            };
+            let said = match how {
+                layers::Linked::Pair => "linked here, both ways".to_string(),
+                layers::Linked::Space => format!("all of space {} work together (its settings)", all.space_of(b).map(|s| s.name.clone()).unwrap_or_default()),
+            };
+            let unlink = (how == layers::Linked::Pair).then(|| {
+                let layers = layers.clone();
+                Button::new(SharedString::from(format!("linked-unlink-{bi}"))).xsmall().ghost().label("Unlink").on_click(move |_, window, _| {
+                    layers.borrow_mut().unlink(pi, bi);
+                    window.refresh();
+                })
+            });
+            rows = rows.child(
+                h_flex()
+                    .id(SharedString::from(format!("linked-row-{bi}")))
+                    .test_support()
+                    .gap_2()
+                    .child(div().text_sm().child(b.name.clone()))
+                    .child(div().flex_1().min_w_0().truncate().text_xs().text_color(muted).child(said))
+                    .children(unlink),
+            );
+        }
+        if others.len() + 1 == all.projects.iter().filter(|p| !p.chats).count() {
+            rows = rows.child(div().text_xs().text_color(muted).child("None. An agent asks for them when it needs another project (its tool projects, or one you name to it), and you choose then."));
+        }
+        if me.settings.linked_declined == Some(true) {
+            let layers = layers.clone();
+            rows = rows.child(
+                h_flex()
+                    .gap_2()
+                    .child(div().flex_1().text_xs().text_color(muted).child("Its agents asked for other projects and you kept them apart: they are not asked again."))
+                    .child(Button::new("linked-ask-again").xsmall().ghost().label("Ask again").on_click(move |_, window, _| {
+                        if let Some(o) = layers.borrow_mut().own_mut(Scope::Project(pi)) {
+                            o.linked_declined = None;
+                        }
+                        window.refresh();
+                    })),
+            );
+        }
+        if others.is_empty() {
+            return rows;
+        }
+        let layers = layers.clone();
+        rows.child(h_flex().pt_1().child(Button::new("linked-add").small().outline().label("Link with ▾").dropdown_menu(move |menu, _, _| {
+            others.iter().fold(menu, |menu, (bi, name)| {
+                let (layers, bi) = (layers.clone(), *bi);
+                menu.item(PopupMenuItem::new(name.clone()).on_click(move |_, window, _| {
+                    layers.borrow_mut().link(pi, bi);
+                    window.refresh();
+                }))
+            })
+        })))
+    });
+    SettingGroup::new()
+        .title("Linked projects")
+        .description("Projects whose agents work with this one's, both ways: they ask each other's agents questions and propose tasks there, each task asked of you, and read each other's code to do so. A space can link all of its projects (its settings).")
+        .item(list)
+}
+
+impl Layers {
+    /// Projects `a` and `b` linked by name, both ways.
+    fn link(&mut self, a: usize, b: usize) {
+        self.pair(a, b, layers::link);
+    }
+
+    fn unlink(&mut self, a: usize, b: usize) {
+        self.pair(a, b, layers::unlink);
+    }
+
+    fn pair(&mut self, a: usize, b: usize, change: fn(&mut Overrides, &str, &mut Overrides, &str)) {
+        if a == b || a.max(b) >= self.projects.len() {
+            return;
+        }
+        let (a_key, b_key) = (self.projects[a].path.to_string_lossy().into_owned(), self.projects[b].path.to_string_lossy().into_owned());
+        let (low, high) = self.projects.split_at_mut(a.max(b));
+        let (first, second) = (&mut low[a.min(b)].settings, &mut high[0].settings);
+        if a < b {
+            change(first, &a_key, second, &b_key);
+        } else {
+            change(second, &a_key, first, &b_key);
+        }
+    }
+}
+
+/// Every link between projects, for Settings: pairs with Unlink, spaces
+/// whose projects all work together with Turn off.
+pub fn all_links(layers: &LayersDraft) -> SettingItem {
+    let layers = layers.clone();
+    let list = SettingItem::render(move |_, _, cx| {
+        let muted = cx.theme().muted_foreground;
+        let all = layers.borrow();
+        let keys: Vec<String> = all.projects.iter().map(|p| p.path.to_string_lossy().into_owned()).collect();
+        let mut rows = v_flex().gap_1().child(div().text_sm().child("Linked projects")).child(div().text_xs().text_color(muted).child(
+            "Projects whose agents work together, both ways: they ask each other's agents questions and propose tasks in each other, each task asked of you. Set in each project's settings, or a space's for all of its projects.",
+        ));
+        let mut any = false;
+        for (si, s) in all.spaces.iter().enumerate().filter(|(_, s)| s.settings.space_linked == Some(true)) {
+            any = true;
+            let layers = layers.clone();
+            rows = rows.child(
+                h_flex()
+                    .gap_2()
+                    .child(div().flex_1().min_w_0().truncate().text_sm().child(format!("All projects of space {}", s.name)))
+                    .child(Button::new(SharedString::from(format!("links-space-off-{si}"))).xsmall().ghost().label("Turn off").on_click(move |_, window, _| {
+                        if let Some(o) = layers.borrow_mut().own_mut(Scope::Space(si)) {
+                            o.space_linked = None;
+                        }
+                        window.refresh();
+                    })),
+            );
+        }
+        let no_space = |_: &str| false;
+        for (a, pa) in all.projects.iter().enumerate().filter(|(_, p)| !p.chats) {
+            for (b, pb) in all.projects.iter().enumerate().skip(a + 1).filter(|(_, p)| !p.chats) {
+                if layers::linked((&keys[a], None, &pa.settings), (&keys[b], None, &pb.settings), no_space).is_none() {
+                    continue;
+                }
+                any = true;
+                let layers = layers.clone();
+                rows = rows.child(
+                    h_flex()
+                        .gap_2()
+                        .child(div().flex_1().min_w_0().truncate().text_sm().child(format!("{} ⇄ {}", pa.name, pb.name)))
+                        .child(Button::new(SharedString::from(format!("links-unlink-{a}-{b}"))).xsmall().ghost().label("Unlink").on_click(move |_, window, _| {
+                            layers.borrow_mut().unlink(a, b);
+                            window.refresh();
+                        })),
+                );
+            }
+        }
+        if !any {
+            rows = rows.child(div().text_xs().text_color(muted).child("None yet: an agent asks for another project when it needs one, and you choose then."));
+        }
+        rows
+    });
+    list
 }

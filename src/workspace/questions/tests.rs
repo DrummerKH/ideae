@@ -16,7 +16,6 @@ fn a_question_beside_the_main_thread(cx: &mut gpui_kit::TestAppContext) {
     use crate::agents::Profile;
     use crate::task::Who;
     use gpui_kit::{AppContext as _, Bounds, Point, WindowBounds, WindowOptions, px, size};
-    use std::os::unix::fs::PermissionsExt as _;
     let _one = crate::workspace::variants::tests::ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
     cx.executor().allow_parking();
     let dir = std::env::temp_dir().join(format!("ideae-questions-{}", std::process::id()));
@@ -28,8 +27,7 @@ fn a_question_beside_the_main_thread(cx: &mut gpui_kit::TestAppContext) {
     // Asked once (`-p`, a question's title), it says nothing: it runs where
     // the tests do, in the app's own checkout.
     let claude = dir.join("bin").join("claude");
-    std::fs::write(&claude, "#!/bin/sh\n[ \"$1\" = -p ] && exit 0\necho \"$@\" > \"$PWD/.args-$IDEAE_AGENT\"\nexec sleep 60\n").unwrap();
-    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::testing::script(&claude, "#!/bin/sh\n[ \"$1\" = -p ] && exit 0\necho \"$@\" > \"$PWD/.args-$IDEAE_AGENT\"\nexec sleep 60\n");
     // The main thread's session of before, in Claude Code's folder for the repository.
     let config = dir.join("claude-config");
     let transcripts = config.join("projects").join(crate::agents::claude::project_dir(&repo));

@@ -59,6 +59,10 @@ enum Given {
 
 /// Not for the UI thread: it reads and copies the conversation's files.
 fn give_context(source: &QuestionSource, asked: Option<&str>, to: &Path) -> Given {
+    // Neither its files nor a fork of it are there on another machine.
+    if !super::crew::same_machine(&source.root, to) {
+        return Given::Nothing;
+    }
     let Some(profile) = crate::agents::profile_of(&source.root, &source.profile) else { return Given::Nothing };
     if asked == Some(source.profile.as_str()) && profile.adapter().forks() {
         let copies = if source.root == to { Vec::new() } else { carry_session(&profile, &source.root, to, Some(&source.session), None) };
@@ -216,7 +220,8 @@ impl Workspace {
     /// from that agent's conversation when `from` names its task; `then`
     /// has the main thread and the question's number once it is asked.
     pub(super) fn ask_for_agent(&mut self, pi: usize, prompt: String, from: Option<&Path>, then: AskedThen, window: &mut Window, cx: &mut Context<Self>) {
-        let source = from.and_then(|from| self.question_sources(pi).into_iter().find(|s| s.root == from));
+        // Of the asker's project, which may be another than the one asked.
+        let source = from.and_then(|from| self.find(from).and_then(|(own, _)| self.question_sources(own).into_iter().find(|s| s.root == from)));
         self.ask(pi, prompt, String::new(), source, Some(then), true, window, cx);
     }
 

@@ -72,17 +72,14 @@ fn a_remote_daemon_outlives_a_dropped_link() {
     // ssh to "box": a greeting, as a login shell may print, then the bridge.
     let ssh = dir.join("ssh");
     let exe = std::env::current_exe().unwrap();
-    std::fs::write(
+    crate::testing::script(
         &ssh,
         format!(
             "#!/bin/sh\ncase \" $* \" in *\" -O \"*) exit 0;; esac\necho \"$*\" >> '{args}'\necho 'Welcome to box'\nexec env IDEAE_TEST_BRIDGE=1 '{exe}' --exact daemon::remote::tests::bridge_process --ignored --nocapture --test-threads=1\n",
             args = dir.join("args").display(),
             exe = exe.display()
         ),
-    )
-    .unwrap();
-    use std::os::unix::fs::PermissionsExt as _;
-    std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let remote = Remote { ssh: vec![ssh.display().to_string(), "box".into()], ideae: "ideae".into(), ping: Duration::from_millis(300), exe: None, home: None, hop: None };
     let (daemon, _) = connect(remote, |_| {}).expect("connected");
     let args = std::fs::read_to_string(dir.join("args")).unwrap();

@@ -215,6 +215,7 @@ impl Workspace {
             saves: Default::default(),
             restoring: Vec::new(),
             crew: crew::Crew::from_records(&saved.crew),
+            link_asks: Default::default(),
             store,
             hosts: Default::default(),
             send_next_prompt: false,

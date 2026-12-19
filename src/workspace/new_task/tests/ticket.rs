@@ -13,7 +13,6 @@ fn a_ticket_task_is_named_by_its_agent(cx: &mut gpui_kit::TestAppContext) {
     use crate::agent::HookEvent;
     use crate::agents::Profile;
     use gpui_kit::{AppContext as _, Bounds, Point, WindowBounds, WindowOptions, px, size};
-    use std::os::unix::fs::PermissionsExt as _;
     let _one = crate::workspace::variants::tests::ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
     cx.executor().allow_parking();
     let dir = std::env::temp_dir().join(format!("ideae-ticket-{}", std::process::id()));
@@ -24,8 +23,7 @@ fn a_ticket_task_is_named_by_its_agent(cx: &mut gpui_kit::TestAppContext) {
     let repo = dir.join("repo").canonicalize().unwrap();
     // Claude Code's stand-in: asked once (-p), it names the task; else it waits.
     let claude = dir.join("bin").join("claude");
-    std::fs::write(&claude, "#!/bin/sh\nif [ \"$1\" = -p ]; then cat >/dev/null; echo 'Fix login'; exit 0; fi\nexec sleep 60\n").unwrap();
-    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::testing::script(&claude, "#!/bin/sh\nif [ \"$1\" = -p ]; then cat >/dev/null; echo 'Fix login'; exit 0; fi\nexec sleep 60\n");
     // SAFETY: set before anything of the app reads them.
     unsafe {
         std::env::set_var("IDEAE_STATE", dir.join("state.json"));

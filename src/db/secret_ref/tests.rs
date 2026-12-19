@@ -2,7 +2,6 @@ use super::keepass::read_file as read_kdbx;
 use super::onepassword::{read_with, split, template};
 use super::*;
 use std::ffi::OsString;
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
 /// A stand-in for 1Password's CLI: `inject` fills `{{ op://v/ITEM/f }}` in with `pw-ITEM`, `read` prints the same;
@@ -13,9 +12,7 @@ fn stand_in(dir: &Path) -> (OsString, PathBuf) {
     let _ = std::fs::remove_file(&calls);
     let _ = std::fs::remove_file(dir.join("calls.refs"));
     let op = dir.join("op");
-    std::fs::write(
-        &op,
-        format!(
+    crate::testing::script(&op, format!(
             r#"#!/bin/sh
 echo "$1" >> "{calls}"
 case "$1" in
@@ -35,9 +32,7 @@ esac
 "#,
             calls = calls.display()
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&op, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     (op.into_os_string(), calls)
 }
 

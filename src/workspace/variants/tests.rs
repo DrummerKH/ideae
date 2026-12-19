@@ -200,7 +200,6 @@ fn a_run_gives_its_output_and_how_it_went_and_can_be_stopped() {
 #[ignore]
 fn two_variants_from_the_prompt_to_the_one_kept(cx: &mut TestAppContext) {
     use crate::agent::HookEvent;
-    use std::os::unix::fs::PermissionsExt as _;
     let _one = ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
     // The tasks' terminals are real: their threads wake the app when they like.
     cx.executor().allow_parking();
@@ -217,8 +216,7 @@ fn two_variants_from_the_prompt_to_the_one_kept(cx: &mut TestAppContext) {
     let repo = dir.join("repo").canonicalize().unwrap();
     // The judge: what it is told goes to a file, and it answers as asked.
     let judge = dir.join("bin/claude");
-    std::fs::write(&judge, format!("#!/bin/sh\ncat > '{}'\nprintf 'B does it with less.\\n\\nKEEP: B\\n'\n", dir.join("told.txt").display())).unwrap();
-    std::fs::set_permissions(&judge, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::testing::script(&judge, format!("#!/bin/sh\ncat > '{}'\nprintf 'B does it with less.\\n\\nKEEP: B\\n'\n", dir.join("told.txt").display()));
 
     // SAFETY: set before anything of the app reads them.
     unsafe {

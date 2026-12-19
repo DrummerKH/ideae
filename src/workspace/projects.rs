@@ -122,6 +122,7 @@ impl Workspace {
                 this.stop(task, window, cx);
             }
             this.projects.retain(|p| p.path != path);
+            this.forget_links_to(&path, cx);
             // Another machine's stays there, with its deferred tasks: shown no more here, offered again.
             if let Some((host, _)) = crate::hosts::split(&path) {
                 #[cfg(unix)]

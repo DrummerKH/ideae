@@ -225,3 +225,48 @@ fn space_ids_differ() {
     assert_ne!(a, b);
     assert!(a.starts_with('s') && a.len() == 9);
 }
+
+#[test]
+fn projects_are_linked_both_ways_by_name_or_by_their_space() {
+    let (mut app, mut server, other) = (Overrides::default(), Overrides::default(), Overrides::default());
+    let no_space = |_: &str| false;
+    assert_eq!(linked(("/app", None, &app), ("/server", None, &server), no_space), None);
+    link(&mut app, "/app", &mut server, "/server");
+    assert_eq!(linked(("/app", None, &app), ("/server", None, &server), no_space), Some(Linked::Pair));
+    assert_eq!(linked(("/server", None, &server), ("/app", None, &app), no_space), Some(Linked::Pair), "both ways");
+    // Written on one side only (an older layer, a copy): still linked.
+    assert_eq!(linked(("/app", None, &app), ("/server", None, &other), no_space), Some(Linked::Pair));
+    link(&mut app, "/app", &mut server, "/server");
+    assert_eq!(app.linked.as_deref(), Some(&["/server".to_string()][..]), "once");
+    unlink(&mut app, "/app", &mut server, "/server");
+    assert!(app.linked.is_none() && server.linked.is_none());
+    // A space that links its projects: those of it alone, those added later too.
+    let work = |id: &str| id == "work";
+    assert_eq!(linked(("/app", Some("work"), &app), ("/new", Some("work"), &other), work), Some(Linked::Space));
+    assert_eq!(linked(("/app", Some("work"), &app), ("/new", Some("home"), &other), work), None);
+    assert_eq!(linked(("/app", Some("home"), &app), ("/new", Some("home"), &other), work), None);
+    assert_eq!(linked(("/app", Some("work"), &app), ("/app", Some("work"), &app), work), None, "not with itself");
+    // Linked, a project no longer keeps others from its agents.
+    let mut declined = Overrides { linked_declined: Some(true), ..Default::default() };
+    link(&mut declined, "/app", &mut server, "/server");
+    assert_eq!(declined.linked_declined, None);
+}
+
+#[test]
+fn settings_saved_keep_what_changed_meanwhile_elsewhere() {
+    let opened = Overrides { base: Some("main".into()), ..Default::default() };
+    // Meanwhile an agent's card linked a project.
+    let now = Overrides { base: Some("main".into()), linked: Some(vec!["/server".into()]), ..Default::default() };
+    // The dialog changed the base alone.
+    let draft = Overrides { base: Some("develop".into()), ..Default::default() };
+    let out = merged(&now, &opened, &draft);
+    assert_eq!(out.base.as_deref(), Some("develop"));
+    assert_eq!(out.linked.as_deref(), Some(&["/server".to_string()][..]), "the link stays");
+    // A field the dialog cleared is cleared.
+    let out = merged(&now, &opened, &Overrides::default());
+    assert!(out.base.is_none() && out.linked.is_some());
+    // One the dialog unlinked is unlinked, whatever came meanwhile to it.
+    let opened = now.clone();
+    let out = merged(&Overrides { linked: Some(vec!["/server".into(), "/abc".into()]), ..Default::default() }, &opened, &Overrides { base: Some("main".into()), ..Default::default() });
+    assert!(out.linked.is_none());
+}

@@ -25,7 +25,7 @@ pub const ID_ENV: &str = "IDEAE_MCP_ID";
 /// Set when the agent may start other agents (Settings): its tools are listed.
 pub const CREW_ENV: &str = "IDEAE_MCP_CREW";
 /// The tools of agents starting agents (workspace/crew.rs).
-pub const CREW_TOOLS: &[&str] = &["ask_agent", "start_task", "wait_for", "agent_changes", "tell_agent"];
+pub const CREW_TOOLS: &[&str] = &["ask_agent", "start_task", "wait_for", "agent_changes", "tell_agent", "projects"];
 /// Set when an integration of the task's project lets its agent read
 /// tickets: the tool `ticket` is listed.
 pub const TICKET_ENV: &str = "IDEAE_MCP_TICKET";
@@ -189,19 +189,26 @@ fn tools() -> Value {
         },
         {
             "name": "ask_agent",
-            "description": "Asks another agent of this project a question, to find something out, not to change code: it starts beside the project's main thread (its default branch, not this task's worktree), can only read, and the user sees it in ideae. Returns at once with an id; wait_for gives its answer. Put what it needs to know into the question, or set with_my_context to start it from a copy of your conversation.",
+            "description": "Asks another agent of this project, or of a project linked with it (`project`), a question, to find something out, not to change code: it starts beside that project's main thread (its default branch, not this task's worktree), can only read, and the user sees it in ideae. Returns at once with an id; wait_for gives its answer. Put what it needs to know into the question, or set with_my_context to start it from a copy of your conversation. A project not linked yet that the user named to you: the user is asked first.",
             "inputSchema": { "type": "object", "properties": {
                 "question": { "type": "string", "description": "What to find out, whole: the agent knows nothing else unless with_my_context." },
+                "project": { "type": "string", "description": "Another project's name, as projects lists it or the user named it; left out, this one." },
                 "with_my_context": { "type": "boolean", "description": "Start it from a copy of your conversation so far." }
             }, "required": ["question"] }
         },
         {
             "name": "start_task",
-            "description": "Proposes a task of its own to the user, in this project: a new worktree and branch from the base, with an agent told `prompt`, for work apart from yours (a separate change, another approach to try). The user is asked first; it returns at once with an id, and wait_for tells whether it was allowed and later what its agent says when its turn ends. An agent you start cannot start others.",
+            "description": "Proposes a task of its own to the user, in this project or in a project linked with it (`project`: the server of this app, say): a new worktree and branch from that project's base, with an agent told `prompt`, for work apart from yours (a separate change, another approach to try, the other side of an API). The user is asked first; it returns at once with an id, and wait_for tells whether it was allowed and later what its agent says when its turn ends; tell_agent and agent_changes reach it as any. An agent you start cannot start others.",
             "inputSchema": { "type": "object", "properties": {
                 "title": { "type": "string", "description": "A short title; the branch is named after it." },
+                "project": { "type": "string", "description": "Another project's name, as projects lists it or the user named it; left out, this one." },
                 "prompt": { "type": "string", "description": "What its agent is to do, whole: it does not see your conversation." }
             }, "required": ["title", "prompt"] }
+        },
+        {
+            "name": "projects",
+            "description": "The other projects you may work with (ask their agents, propose tasks there), each with what it is. The first time the user is asked which, and this waits for the answer, a couple of minutes at most.",
+            "inputSchema": { "type": "object", "properties": {} }
         },
         {
             "name": "wait_for",
@@ -302,7 +309,7 @@ fn listed(crew: bool, ticket: bool, own: bool) -> Value {
             .flatten()
             .filter(|t| crew || !t["name"].as_str().is_some_and(|n| CREW_TOOLS.contains(&n)))
             .filter(|t| ticket || t["name"].as_str() != Some("ticket"))
-            .filter(|t| own || t["name"].as_str() != Some("update_plan"))
+            .filter(|t| own || !matches!(t["name"].as_str(), Some("update_plan" | "ask_agent")))
             .cloned()
             .collect(),
     )
@@ -319,7 +326,7 @@ pub struct Who {
     pub ticket: bool,
 }
 
-const INSTRUCTIONS: &str = "ideae is the IDE this task runs in. Its tools tell what the user sees of this task (open files and selection, the language servers' problems, the project's check) and ask its language servers: where a name is declared, where it is used, what it is, which names the project declares. Where the user allows it, it can also ask another agent of this project a question (ask_agent), propose a task of its own to the user (start_task), and wait for what they say (wait_for); and ask the user to run a query that reads on a database they opened to agents (databases, run_sql). The task is this git worktree and its branch: work and commit here, not in the repository's main checkout; once its work is merged, keep the worktree on the task's branch (reset or rebase it onto the base) rather than detaching it or putting it on another branch. Renaming the task's branch (git branch -m) to the project's naming rules is fine: ideae follows it. Files you make for the user rather than for the code (reports, mockups, screenshots, tables) go in .ideae/out/ of the worktree, which git does not see and the task keeps; show the finished ones with present_files.";
+const INSTRUCTIONS: &str = "ideae is the IDE this task runs in. Its tools tell what the user sees of this task (open files and selection, the language servers' problems, the project's check) and ask its language servers: where a name is declared, where it is used, what it is, which names the project declares. Where the user allows it, it can also ask another agent of this project, or of another project the user links with it (projects lists them), a question (ask_agent), propose a task of its own to the user there (start_task), and wait for what they say (wait_for); and ask the user to run a query that reads on a database they opened to agents (databases, run_sql). The task is this git worktree and its branch: work and commit here, not in the repository's main checkout; once its work is merged, keep the worktree on the task's branch (reset or rebase it onto the base) rather than detaching it or putting it on another branch. Renaming the task's branch (git branch -m) to the project's naming rules is fine: ideae follows it. Files you make for the user rather than for the code (reports, mockups, screenshots, tables) go in .ideae/out/ of the worktree, which git does not see and the task keeps; show the finished ones with present_files.";
 
 /// Told the task's own agent alone: a question's keeps no plan.
 const KEEP_A_PLAN: &str = " For work of more than a couple of steps, keep its plan with update_plan as you go, unless you keep it with a plan tool of your own: the user follows it in ideae, and each step done is kept for review.";
@@ -432,6 +439,8 @@ mod tests {
         assert!(CREW_TOOLS.iter().all(|t| names(true).iter().any(|n| n == t)));
         assert!(names(false).contains(&"update_plan".to_string()), "a plan is kept by the task's own agent");
         assert!(!listed(true, true, false).as_array().unwrap().iter().any(|t| t["name"] == "update_plan"), "not a question's");
+        assert!(!listed(true, true, false).as_array().unwrap().iter().any(|t| t["name"] == "ask_agent"), "a question asks no other");
+        assert!(listed(true, true, false).as_array().unwrap().iter().any(|t| t["name"] == "start_task"), "a question proposes a task");
         let init = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize" });
         let told = |agent: Option<&str>| reply(&init, &Who { agent: agent.map(str::to_string), ..Who::default() }, &|_| Answer::ok("")).unwrap()["result"]["instructions"].as_str().unwrap().to_string();
         assert!(told(None).contains("update_plan") && !told(Some("q-1")).contains("update_plan"));

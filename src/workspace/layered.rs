@@ -202,6 +202,10 @@ impl Workspace {
                 "" => "ideae's".to_string(),
                 method => super::review_ui::named_skill(method).map_or_else(|| "a method in words".to_string(), |(name, _)| format!("the skill {name}")),
             },
+            "space_linked" => flag(v.space_linked),
+            "about" => text(&v.about),
+            "linked" => if v.linked.is_empty() { "none".to_string() } else { format!("{} project(s)", v.linked.len()) },
+            "linked_declined" => flag(v.linked_declined),
             "links_open_in" => crate::layers_ui::LINKS_OPEN_IN.iter().find(|(k, _)| *k == v.links_open_in).map_or_else(|| v.links_open_in.clone(), |(_, label)| label.to_string()),
             _ => String::new(),
         }
@@ -231,17 +235,22 @@ impl Workspace {
         }
     }
 
-    /// What Settings changed of the spaces' and projects' layers; worked
-    /// out again by `apply_settings`, which follows.
-    pub fn apply_layer_drafts(&mut self, drafts: crate::layers_ui::Layers, cx: &mut Context<Self>) {
+    /// What Settings changed of the spaces' and projects' layers since it
+    /// opened (`opened`): what changed meanwhile otherwise (a link made from
+    /// an agent's card) stays. Worked out again by `apply_settings`, which follows.
+    pub fn apply_layer_drafts(&mut self, drafts: crate::layers_ui::Layers, opened: &crate::layers_ui::Layers, cx: &mut Context<Self>) {
         for draft in drafts.spaces {
+            let before = opened.spaces.iter().find(|s| s.id == draft.id).map(|s| &s.settings);
             if let Some(space) = self.spaces.iter_mut().find(|s| s.id == draft.id) {
-                space.settings = draft.settings.allowed_in(Layer::Space);
+                let now = before.map_or_else(|| draft.settings.clone(), |before| layers::merged(&space.settings, before, &draft.settings));
+                space.settings = now.allowed_in(Layer::Space);
             }
         }
         for draft in drafts.projects {
+            let before = opened.projects.iter().find(|p| p.path == draft.path).map(|p| &p.settings);
             if let Some(p) = self.projects.iter_mut().find(|p| p.path == draft.path) {
-                p.settings = draft.settings.allowed_in(Layer::Project);
+                let now = before.map_or_else(|| draft.settings.clone(), |before| layers::merged(&p.settings, before, &draft.settings));
+                p.settings = now.allowed_in(Layer::Project);
             }
         }
         self.save_later(cx);

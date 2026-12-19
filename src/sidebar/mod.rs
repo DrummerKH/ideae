@@ -528,6 +528,8 @@ impl Workspace {
         let mut shown = 0;
         let show_sides = crate::state::with_settings(|s| s.show_side_worktrees);
         let by_kind = grouped();
+        // Tasks an agent started in another project: a line each under the task whose agent did.
+        let elsewhere = if query.is_empty() { self.started_elsewhere() } else { Default::default() };
         for pi in 0..self.projects.len() {
             let p = &self.projects[pi];
             let project_hit = query.is_empty() || p.name.to_lowercase().contains(&query);
@@ -622,6 +624,9 @@ impl Workspace {
                                 list = list.child(self.render_task(pi, child, Place::List, cx));
                                 list = self.render_questions(list, pi, child, QuestionRows::All, &query, cx);
                                 list = self.render_kept(list, pi, child, cx);
+                            }
+                            for &(bi, bt) in elsewhere.get(p.tasks[ti].path.as_path()).into_iter().flatten() {
+                                list = list.child(self.render_elsewhere(bi, bt, cx));
                             }
                             let under: Vec<usize> = sides.iter().copied().filter(|&s| side_parent(s) == Some(p.tasks[ti].path.as_path())).collect();
                             list = self.render_sides(list, pi, p.tasks[ti].path.clone(), "", under, cx);
