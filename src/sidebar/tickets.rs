@@ -553,7 +553,8 @@ impl Workspace {
         let fold = (!shown.is_empty() || archived.is_some()).then(|| {
             let key = t.key.clone();
             let n = shown.len();
-            let marks: Vec<AnyElement> = shown.iter().take(5).map(|&(s, pi, ti)| self.session_mark(s, pi, ti, cx)).collect();
+            // Shown under it, its sessions need no marks on its row: the chevron alone.
+            let marks: Vec<AnyElement> = shown.iter().take(5).filter(|_| !unfolded).map(|&(s, pi, ti)| self.session_mark(s, pi, ti, cx)).collect();
             let told = match n {
                 0 => format!("Archived: {}", archived.map_or(0, Vec::len)),
                 1 => "1 session".to_string(),
@@ -572,7 +573,7 @@ impl Workspace {
                 .text_color(muted)
                 .hover(|s| s.bg(cx.theme().foreground.opacity(0.08)))
                 .child(svg().path(if unfolded { "side-icons/chevron-down.svg" } else { "side-icons/chevron-right.svg" }).size(spx(11.)).flex_none().text_color(muted))
-                .map(|s| if n > 0 { s.child(h_flex().gap(spx(3.)).items_center().children(marks)).when(n > 5, |s| s.child(format!("+{}", n - 5))) } else { s.child(told.clone()) })
+                .when(!unfolded, |s| if n > 0 { s.child(h_flex().gap(spx(3.)).items_center().children(marks)).when(n > 5, |s| s.child(format!("+{}", n - 5))) } else { s.child(told.clone()) })
                 .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(format!("{told}: {}", if unfolded { "hide them" } else { "show them" })).build(window, cx))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |this, _, _, cx| {
