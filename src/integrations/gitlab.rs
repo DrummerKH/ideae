@@ -8,6 +8,7 @@ use std::path::Path;
 
 use serde_json::Value;
 
+use super::http::query_value;
 use super::{CodeHost, IntError, ListedPr};
 use crate::pr::{Checks, Feedback, Pr, PrState, Review, Thread};
 
@@ -318,13 +319,6 @@ fn parse_open_rest(v: &Value, me: &str) -> Vec<super::OpenRequest> {
                 mine: is_me(mr["author"]["username"].as_str()),
             })
         })
-        .collect()
-}
-
-/// A value put in a query string: what is not a letter, digit or `-._~` escaped.
-fn query_value(text: &str) -> String {
-    text.bytes()
-        .map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") })
         .collect()
 }
 

@@ -217,6 +217,9 @@ fn integrations_are_listed_and_removed(cx: &mut TestAppContext) {
         let saved = saved.clone();
         open(current, Appearance::Auto, super::INTEGRATIONS_PAGE, window, cx, move |settings, _, _, _| *saved.borrow_mut() = Some(settings));
         window.render_frame(cx);
+        // Under the ticket lists.
+        window.scroll("ticket-list-add", ScrollDelta::Pixels(point(px(0.), px(-300.))), cx);
+        window.render_frame(cx);
         assert!(window.find("integration-row-1").visible(), "both listed");
         window.click("integration-remove-0", cx);
         window.render_frame(cx);
@@ -225,6 +228,60 @@ fn integrations_are_listed_and_removed(cx: &mut TestAppContext) {
     .unwrap();
     let saved = saved.borrow();
     assert_eq!(saved.as_ref().unwrap().integrations.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["gl"]);
+}
+
+/// Ticket lists: listed in their order, dragged as in the sidebar (onto another's row: just before it; below the
+/// last: last) and removed; one added by its dialog asks the one Jira there is. Kept on Save.
+#[gpui_kit::test]
+fn ticket_lists_are_added_moved_and_removed(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let handle = window(cx);
+    let saved: Rc<RefCell<Option<state::Settings>>> = Rc::default();
+    cx.update_window(handle, |_, window, cx| {
+        let mut current = state::Settings::default();
+        current.integrations = vec![crate::layers::Entry { id: "acme".into(), kind: Some("jira".into()), url: Some("https://example.atlassian.net".into()), keys: Some(vec!["DEV".into()]), ..Default::default() }];
+        let list = |name: &str| state::TicketList { name: name.into(), integration: "acme".into(), query: format!("assignee = currentUser() AND labels = {name}"), ..Default::default() };
+        current.ticket_lists = vec![list("a"), list("b"), list("c")];
+        let saved = saved.clone();
+        open(current, Appearance::Auto, super::INTEGRATIONS_PAGE, window, cx, move |settings, _, _, _| *saved.borrow_mut() = Some(settings));
+        window.render_frame(cx);
+        window.scroll("ticket-list-row-0", ScrollDelta::Pixels(point(px(0.), px(-300.))), cx);
+        window.render_frame(cx);
+        assert!(window.find("ticket-list-row-2").visible(), "all listed");
+        let center = |window: &gpui_kit::Window, id: &str| window.find(gpui_kit::SharedString::from(id.to_string())).bounds().center();
+        let (from, to) = (center(window, "ticket-list-row-0"), center(window, "ticket-list-row-2"));
+        window.drag(from, to, cx);
+        window.render_frame(cx);
+        let (from, to) = (center(window, "ticket-list-row-0"), center(window, "ticket-list-end"));
+        window.drag(from, to, cx);
+        window.render_frame(cx);
+        window.click("ticket-list-remove-1", cx);
+        window.render_frame(cx);
+        window.click("ticket-list-add", cx);
+        window.render_frame(cx);
+        window.click("ticket-list-name", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.simulate_input(handle, "Mine");
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("ticket-list-query", cx);
+    })
+    .unwrap();
+    cx.simulate_input(handle, "assignee = currentUser()");
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("ticket-list-save", cx);
+        window.render_frame(cx);
+        assert!(window.find("ticket-list-row-2").visible(), "the new one, last");
+        window.click("settings-save", cx);
+    })
+    .unwrap();
+    let saved = saved.borrow();
+    let lists = &saved.as_ref().unwrap().ticket_lists;
+    assert_eq!(lists.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(), ["a", "b", "Mine"], "a before c, b last, c removed");
+    assert_eq!((lists[2].integration.as_str(), lists[2].query.as_str()), ("acme", "assignee = currentUser()"));
 }
 
 /// Over a project's layer: its settings alone, the one it sets with ↺,

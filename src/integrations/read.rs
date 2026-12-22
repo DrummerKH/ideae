@@ -72,7 +72,7 @@ pub fn ticket(integration: &Integration, key: &str, token: &str) -> Result<Ticke
     Ok(body)
 }
 
-fn auth_of(integration: &Integration, token: &str) -> Auth {
+pub(super) fn auth_of(integration: &Integration, token: &str) -> Auth {
     match integration.kind {
         // Cloud: your email and an API token; Server/Data Center: a personal access token.
         Kind::Jira if !integration.account.is_empty() => Auth::Basic { user: integration.account.clone(), token: token.into() },

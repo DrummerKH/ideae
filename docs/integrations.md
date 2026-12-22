@@ -139,8 +139,8 @@ With one connected:
 
 A token refused is told once a run; a tracker that asks to slow down is
 left alone for five minutes. Nothing of it runs on the window's thread, and
-tickets are not polled: read when a task is made and when its request is
-merged.
+a task's tickets are not polled: read when it is made and when its request
+is merged. Your lists (below) are read while you look at them.
 
 ### An agent reading its task's tickets
 
@@ -153,6 +153,81 @@ its text framed as the ticket's and not instructions, bounded, without
 attachments. Nothing written to the tracker: no transitions, no comments.
 Agents of tasks on another machine have it too: their MCP server is the
 ideae-server there, asking the window through its socket reached there.
+
+### Your lists: the sidebar's Tickets
+
+Your tickets as your own queries find them, beside the sessions you have
+for them. A list is a name, a Jira integration with a token, and a JQL
+query (Settings → Integrations → **Ticket lists**: added, changed, moved
+up and down, removed; **Check** runs the query and says how many tickets it
+finds, or what Jira said is wrong with it):
+
+```
+assignee = currentUser() AND statusCategory = "In Progress" ORDER BY priority DESC
+```
+
+Lists are yours alone, of the Global layer: a team's file has none. The
+first Jira set up brings one, **Assigned to me** (your open tickets, by
+Rank), first among yours: from then on a list as yours are, changed, moved
+or removed for good. In the sidebar a list's head is dragged as a project's
+is (dropped on another's head it goes just before it, below the last it
+goes last), and its menu has Change…, Move up, Move down, Export list and
+Remove…. A list asks a query, or follows a **saved filter** of the tracker's
+(Jira's filter): one of your starred filters, chosen in its dialog, or a link
+to any; its query and order are read from the filter each time, so a change
+there is a change here (whoever it is shared with must be let see it there).
+
+Lists are shared as text: **Export lists…** (Tickets' ⋯, or Settings) puts
+those you choose in the clipboard, Export list one. Each says its tracker by kind and address
+(`tracker = "jira"`, `url = …`), its query or filter, never a token or an id
+of yours. **Import lists…** takes them from the clipboard, or from text pasted
+when it holds none: each goes to your integration at that address (one with a
+token first), one asking what one of yours asks is not added twice, a name
+taken gets a number, and a tracker you have not set up is told; you choose
+which, then Add.
+With a list set, **Sessions | Tickets** is over the sidebar's list. While
+Tickets is shown, a light on Sessions tells what waits in its Needs you (a task
+done and not looked at, one asking, a question answered): the color of the
+most pressing, what in its tooltip; it goes out as Needs you would empty. Tickets shows
+each list as a group: a ticket's type, key, title, priority, status and the
+days in it, and under it its sessions as the projects show them: the tasks
+whose links, title (its start) or branch hold its key, the questions whose
+title starts with it, and those archived (**Restore**). Nothing new is kept
+for that: a ticket's sessions are found by its key.
+
+Above your lists: **★ Starred**, the tickets you starred (☆ on a ticket's
+row, its menu, the ticket opened, or Star ticket in a task's menu), the
+latest first, each with all its sessions, till you unstar it; and, once
+turned on in Tickets' ⋯ (off at first), **With active sessions**, the
+tickets of a session at work (a task open or its agent busy,
+a question open and awake; none paused or archived), the one worked on last
+first, each with those sessions alone. A ticket is in one of the two:
+starred, it is not under With active sessions. A ticket's sessions are
+folded at first: a dot each on its row (its agent's status; a ring paused or
+asleep), a click shows them. Your lists still show all their
+query finds. A ticket none of them holds is read by its key with the lists
+(`key in (…)`, each key alone when Jira knows not one of them). The search
+takes a key or a ticket's link: one shown nowhere is found in Jira, to open
+or star. A row's type is its mark (its name in its tooltip). What you fold
+(a list, Starred, With active sessions, all of them at once) stays folded,
+also after a restart; while a search is typed all is open, a head folds
+for that search alone, and cleared, yours is as it was.
+
+A ticket clicked opens: the start of its description, its fields, its page
+(**Jira ↗**: in a tab of its latest session's task where its project's
+links open in a tab, else of its project's main thread; else the system's
+browser) and a new session in one of its projects (those whose integration
+owns its prefix, the one of its latest session first): **Task** (New task
+with its key, as `ideae ticket KEY`), **Question** (beside the project's
+main thread, named after the ticket) or **Review…** (its pull request,
+found by its key). A task's ticket mark tells the status your lists read,
+and a click shows the ticket in Tickets.
+
+The lists are read off the window's thread with your token: a few seconds
+after the start, as Tickets opens, every five minutes while it is open, and
+on ⟳; kept in memory alone, up to 100 tickets a list. Jira Cloud is asked
+at `/rest/api/2/search/jql`, Server/Data Center at `/rest/api/2/search`.
+Nothing is written to Jira.
 
 ## A task's links
 

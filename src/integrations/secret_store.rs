@@ -11,7 +11,7 @@
 use std::collections::HashMap;
 use std::sync::RwLock;
 
-use gpui_kit::{App, Task};
+use gpui_kit::{App, AppContext as _, Task};
 
 /// Tokens read once this run, by their id: the background jobs that use
 /// them ask no keyring and no window.
@@ -56,6 +56,17 @@ fn stand_in() -> Option<String> {
 pub(crate) static ITEM: crate::keyring::Kind = crate::keyring::Kind { kind: "integration-token", key: "account", path: "token", user: "token" };
 
 /// The token of `id`: kept already, else from the keyring.
+/// A job of `integration`'s with its token: the token from the keyring (asked now, at its first use), the job on
+/// a thread of its own. None in the keyring: not signed in.
+pub fn with_token<T: Send + 'static>(integration: &super::Integration, cx: &App, job: impl FnOnce(&super::Integration, &str) -> Result<T, super::IntError> + Send + 'static) -> Task<Result<T, super::IntError>> {
+    let token = read(&integration.secret_id(), cx);
+    let integration = integration.clone();
+    cx.background_spawn(async move {
+        let Some(token) = token.await else { return Err(super::IntError::NotSignedIn { hint: "its token is not in the keyring: give it again in Settings → Integrations".into() }) };
+        crate::procs::on_thread(move || job(&integration, &token)).await
+    })
+}
+
 pub fn read(id: &str, cx: &App) -> Task<Option<String>> {
     if let Some(token) = stand_in().or_else(|| known(id)) {
         return Task::ready(Some(token));

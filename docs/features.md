@@ -146,8 +146,9 @@ Linear link has the issue's title in it: the task and its branch are named
 from it at once (`ENG-123_fixTheLoginForm`).
 
 A task keeps its tickets and links; its key is a mark on its row that opens
-it. Which tracker a key is of, and settings for a space or a project of its
-own: [integrations](integrations.md).
+it (or, when one of your lists holds it, shows it in the sidebar's Tickets,
+its status beside the key). Which tracker a key is of, your lists, and
+settings for a space or a project of its own: [integrations](integrations.md).
 
 ## Chats of no project
 

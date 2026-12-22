@@ -25,6 +25,7 @@ src/workspace/layered.rs   each project's layers resolved into an `Arc<Resolved>
 src/workspace/notes.rs     a note of your own on a task, a question, an archived task: its dialog, shown and archived with it; what a search finds a task or question by
 src/workspace/links_ui.rs  a task's links: its ticket opened, a link added, an integration offered for a tracker not set up, a request's changes told
 src/workspace/tickets_ui.rs  tickets read with your token: a new task named from its ticket, its mark checked, still open at a merge
+src/workspace/tickets_view.rs  the sidebar's Tickets, its model: your lists read (start, opening, every 5 minutes, ⟳), a ticket's sessions found by its key, what a ticket's row does
 src/workspace/side.rs      worktrees an agent made for itself: told apart, folded under their task, no agent of their own
 src/workspace/automation.rs  a project's setup, teardown and check, the trust its .ideae.toml needs, hints, Project settings…
 src/workspace/agents_ui.rs choosing agents: the picker, a project's agent, Continue with another agent
@@ -37,7 +38,7 @@ src/workspace/insights.rs  Insights read in the background (on the tab's opening
 src/workspace/archive_ui.rs Archive (a task's everyday end), the archived list, Restore, an agent's worktree removed
 src/workspace/present.rs   presenting: only the tasks chosen stay in the window, the rest out of the list and the notifications
 src/workspace/steps_ui.rs  a task's reviewer asked (task/reviewer.rs): a question of the project's reviewer agent beside its agent, the review before a push
-src/sidebar/       left sidebar (inbox, projects, tasks, drag and drop): mod.rs the list and its state (Sidebar), rows.rs, rail.rs (the narrow rail), menus.rs
+src/sidebar/       left sidebar (inbox, projects, tasks, drag and drop): mod.rs the list and its state (Sidebar), rows.rs, rail.rs (the narrow rail), menus.rs, tickets.rs (Sessions | Tickets: your lists, a ticket's row and its sessions)
 src/task/          one task, a module: what is private to it is seen by all of its files (`use super::*`)
   mod.rs           the task itself: its state, the refresh loop, tabs and panes
   agent_tab.rs     the task's agents (its own and its questions', `Who`, `AgentState`): what is sent to them, their restart, queued prompts
@@ -107,12 +108,15 @@ src/ui_scale.rs    the interface text (Settings, Ctrl+Alt+=/-/0, at first the sy
 src/style.rs       the window's style as what it draws (`look().plates`, `.cards`, `.tab_heads`…): Classic's values and Air's; views ask it, not which style it is
 src/layers.rs      settings in layers: Global (Settings) → a space's → the team's (.ideae.toml [project], [integrations.<id>]) → a project's own; `resolve`, lists by id, a project's fields of before layers read and written back
 src/layers_ui.rs   Settings over a layer (its switch): a space's or a project's page, where each value comes from, ↺; integrations listed and added (docs/integrations.md)
+src/ticket_lists_ui.rs  Settings → Integrations' Ticket lists: a name, an integration, its query or a saved filter it follows (your starred, a link); moved, removed, Check;
+                   share.rs: lists exported as text to send (Export lists…), taken in from the clipboard or pasted (Import lists…), each to your tracker at its address
 src/integrations/  trackers and code hosts, set up as layered entries: `Tracker` (links and keys, no I/O), `CodeHost` (requests, review, CI, merged branches; blocking)
   mod.rs           kinds, an entry made an integration, which code host a remote is, IntError
   tickets.rs       tickets in text: links of known trackers, keys owned by prefix, a task's links
   github.rs gitlab.rs   through gh and glab, signed in here; a stand-in glab in the tests
   repos.rs         repositories to clone: the code hosts to list them of, their lists through gh and glab, the clone with its progress
   http.rs read.rs  a tracker's API with your token (ureq, a stand-in server in the tests); a ticket read: Jira Cloud/DC, Linear, YouTrack
+  search.rs        tickets a JQL finds (a list of Tickets): Cloud's /search/jql by pages, Data Center's /search; bounded; a saved filter's query read each time, your starred ones
   secret_store.rs  tokens by host and account in the keyring, asked on first use; sealed here where there is none
 src/insights/      Insights, no UI: tokens by day and model read from transcripts (tokens.rs, prices), ideae's own events log and the findings
                    it gives (events.rs: checks, CI steps, permission waits, conflicts, the judge; each with its cost), Allow's settings.json change

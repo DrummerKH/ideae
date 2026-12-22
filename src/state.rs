@@ -26,6 +26,11 @@ pub struct State {
     pub told_unlisted: bool,
     pub active_collapsed: bool,
     pub starred_collapsed: bool,
+    /// The sidebar showed Tickets in place of the projects.
+    pub tickets_shown: bool,
+    /// What you folded of Tickets.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub tickets_folded: TicketFolds,
     /// A presentation that was on: it is on again after a restart, or the
     /// restart would show everything.
     pub presenting: Option<PresentingState>,
@@ -56,6 +61,87 @@ pub struct State {
     /// state.json without it was written by an older build since.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub machine_rev: u64,
+}
+
+/// A list of the sidebar's Tickets: the tickets a query of yours finds in
+/// a tracker. Yours alone (Global's layer), never a team's file.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, Default)]
+#[serde(default)]
+pub struct TicketList {
+    pub name: String,
+    /// The integration asked, by its id: of any layer (Settings, a space,
+    /// a project's own or its team's file).
+    pub integration: String,
+    /// In the tracker's language: Jira's JQL.
+    pub query: String,
+    /// A saved filter of the tracker's it follows instead, by its id (Jira's filter): its query read from it each
+    /// time, so a change to it there is a change here.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub filter: String,
+}
+
+/// A ticket starred in Tickets: above your lists, each with all its sessions, till it is unstarred.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, Default)]
+#[serde(default)]
+pub struct StarredTicket {
+    /// In capitals: `DEV-123`.
+    pub key: String,
+    /// The integration it was read with when starred, by its id; none when it was not read yet.
+    pub integration: String,
+}
+
+/// What a list asks (`TicketList::asks`), of its query and saved filter: `filter <id>`, else the query on one line.
+pub fn list_asks(query: &str, filter: &str) -> String {
+    if filter.is_empty() { query.split_whitespace().collect::<Vec<_>>().join(" ") } else { format!("filter {filter}") }
+}
+
+/// What is folded of Tickets: lists by their names, Starred, With active sessions.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, Default)]
+#[serde(default)]
+pub struct TicketFolds {
+    pub lists: std::collections::BTreeSet<String>,
+    pub starred: bool,
+    pub working: bool,
+}
+
+impl TicketFolds {
+    pub(crate) fn is_folded(&self, fold: &crate::workspace::tickets_view::TicketFold) -> bool {
+        use crate::workspace::tickets_view::TicketFold;
+        match fold {
+            TicketFold::List(name) => self.lists.contains(name),
+            TicketFold::Starred => self.starred,
+            TicketFold::Working => self.working,
+        }
+    }
+}
+
+impl TicketList {
+    /// The list a Jira brings: your open tickets.
+    pub fn default_for(integration: &str) -> Self {
+        Self {
+            name: "Assigned to me".into(),
+            integration: integration.into(),
+            query: "assignee = currentUser()\nAND resolution = Unresolved\nAND statusCategory != Done\nORDER BY Rank ASC".into(),
+            filter: String::new(),
+        }
+    }
+
+    /// What it asks its tracker, the same for two lists that find the same: its filter, else its query on one line.
+    pub fn asks(&self) -> String {
+        list_asks(&self.query, &self.filter)
+    }
+
+    /// The list a Jira brings, once: first among yours, unless one of yours asks the same; a list like
+    /// them from then on. Whether it was due.
+    pub fn seed(settings: &mut Settings, jira: Option<&str>) -> bool {
+        let Some(jira) = jira.filter(|_| settings.default_ticket_list) else { return false };
+        let list = Self::default_for(jira);
+        if !settings.ticket_lists.iter().any(|l| l.integration == list.integration && l.asks() == list.asks()) {
+            settings.ticket_lists.insert(0, list);
+        }
+        settings.default_ticket_list = false;
+        true
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
@@ -145,6 +231,18 @@ with_defaults! {
         /// and the integrations of a team's file stay silent.
         #[serde(default = "yes")]
         pub tickets: bool = true,
+        /// The sidebar's Tickets: lists of tickets your queries find, in their order.
+        #[serde(default)]
+        pub ticket_lists: Vec<TicketList> = Vec::new(),
+        /// The list a Jira brings (`TicketList::default_for`) still to come: put among yours once a Jira is set up.
+        #[serde(default = "yes")]
+        pub default_ticket_list: bool = true,
+        /// Tickets starred, the latest first: Tickets' Starred, above your lists.
+        #[serde(default)]
+        pub starred_tickets: Vec<StarredTicket> = Vec::new(),
+        /// Tickets' With active sessions, under Starred: the tickets of a session at work (Tickets' ⋯).
+        #[serde(default)]
+        pub tickets_working: bool = false,
         /// Global's layer of how a ticket's task names its branch, its request's
         /// title, and what the request says of its tickets (crate::layers).
         #[serde(default)]

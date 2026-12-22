@@ -92,6 +92,7 @@ mod sysmon;
 mod task;
 mod file_kinds;
 mod theme;
+mod ticket_lists_ui;
 mod trash;
 mod ui_scale;
 mod update;

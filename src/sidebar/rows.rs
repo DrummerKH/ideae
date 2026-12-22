@@ -176,6 +176,7 @@ impl Workspace {
             .on_drop(cx.listener(move |this, row: &DraggedRow, _, cx| match row {
                 DraggedRow::Project { ix, .. } => this.move_project(*ix, pi, cx),
                 DraggedRow::Task { project, path, .. } => this.move_task(path, *project, Some(0), cx),
+                DraggedRow::List { .. } => {}
             }))
             .context_menu(move |m, _, _| menu(m, this.clone()))
             .into_any_element()
@@ -329,6 +330,7 @@ impl Workspace {
                 QuestionRows::Asked => true,
                 QuestionRows::Needed => asks || q.unread,
                 QuestionRows::Live => asks || works || q.unread,
+                QuestionRows::Only(only) => only == n,
             };
             if !wanted || (closed && !nested) || !(all || found_q(n)) {
                 continue;
@@ -342,7 +344,15 @@ impl Workspace {
                 state
             };
             let in_hand = !closed && front == Some(crate::task::FrontRow::Question(n));
-            let group = SharedString::from(format!("{}question-{}-{n}", match rows { QuestionRows::All | QuestionRows::Asked => "", QuestionRows::Needed => "waiting-", QuestionRows::Live => "folded-" }, t.path.display()));
+            // Under its ticket, its title without the ticket's key.
+            let title: SharedString = match rows {
+                QuestionRows::Only(_) => {
+                    let keys: Vec<String> = crate::integrations::tickets::key_at_start(&q.title).map(str::to_uppercase).into_iter().collect();
+                    self.session_name(&q.title, &keys, "Question").into()
+                }
+                _ => q.title.clone().into(),
+            };
+            let group = SharedString::from(format!("{}question-{}-{n}", match rows { QuestionRows::All | QuestionRows::Asked => "", QuestionRows::Needed => "waiting-", QuestionRows::Live => "folded-", QuestionRows::Only(_) => "ticket-" }, t.path.display()));
             let (open, close) = (path.clone(), path);
             let closer = div().when(closed, |d| d.invisible()).opacity(0.).group_hover(group.clone(), |s| s.opacity(1.)).child(
                 Button::new(SharedString::from(format!("question-close-{n}")))
@@ -369,6 +379,8 @@ impl Workspace {
                     .test_support()
                     .relative()
                     .mx(air_inset(cx))
+                    // Under its ticket, a step in as the ticket's other sessions are.
+                    .when(matches!(rows, QuestionRows::Only(_)), |s| s.ml(air_inset(cx) + sidebar_px(tickets::UNDER_TICKET, cx)))
                     .mt(spx(AIR_CARD_GAP))
                     // Under its task, a step in as a task's own worktrees are.
                     .pl(if nested { spx(28.) } else { spx(12.) })
@@ -387,7 +399,7 @@ impl Workspace {
                             .items_center()
                             .child(div().flex_none().w(spx(10.)).text_xs().children(glyph.map(|(glyph, color)| div().text_color(color).child(glyph))))
                             .child(kind_mark(kind, cx))
-                            .child(div().flex_1().min_w_0().truncate().text_size(spx(13.)).line_height(spx(20.)).child(q.title.clone()))
+                            .child(div().flex_1().min_w_0().truncate().text_size(spx(13.)).line_height(spx(20.)).child(title.clone()))
                             .children(q.unread.then(|| div().flex_none().size(spx(6.)).rounded_full().bg(tint)))
                             .child(closer),
                     )
@@ -427,7 +439,7 @@ impl Workspace {
                             .items_center()
                             .child(div().flex_none().w(spx(10.)).text_xs().children(glyph.map(|(glyph, color)| div().text_color(color).child(glyph))))
                             .child(kind_mark(Kind::Question, cx))
-                            .child(div().flex_1().min_w_0().truncate().text_size(spx(13.)).line_height(spx(18.)).child(q.title.clone()))
+                            .child(div().flex_1().min_w_0().truncate().text_size(spx(13.)).line_height(spx(18.)).child(title.clone()))
                             // Compact, a row of one line: what it does at its end.
                             .when(compact && !second.is_empty(), |row| {
                                 row.child(div().flex_shrink_0().max_w(spx(140.)).truncate().text_xs().text_color(muted).child(second.join(" · ")))
@@ -1075,8 +1087,9 @@ impl Workspace {
     }
 
     pub(super) fn render_task(&self, pi: usize, ti: usize, place: Place, cx: &mut Context<Self>) -> AnyElement {
-        // Out of the project's list, at the top: in Needs you, or Starred.
-        let in_active = matches!(place, Place::Front | Place::Starred);
+        // Out of the project's list: at the top (Needs you, Starred), or under its ticket in Tickets.
+        let in_active = matches!(place, Place::Front | Place::Starred | Place::Ticket);
+        let in_front = matches!(place, Place::Front | Place::Starred);
         let project = &self.projects[pi];
         let t = &project.tasks[ti];
         let path = t.path.clone();
@@ -1085,6 +1098,9 @@ impl Workspace {
         let label: SharedString = if listed {
             let letter = crate::workspace::variants::letter(t.variant);
             if t.note.is_empty() { letter } else { format!("{letter} · {}", t.note) }.into()
+        } else if place == Place::Ticket {
+            let keys = crate::workspace::tickets_view::keys_of(&t.links, &t.title, &t.branch);
+            self.session_name(&self.task_title(pi, ti, cx), &keys, if t.review { "Review" } else { "Task" }).into()
         } else {
             self.task_title(pi, ti, cx).into()
         };
@@ -1142,13 +1158,23 @@ impl Workspace {
             None if compact => {}
             None => details.extend(since),
         }
+        // Under its ticket a paused session says so, first: no Paused line holds it there.
+        let paused_here = place == Place::Ticket && t.paused();
+        if paused_here {
+            if compact { &mut always } else { &mut details }.insert(0, "paused".into());
+        }
         let pr_status = project.values().pull_requests;
         // Its ticket's mark: the first one's key, and how many more.
-        let ticket = crate::state::with_settings(|s| s.tickets).then(|| t.ticket().cloned().zip(crate::integrations::tickets::mark(&t.links))).flatten();
+        // Under its ticket in Tickets, the ticket is said by the row above.
+        let ticket = crate::state::with_settings(|s| s.tickets).then(|| t.ticket().cloned().zip(crate::integrations::tickets::mark(&t.links))).flatten().filter(|_| place != Place::Ticket);
         // A compact card names its ticket once: not again by a branch named after it, nor beside a title holding it.
         let key = ticket.as_ref().map(|(l, _)| l.key.to_lowercase());
         let names_key = |text: &str| key.as_ref().is_some_and(|key| text.to_lowercase().contains(key.as_str()));
-        let key_right = compact && ticket.is_some() && !names_key(label.as_ref());
+        // Tickets holds it: a click shows it there.
+        let in_lists = ticket.as_ref().is_some_and(|(l, _)| self.in_tickets(&l.key));
+        // A compact card whose title holds the key: no mark at its end, unless Tickets holds it (a click shows it there).
+        let title_names_key = compact && names_key(label.as_ref());
+        let key_right = compact && ticket.is_some() && (!title_names_key || in_lists);
         // What stays whole at the end of the second line.
         let mut fixed: Vec<String> = Vec::new();
         // Air: the branch after a branch's mark (the main checkout's house is by its title already).
@@ -1230,10 +1256,11 @@ impl Workspace {
         let auto_marks = t.live.view.as_ref().map(|v| v.read(cx).auto_marks(cx)).unwrap_or_default();
         // A compact card's failures at its end, the rarest.
         let (auto_alarms, auto_marks): (Vec<_>, Vec<_>) = auto_marks.into_iter().partition(|(mark, _)| compact && mark.starts_with('✗'));
-        let needs = if in_active { None } else { needs };
+        // Under its ticket as in its project's list: what its agent asks, under it.
+        let needs = if in_front { None } else { needs };
         // What its agent said: the start under the task in Needs you, the whole in its tooltip.
         let said = t.live.view.as_ref().and_then(|v| self.said_shown(v, cx));
-        let lead = t.live.view.as_ref().filter(|_| in_active && said.is_some()).and_then(|v| {
+        let lead = t.live.view.as_ref().filter(|_| in_front && said.is_some()).and_then(|v| {
             let agent = &v.read(cx).agent;
             let asks = matches!(agent.status, AgentStatus::NeedsInput(_));
             agent.shown_said().map(|said| (said.lead.clone(), asks))
@@ -1263,7 +1290,9 @@ impl Workspace {
         // Its kind's mark before its title (Classic: a review's alone, a task is the most of the list); the main
         // checkout its house; a variant or an agent's worktree none.
         let kind = (!t.main && !listed && t.live.side.is_none() && (cards || t.review)).then_some(if t.review { Kind::Review } else { Kind::Task });
-        let indented = listed || ((t.live.side.is_some() || t.spawned_by.is_some()) && place == Place::List);
+        // Under its ticket (Air): its card a step in, the line from the ticket's mark beside it.
+        let under_ticket = cards && place == Place::Ticket;
+        let indented = listed || (place == Place::Ticket && !cards) || ((t.live.side.is_some() || t.spawned_by.is_some()) && place == Place::List);
         // Air: a question's or a kept tab's row in front, this one is lit only as its parent, without the bar.
         let parent_front = cards && in_view && !is_active;
         let stripe = if in_view {
@@ -1288,8 +1317,9 @@ impl Workspace {
                 // Read and not found: red, its key mistyped or the ticket gone.
                 let linked = !ticket.url.is_empty();
                 let missing = ticket.missing;
+                // Its key alone: its status is in Tickets, a click away.
                 let mark = if missing { format!("{mark} not found") } else { mark };
-                let (this, at, why) = (this.clone(), at.clone(), why.clone());
+                let (this, at, why, shown, key) = (this.clone(), at.clone(), why.clone(), in_lists && !missing, ticket.key.clone());
                 div()
                     .id(SharedString::from(format!("ticket-{}", path.display())))
                     .flex_none()
@@ -1300,6 +1330,8 @@ impl Workspace {
                         let read = if ticket.title.is_empty() { String::new() } else { format!("{}: {} ({})\n", ticket.key, ticket.title, ticket.status) };
                         let say = if missing {
                             format!("{} was not found by its tracker: a mistyped key, or a ticket gone", ticket.key)
+                        } else if shown {
+                            format!("{read}Show it in Tickets, with its sessions")
                         } else if linked {
                             format!("{read}Open {} in the browser{why}", ticket.url)
                         } else {
@@ -1310,7 +1342,10 @@ impl Workspace {
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(move |_, window, cx| {
                         cx.stop_propagation();
-                        let _ = this.update(cx, |w, cx| w.open_ticket(&at, window, cx));
+                        let _ = this.update(cx, |w, cx| match shown {
+                            true => w.show_ticket_of(&key, window, cx),
+                            false => w.open_ticket(&at, window, cx),
+                        });
                     })
             }
         };
@@ -1324,6 +1359,7 @@ impl Workspace {
                 true => s
                     .relative()
                     .mx(air_inset(cx))
+                    .when(under_ticket, |s| s.ml(air_inset(cx) + sidebar_px(tickets::UNDER_TICKET, cx)))
                     .mt(spx(AIR_CARD_GAP))
                     .pl(if indented { spx(28.) } else { spx(12.) })
                     .pr(spx(12.))
@@ -1357,7 +1393,12 @@ impl Workspace {
                             .flex_none()
                             .w(spx(10.))
                             .text_xs()
-                            .when_some(glyph, |s, (g, color)| s.text_color(color).child(g)),
+                            .when_some(glyph, |s, (g, color)| s.text_color(color).child(g))
+                            // Paused: two short bars, as a pause is drawn, in the middle of the title's line.
+                            .when(paused_here && glyph.is_none(), |s| {
+                                let bar = || div().w(px(2.5)).h(spx(9.)).rounded_full().bg(muted);
+                                s.child(h_flex().h(if cards { spx(20.) } else { spx(18.) }).items_center().gap(px(2.5)).child(bar()).child(bar()))
+                            }),
                     )
                     .when(cards && t.main, |s| s.child(svg().path("side-icons/house.svg").size(spx(15.)).flex_none().text_color(muted)))
                     .children(kind.map(|kind| kind_mark(kind, cx)))

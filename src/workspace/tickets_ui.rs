@@ -56,7 +56,7 @@ impl Workspace {
 
     /// Whether an integration may be asked now: else what stops it. A token
     /// refused is asked about again once another is given.
-    fn may_ask(&self, integration: &Integration) -> Result<(), IntError> {
+    pub(super) fn may_ask(&self, integration: &Integration) -> Result<(), IntError> {
         match self.ticket_trouble.get(&integration.id) {
             Some((e @ IntError::RateLimited, at)) if at.elapsed() <= SLOW_DOWN => Err(e.clone()),
             Some((e @ IntError::NotSignedIn { .. }, at)) if !crate::integrations::secret_store::changed_since(*at) => Err(e.clone()),
@@ -70,11 +70,9 @@ impl Workspace {
         if let Err(e) = self.may_ask(&integration) {
             return Task::ready(Err(e));
         }
-        let token = crate::integrations::secret_store::read(&integration.secret_id(), cx);
+        let read = crate::integrations::secret_store::with_token(&integration, cx, move |i, token| crate::integrations::read::ticket(i, &key, token));
         cx.spawn_in(window, async move |this, cx| {
-            let token = token.await.ok_or_else(|| IntError::NotSignedIn { hint: "its token is not in the keyring: give it again in Settings → Integrations".into() })?;
-            let job = integration.clone();
-            let read = cx.background_spawn(crate::procs::on_thread(move || crate::integrations::read::ticket(&job, &key, &token))).await;
+            let read = read.await;
             let _ = this.update_in(cx, |w, window, cx| match &read {
                 Err(e) => w.reading_failed(&integration, e.clone(), window, cx),
                 Ok(_) => {
@@ -96,7 +94,7 @@ impl Workspace {
         })
     }
 
-    fn reading_failed(&mut self, integration: &Integration, error: IntError, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn reading_failed(&mut self, integration: &Integration, error: IntError, window: &mut Window, cx: &mut Context<Self>) {
         // A ticket not there is the ticket's matter (its mark says so), not the integration's.
         if error == IntError::NotFound {
             return;

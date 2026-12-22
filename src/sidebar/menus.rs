@@ -135,6 +135,7 @@ impl Workspace {
         let menu = move |menu: PopupMenu, _: &mut Window, _: &mut Context<PopupMenu>| {
             let (ticket, open_w, open_p, link_w, link_p) = (ticket.clone(), this.clone(), menu_path.clone(), this.clone(), menu_path.clone());
             let (follow_w, follow_p) = (this.clone(), menu_path.clone());
+            let star_w = this.clone();
             let (g, pg) = (this.clone(), menu_path.clone());
             let branch = branch.clone();
             // The model's commands (commands.rs) on this row's task.
@@ -190,6 +191,13 @@ impl Workspace {
                     }))
                     .when(!ticket.url.is_empty(), |m| m.item(crate::copying::item("Copy ticket link", ticket.url.clone())))
                     .item(crate::copying::item("Copy ticket key", key.clone()))
+                    .item({
+                        let starred = crate::workspace::tickets_view::is_starred(&key);
+                        let (key, integration) = (key.clone(), ticket.integration.clone());
+                        PopupMenuItem::new(format!("{} ticket {key}", if starred { "Unstar" } else { "Star" })).icon(menu_icon(if starred { "star-off" } else { "star" })).on_click(move |_, window, cx| {
+                            let _ = star_w.update(cx, |w, cx| w.star_ticket(&key, &integration, window, cx));
+                        })
+                    })
                     .item(PopupMenuItem::new("New task for this ticket…").on_click(move |_, window, cx| {
                         let _ = follow_w.update(cx, |w, cx| w.new_task_for_ticket(&follow_p, window, cx));
                     }))

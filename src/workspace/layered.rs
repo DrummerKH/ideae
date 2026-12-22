@@ -69,6 +69,7 @@ impl Workspace {
                 }
             }
         }
+        self.note_default_jira(cx);
         cx.notify();
     }
 

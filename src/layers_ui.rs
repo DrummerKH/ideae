@@ -79,6 +79,14 @@ impl Layers {
         }
     }
 
+    /// The integrations a project's layers give, its own too.
+    pub fn integrations(&self, settings: &state::Settings, pi: usize) -> Vec<(layers::Entry, layers::Layer)> {
+        match self.projects.get(pi) {
+            Some(p) => layers::integrations_of(&settings.integrations, self.space_of(p).map(|s| &s.settings), Some(&p.team), &p.settings),
+            None => Vec::new(),
+        }
+    }
+
     fn own(&self, scope: Scope) -> Option<&Overrides> {
         match scope {
             Scope::Global => None,
@@ -442,6 +450,7 @@ pub fn integrations_page(draft: &Rc<RefCell<state::Settings>>, layers: &LayersDr
             "Trackers (Jira, Linear, YouTrack, GitHub and GitLab issues) and code hosts (GitHub, GitLab). A tracker owns the prefixes of its keys (DEV, OPS): a key is its tracker's, never guessed. A space or a project adds its own over these; Settings for: switches to them.",
         )
         .group(SettingGroup::new().title("Tickets").item(off))
+        .group(crate::ticket_lists_ui::group(draft, layers))
         .group(integrations_group(draft, layers, Scope::Global))
         .group(keys)
 }

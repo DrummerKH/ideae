@@ -174,6 +174,9 @@ fn tickets_read_out_of_any_text() {
         tickets::links_in(&with_key);
         tickets::ticket_in(&with_key, &all);
         tickets::key_at_start(head);
+        crate::sidebar::tickets::without_key(&format!("DEV-12 {head}"));
+        crate::sidebar::tickets::without_key(head);
+        crate::sidebar::tickets::opening_lines(head, 3);
         if let Some(linked) = tickets::link_keys(&with_key, &all) {
             assert!(linked.contains("[DEV-12](https://example.atlassian.net/browse/DEV-12)"));
         }

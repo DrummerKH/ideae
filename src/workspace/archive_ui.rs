@@ -616,6 +616,7 @@ impl Workspace {
                         };
                         window.push_notification(Notification::info(told).title(if deferred.is_some() { "Deferred" } else { "Archived" }), cx);
                         this.save(cx);
+                        this.read_archived_tickets(cx);
                     }
                     Err((written, e)) => {
                         if let Some(entry) = this.entry_mut(&path) {
@@ -1398,6 +1399,7 @@ impl Workspace {
                     Conversation::Summary { profile: None, .. } => None,
                 };
                 let mut problems = Vec::new();
+                this.read_archived_tickets(cx);
                 // Looked at while it came back: in view where it is now.
                 this.made_at(&placeholder, &path);
                 if woke {

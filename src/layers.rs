@@ -339,7 +339,7 @@ pub fn resolve(global: &Overrides, space: Option<&Overrides>, team: Option<&Over
         let Some(overrides) = overrides else { continue };
         overrides.apply(layer, &mut resolved.values, &mut resolved.from);
         for entry in &overrides.integrations {
-            merge_entry(&mut resolved, entry, layer);
+            merge_entry(&mut resolved.integrations, &mut resolved.errors, entry, layer);
         }
         for snippet in overrides.prompts.iter().filter(|s| !s.id.trim().is_empty()) {
             resolved.prompts.retain(|(s, _)| s.id != snippet.id);
@@ -353,12 +353,25 @@ pub fn resolve(global: &Overrides, space: Option<&Overrides>, team: Option<&Over
     resolved
 }
 
-fn merge_entry(resolved: &mut Resolved, entry: &Entry, layer: Layer) {
+/// A project's integrations alone, merged as `resolve` merges them: none of its values, prompts or file kinds.
+pub fn integrations_of(global: &[Entry], space: Option<&Overrides>, team: Option<&Overrides>, project: &Overrides) -> Vec<(Entry, Layer)> {
+    let (mut integrations, mut errors) = (Vec::new(), Vec::new());
+    let layers = [(Layer::Global, Some(global)), (Layer::Space, space.map(|o| o.integrations.as_slice())), (Layer::Team, team.map(|o| o.integrations.as_slice())), (Layer::Project, Some(project.integrations.as_slice()))];
+    for (layer, entries) in layers {
+        for entry in entries.into_iter().flatten() {
+            merge_entry(&mut integrations, &mut errors, entry, layer);
+        }
+    }
+    integrations.retain(|(entry, _)| !entry.disabled);
+    integrations
+}
+
+fn merge_entry(integrations: &mut Vec<(Entry, Layer)>, errors: &mut Vec<String>, entry: &Entry, layer: Layer) {
     if entry.id.trim().is_empty() {
-        resolved.errors.push(format!("An integration without an id ({}) is left out.", layer.label()));
+        errors.push(format!("An integration without an id ({}) is left out.", layer.label()));
         return;
     }
-    if let Some((known, _)) = resolved.integrations.iter_mut().find(|(e, _)| e.id == entry.id) {
+    if let Some((known, _)) = integrations.iter_mut().find(|(e, _)| e.id == entry.id) {
         known.over(entry);
         known.disabled = entry.disabled;
         return;
@@ -368,10 +381,10 @@ fn merge_entry(resolved: &mut Resolved, entry: &Entry, layer: Layer) {
     }
     let given = |s: &Option<String>| s.as_deref().is_some_and(|s| !s.trim().is_empty());
     if !given(&entry.kind) || !given(&entry.url) {
-        resolved.errors.push(format!("Integration \"{}\" ({}) needs a kind and a url to be added; it is left out.", entry.id, layer.label()));
+        errors.push(format!("Integration \"{}\" ({}) needs a kind and a url to be added; it is left out.", entry.id, layer.label()));
         return;
     }
-    resolved.integrations.push((entry.clone(), layer));
+    integrations.push((entry.clone(), layer));
 }
 
 /// The Global layer: what Settings hold of the layered settings.

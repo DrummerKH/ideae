@@ -15,6 +15,7 @@ pub mod gitlab;
 pub mod http;
 pub mod read;
 pub mod repos;
+pub mod search;
 pub mod secret_store;
 pub mod tickets;
 
@@ -59,6 +60,16 @@ impl Kind {
     /// Whether its tickets are keys like `DEV-123`, owned by prefix.
     pub fn keyed(self) -> bool {
         matches!(self, Kind::Jira | Kind::Linear | Kind::YouTrack)
+    }
+
+    /// Whether lists of its tickets are read (the sidebar's Tickets): Jira's for now.
+    pub fn lists(self) -> bool {
+        self == Kind::Jira
+    }
+
+    /// Whether a list may follow a saved filter of its (Jira's filter): Jira's for now.
+    pub fn saved_filters(self) -> bool {
+        self == Kind::Jira
     }
 }
 
@@ -175,6 +186,9 @@ pub enum IntError {
     ToolMissing(&'static str),
     NoRepository(String),
     Network(String),
+    /// The request refused as it is (HTTP 400: a query that does not parse, a key it does not know): what the
+    /// tracker said of it. Told as `Network` is; apart from it, a failed connection is not taken for this.
+    Refused(String),
     Parse(String),
 }
 
@@ -187,7 +201,7 @@ impl std::fmt::Display for IntError {
             IntError::RateLimited => write!(f, "Too many requests for now: asked again later"),
             IntError::ToolMissing(tool) => write!(f, "{tool} is not installed: install it, or give the integration a token"),
             IntError::NoRepository(why) => write!(f, "{why}"),
-            IntError::Network(why) => write!(f, "{why}"),
+            IntError::Network(why) | IntError::Refused(why) => write!(f, "{why}"),
             IntError::Parse(why) => write!(f, "An answer not understood: {why}"),
         }
     }
@@ -399,14 +413,25 @@ pub fn of_root(root: &Path) -> Vec<Integration> {
 /// The integrations a project's resolved layers hold; those that do not
 /// say what they are are left out (`Resolved::errors` tells why).
 pub fn of_resolved(resolved: &crate::layers::Resolved) -> Vec<Integration> {
+    of_entries(&resolved.integrations)
+}
+
+/// The integrations of entries merged from layers, each with the layer that added it.
+pub fn of_entries(entries: &[(crate::layers::Entry, crate::layers::Layer)]) -> Vec<Integration> {
     // Tickets off: a team's file says nothing.
     let tickets = crate::state::with_settings(|s| s.tickets);
-    resolved
-        .integrations
+    entries
         .iter()
         .filter(|(_, from)| tickets || *from != crate::layers::Layer::Team)
         .filter_map(|(entry, from)| Integration::from_entry(entry, *from))
         .collect()
+}
+
+/// The integrations a list of tickets may ask, out of those of every layer
+/// and project: Jira's, each id once (the first met).
+pub fn for_lists(all: impl IntoIterator<Item = Integration>) -> Vec<Integration> {
+    let mut seen = std::collections::HashSet::new();
+    all.into_iter().filter(|i| i.kind.lists() && seen.insert(i.id.clone())).collect()
 }
 
 /// The remote a code host's requests are asked about: `upstream` when

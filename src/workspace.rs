@@ -43,6 +43,7 @@ mod review_ui;
 #[cfg(test)]
 pub(crate) use review_ui::named_skill;
 mod tickets_ui;
+pub(crate) mod tickets_view;
 pub mod present;
 pub mod questions;
 mod crew;
@@ -146,6 +147,8 @@ pub struct Workspace {
     /// Integrations whose reading went wrong this run: told once, and left
     /// alone a while when the tracker asked to slow down.
     pub(crate) ticket_trouble: std::collections::HashMap<String, (crate::integrations::IntError, std::time::Instant)>,
+    /// The sidebar's Tickets: your lists as last read, what is open in them.
+    pub(crate) tickets: tickets_view::Tickets,
     /// The group of variants whose screen is in view, in place of a task.
     pub active_group: Option<String>,
     /// On the group's screen, the variant the menu bar's task items act on: the one clicked last.

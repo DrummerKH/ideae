@@ -41,7 +41,7 @@ impl Workspace {
     pub fn peek_sidebar(&mut self, open: bool, window: &Window, cx: &mut Context<Self>) {
         self.sidebar.peek_hovered = open;
         // Not closed under a search being typed.
-        let searching = !open && self.sidebar.search.read(cx).focus_handle(cx).is_focused(window);
+        let searching = !open && self.sidebar_search().read(cx).focus_handle(cx).is_focused(window);
         let rest = crate::state::with_settings(|s| s.rail_open_ms);
         // Set never to open: the rail alone, for going from task to task.
         if open == self.sidebar.sidebar_peek || searching || (open && rest == 0) {

@@ -40,6 +40,16 @@ const TICK: &[(When, Tend)] = &[
             }
         }
     }),
+    // Tickets open: Starred's and With sessions' tickets not read yet, soon after they come (a task made, a star).
+    (When::Each, |this, _, window, cx| {
+        if this.tickets.shown {
+            if this.tickets.stale {
+                this.read_ticket_lists(window, cx);
+            } else {
+                this.read_missing_tickets(false, window, cx);
+            }
+        }
+    }),
     (When::Every(u32::MAX, 1), |this, _, window, cx| {
         this.welcome_agents(window, cx);
         this.offer_agent_hooks(window, cx);
@@ -235,6 +245,7 @@ impl Workspace {
             insight: Default::default(),
             fetched: Default::default(),
             ticket_trouble: Default::default(),
+            tickets: tickets_view::Tickets::shown(saved.tickets_shown, saved.tickets_folded.clone()),
             build: crate::build_watch::BuildWatch::new(),
             auto: Default::default(),
             archive_dir: crate::archive::root(),
@@ -469,6 +480,7 @@ impl Workspace {
             .detach();
         }
         Self::tell_of_the_start(window, cx);
+        self.start_tickets(window, cx);
         Self::restore_the_rest(restored_tx, window, cx);
         debug_aids::press_keys(window, cx);
         self.debug_aids(window, cx);

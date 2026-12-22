@@ -34,6 +34,13 @@ impl Auth {
     }
 }
 
+/// A value put in a query string: what is not a letter, digit or `-._~` escaped.
+pub(super) fn query_value(text: &str) -> String {
+    text.bytes()
+        .map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") })
+        .collect()
+}
+
 fn agent() -> ureq::Agent {
     // A Jira on a company's own server is signed by the company's own
     // authority: the system's trust store knows it, webpki's roots do not.
@@ -63,8 +70,19 @@ fn refused(status: u16, text: &str, settings_hint: &str) -> IntError {
         403 => IntError::Forbidden,
         404 => IntError::NotFound,
         429 => IntError::RateLimited,
+        // A request refused as it is (a query that does not parse): what the tracker said of it.
+        400 => IntError::Refused(said(text).unwrap_or_else(|| format!("HTTP 400: {}", text.chars().take(200).collect::<String>()))),
         _ => IntError::Network(format!("HTTP {status}: {}", text.chars().take(200).collect::<String>())),
     }
+}
+
+/// What Jira says of a request it refused: its `errorMessages` and `errors`.
+fn said(text: &str) -> Option<String> {
+    let v: Value = serde_json::from_str(text).ok()?;
+    let messages = v["errorMessages"].as_array().into_iter().flatten().filter_map(Value::as_str);
+    let errors = v["errors"].as_object().into_iter().flatten().filter_map(|(_, e)| e.as_str());
+    let all: Vec<&str> = messages.chain(errors).map(str::trim).filter(|m| !m.is_empty()).collect();
+    (!all.is_empty()).then(|| all.join(" ").chars().take(400).collect())
 }
 
 const SETTINGS: &str = "Settings → Integrations";
@@ -154,12 +172,15 @@ mod tests {
 
     #[test]
     fn statuses_say_what_to_do() {
-        let server = fake::start(vec![("/ok", 200, r#"{"a":1}"#.into()), ("/gone", 404, "{}".into()), ("/no", 401, "{}".into()), ("/slow", 429, "{}".into())]);
+        let bad = r#"{"errorMessages":["Error in the JQL Query: expecting ')' before the end of the query."],"errors":{}}"#;
+        let server = fake::start(vec![("/ok", 200, r#"{"a":1}"#.into()), ("/gone", 404, "{}".into()), ("/no", 401, "{}".into()), ("/slow", 429, "{}".into()), ("/bad", 400, bad.into()), ("/odd", 400, "<html>".into())]);
         let auth = Auth::Basic { user: "me@example.com".into(), token: "t0k".into() };
         assert_eq!(get_json(&format!("{}/ok", server.base), &auth).unwrap()["a"], 1);
         assert_eq!(get_json(&format!("{}/gone", server.base), &auth), Err(IntError::NotFound));
         assert!(matches!(get_json(&format!("{}/no", server.base), &auth), Err(IntError::NotSignedIn { .. })));
         assert_eq!(get_json(&format!("{}/slow", server.base), &auth), Err(IntError::RateLimited));
+        assert_eq!(get_json(&format!("{}/bad", server.base), &auth), Err(IntError::Refused("Error in the JQL Query: expecting ')' before the end of the query.".into())), "what was wrong with it");
+        assert_eq!(get_json(&format!("{}/odd", server.base), &auth), Err(IntError::Refused("HTTP 400: <html>".into())));
         let seen = server.seen.lock().unwrap();
         assert_eq!(seen[0].1, "Basic bWVAZXhhbXBsZS5jb206dDBr", "the token in a header, as basic auth");
         assert_eq!(Auth::Bearer("x".into()).header(), "Bearer x");

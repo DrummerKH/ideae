@@ -80,6 +80,14 @@ impl Workspace {
             told_unlisted: self.told_unlisted,
             active_collapsed: self.sidebar.active_collapsed,
             starred_collapsed: self.sidebar.starred_collapsed,
+            tickets_shown: self.tickets.shown,
+            // Lists gone are not kept folded.
+            tickets_folded: {
+                let mut folds = self.tickets.folds.clone();
+                let lists = self.ticket_lists();
+                folds.lists.retain(|name| lists.iter().any(|l| &l.name == name));
+                folds
+            },
             presenting: self.presenting.as_ref().map(|p| state::PresentingState { kept: p.kept.iter().cloned().collect(), since: p.since }),
             spaces: self.spaces.clone(),
             space: self.space_name(self.space.as_deref()),

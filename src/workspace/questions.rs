@@ -39,6 +39,15 @@ const ANSWER_KEPT: usize = 1200;
 /// none when it could not be (no agent to ask).
 pub(super) type AskedThen = Box<dyn FnOnce(&mut Workspace, &Path, Option<u32>, &mut Window, &mut Context<Workspace>)>;
 
+/// A question named `title` once it is asked.
+fn named_so(title: String) -> AskedThen {
+    Box::new(move |this, main, n, _, cx| {
+        if let Some(n) = n {
+            this.rename_question(main, n, title, cx);
+        }
+    })
+}
+
 /// An agent of the project a question can start from.
 #[derive(Clone)]
 struct QuestionSource {
@@ -97,6 +106,13 @@ impl Workspace {
 
     /// Asks what the question is, and of which agent when there is a choice.
     pub fn ask_question_dialog(&mut self, pi: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.ask_question_dialog_about(pi, None, window, cx);
+    }
+
+    /// The same about a ticket (`about`: its title, `DEV-123 Fix login`, and
+    /// what the prompt starts with): the question is named so, and found
+    /// by its key as the ticket's.
+    pub(super) fn ask_question_dialog_about(&mut self, pi: usize, about: Option<(String, String)>, window: &mut Window, cx: &mut Context<Self>) {
         use gpui_kit::component::input::{Textarea, TextareaState};
         let Some(p) = self.projects.get(pi) else { return };
         let name = p.name.clone();
@@ -105,13 +121,17 @@ impl Workspace {
                 .auto_grow(4, 14)
                 .placeholder("What do you want to know? It is answered beside the main thread's agent,\nwhich goes on with its work. A screenshot alone will do: paste or drop it here")
         });
+        let (title, start) = about.unzip();
+        if let Some(start) = start {
+            prompt.update(cx, |p, cx| p.set_value(start, window, cx));
+        }
         let tray = crate::attach::Tray::default();
         let agent = Rc::new(RefCell::new(self.project_agent(pi)));
         let sources = Rc::new(self.question_sources(pi));
         let source: Rc<RefCell<Option<QuestionSource>>> = Rc::default();
         let this = cx.weak_entity();
         let submit = {
-            let (prompt, agent, source, this, tray) = (prompt.clone(), agent.clone(), source.clone(), this.clone(), tray.clone());
+            let (prompt, agent, source, this, tray, title) = (prompt.clone(), agent.clone(), source.clone(), this.clone(), tray.clone(), title.clone());
             move |window: &mut Window, cx: &mut App| {
                 let text = prompt.read(cx).value().trim().to_string();
                 if text.is_empty() && tray.is_empty() {
@@ -119,7 +139,7 @@ impl Workspace {
                 }
                 window.close_dialog(cx);
                 let (profile, source) = (agent.borrow().clone(), source.borrow().clone());
-                let _ = this.update(cx, |this, cx| this.ask_with_files(pi, text, tray.take(), profile, source, window, cx));
+                let _ = this.update(cx, |this, cx| this.ask_with_files(pi, text, tray.take(), profile, source, title.clone(), window, cx));
             }
         };
         // Runs inside this entity's update, so it cannot go through `submit`.
@@ -131,7 +151,7 @@ impl Workspace {
                 if !text.is_empty() || !tray.is_empty() {
                     window.close_dialog(cx);
                     let (profile, source) = (agent.borrow().clone(), source.borrow().clone());
-                    this.ask_with_files(pi, text, tray.take(), profile, source, window, cx);
+                    this.ask_with_files(pi, text, tray.take(), profile, source, title.clone(), window, cx);
                 }
             }
         };
@@ -185,14 +205,16 @@ impl Workspace {
     }
 
     /// A question of the user's, with files: written into the project's
-    /// folder first, off the UI thread. Asked with them alone, it is named
-    /// after them.
+    /// folder first, off the UI thread. Named `title` when one is given,
+    /// else, asked with files alone, after them.
     #[allow(clippy::too_many_arguments)]
-    fn ask_with_files(&mut self, pi: usize, text: String, files: crate::attach::Attached, profile: String, source: Option<QuestionSource>, window: &mut Window, cx: &mut Context<Self>) {
+    fn ask_with_files(&mut self, pi: usize, text: String, files: crate::attach::Attached, profile: String, source: Option<QuestionSource>, title: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(root) = self.projects.get(pi).map(|p| p.path.clone()).filter(|_| !files.is_empty()) else {
-            return self.ask(pi, text, profile, source, None, false, window, cx);
+            return self.ask(pi, text, profile, source, title.map(named_so), false, window, cx);
         };
-        let named = text.is_empty().then(|| files.iter().map(|f| f.name.as_str()).collect::<Vec<_>>().join(", "));
+        // Named by its title (a ticket's), else, asked with files alone, by them when they were written.
+        let by_title = title.is_some();
+        let named = title.or_else(|| text.is_empty().then(|| files.iter().map(|f| f.name.as_str()).collect::<Vec<_>>().join(", ")));
         cx.spawn_in(window, async move |this, cx| {
             let (paths, failed) = cx.background_spawn(async move { crate::attach::write(&root, &files) }).await;
             let _ = this.update_in(cx, |this, window, cx| {
@@ -203,13 +225,7 @@ impl Workspace {
                 if told.is_empty() {
                     return;
                 }
-                let then = named.filter(|_| !paths.is_empty()).map(|title| -> AskedThen {
-                    Box::new(move |this, main, n, _, cx| {
-                        if let Some(n) = n {
-                            this.rename_question(main, n, title, cx);
-                        }
-                    })
-                });
+                let then = named.filter(|_| by_title || !paths.is_empty()).map(named_so);
                 this.ask(pi, told, profile, source, then, false, window, cx);
             });
         })

@@ -53,6 +53,7 @@ impl AssetSource for Assets {
             "git-pull-request", "git-pull-request-draft", "git-pull-request-closed", "git-merge", "message-square", "git-branch",
             "maximize-2", "minimize-2", "panel-right-close", "panel-bottom-close", "panel-right", "chevrons-up-down", "check-check",
             "sliders-horizontal", "list-checks", "flask-conical", "languages", "paperclip",
+            "bug", "shield-alert", "zap", "square-check", "wrench", "ticket", "list-plus", "messages-square",
             "hierarchy-o-up", "hierarchy-o-down", "hierarchy-o-both", "hierarchy-i-up", "hierarchy-i-down", "hierarchy-i-both",
             "hierarchy-o-down-light", "hierarchy-o-both-light", "hierarchy-i-down-light", "hierarchy-i-both-light",
         );

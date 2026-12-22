@@ -1875,7 +1875,9 @@ impl Workspace {
             let _ = opening.update(cx, |w, _| w.settings_opening = false);
             let _ = cx.update(|window, cx| {
                 let at = SelectIndex { page_ix: page, group_ix: None };
-                open_layered(state::settings(), appearance, at, layers, scope, installed, window, cx, move |settings, appearance, layers, window, cx| {
+                let opened_settings = state::settings();
+                open_layered(opened_settings.clone(), appearance, at, layers, scope, installed, window, cx, move |mut settings, appearance, layers, window, cx| {
+                    crate::workspace::tickets_view::keep_tickets_settings(&opened_settings, state::settings(), &mut settings);
                     let _ = this.update(cx, |w, cx| {
                         w.apply_layer_drafts(layers, &opened, cx);
                         w.apply_settings(settings, cx);

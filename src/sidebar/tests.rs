@@ -292,3 +292,186 @@ fn paused_tasks_wait_folded_latest_first(cx: &mut gpui_kit::TestAppContext) {
     cx.quit();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Ticket lists are dragged by their heads as projects are: dropped on another's head, one goes just before it;
+/// below the last, last. The order is Settings'.
+#[gpui_kit::test]
+fn ticket_lists_are_dragged_as_projects_are(cx: &mut gpui_kit::TestAppContext) {
+    use crate::state::{ProjectState, State, TicketList};
+    use crate::workspace::Workspace;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{AppContext as _, Bounds, Point, SharedString, WindowBounds, WindowOptions, px, size};
+    let _one = crate::workspace::variants::tests::ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = std::env::temp_dir().join(format!("ideae-list-drag-test-{}", std::process::id()));
+    // SAFETY: set before anything of the app reads them, one window at a time.
+    unsafe {
+        std::env::set_var("IDEAE_STATE", dir.join("state.json"));
+        std::env::set_var("IDEAE_NO_DAEMON", "1");
+    }
+    let repo = dir.join("repo");
+    let saved = State { projects: vec![ProjectState { path: repo.clone(), ..Default::default() }], ..Default::default() };
+    std::fs::create_dir_all(&repo).unwrap();
+    std::fs::write(dir.join("state.json"), serde_json::to_string(&saved).unwrap()).unwrap();
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        gpui_cn::init(cx);
+        crate::theme::init(cx);
+    });
+    let (handle, workspace) = crate::testing::open_window(cx, |cx| {
+        let bounds = Bounds { origin: Point::default(), size: size(px(1000.), px(700.)) };
+        let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
+        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(Vec::new(), Some(None), None, window, cx)))
+    });
+    let names = || crate::state::with_settings(|s| s.ticket_lists.iter().map(|l| l.name.clone()).collect::<Vec<_>>());
+    for style in ["air", ""] {
+        // Set and dragged at once: other tests change the settings meanwhile.
+        let (onto_first, to_the_end) = cx
+            .update_window(handle.into(), |_, window, cx| {
+                let mut settings = crate::state::settings();
+                settings.style = style.into();
+                settings.tickets = true;
+                settings.default_ticket_list = false;
+                settings.ticket_lists = ["Mine", "Review", "New"].map(|n| TicketList { name: n.into(), integration: "acme".into(), query: format!("labels = {n}"), ..Default::default() }).to_vec();
+                crate::state::set_settings(settings);
+                workspace.update(cx, |w, _| w.tickets.shown = true);
+                window.render_frame(cx);
+                let center = |window: &gpui_kit::Window, id: &str| window.find(SharedString::from(id.to_string())).bounds().center();
+                let (from, to) = (center(window, "ticket-list-head-2"), center(window, "ticket-list-head-0"));
+                window.drag(from, to, cx);
+                let onto_first = names();
+                window.render_frame(cx);
+                let (from, to) = (center(window, "ticket-list-head-0"), center(window, "tickets-end"));
+                window.drag(from, to, cx);
+                (onto_first, names())
+            })
+            .unwrap();
+        assert_eq!(onto_first, ["New", "Mine", "Review"], "{style}: the last onto the first's head");
+        assert_eq!(to_the_end, ["Mine", "Review", "New"], "{style}: the first below the last");
+    }
+    // Quit here, the window lock held: the app saves its state as it quits, which the harness does after the
+    // test, when the next one's IDEAE_STATE may be set.
+    cx.quit();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What you folded of Tickets a search changes in nothing: while one is typed all is open, a head folds for it
+/// alone, and cleared, yours is back.
+#[gpui_kit::test]
+fn a_search_leaves_your_folds_as_they_are(cx: &mut gpui_kit::TestAppContext) {
+    use crate::state::{ProjectState, State, TicketList};
+    use crate::workspace::Workspace;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{AppContext as _, Bounds, Point, WindowBounds, WindowOptions, px, size};
+    let _one = crate::workspace::variants::tests::ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = std::env::temp_dir().join(format!("ideae-ticket-folds-test-{}", std::process::id()));
+    // SAFETY: set before anything of the app reads them, one window at a time.
+    unsafe {
+        std::env::set_var("IDEAE_STATE", dir.join("state.json"));
+        std::env::set_var("IDEAE_NO_DAEMON", "1");
+    }
+    let repo = dir.join("repo");
+    let saved = State { projects: vec![ProjectState { path: repo.clone(), ..Default::default() }], ..Default::default() };
+    std::fs::create_dir_all(&repo).unwrap();
+    std::fs::write(dir.join("state.json"), serde_json::to_string(&saved).unwrap()).unwrap();
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        gpui_cn::init(cx);
+        crate::theme::init(cx);
+    });
+    let (handle, workspace) = crate::testing::open_window(cx, |cx| {
+        let bounds = Bounds { origin: Point::default(), size: size(px(1000.), px(700.)) };
+        let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
+        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(Vec::new(), Some(None), None, window, cx)))
+    });
+    let folded = |w: &Workspace, cx: &gpui_kit::App| {
+        let folds = w.ticket_folds(cx);
+        (folds.lists.iter().cloned().collect::<Vec<_>>(), w.tickets.folds.lists.iter().cloned().collect::<Vec<_>>())
+    };
+    cx.update_window(handle.into(), |_, window, cx| {
+        let mut settings = crate::state::settings();
+        settings.tickets = true;
+        settings.default_ticket_list = false;
+        settings.ticket_lists = ["Mine", "Review"].map(|n| TicketList { name: n.into(), integration: "acme".into(), query: format!("labels = {n}"), ..Default::default() }).to_vec();
+        crate::state::set_settings(settings);
+        workspace.update(cx, |w, _| w.tickets.shown = true);
+        window.render_frame(cx);
+        window.click("ticket-list-head-0", cx);
+        workspace.update(cx, |w, cx| w.sidebar.ticket_search.update(cx, |s, cx| s.focus(window, cx)));
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.simulate_input(handle.into(), "dev");
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(workspace.read(cx).ticket_folds(cx).lists.len(), 0, "searched, all open");
+        window.click("ticket-list-head-1", cx);
+        window.render_frame(cx);
+        assert_eq!(folded(workspace.read(cx), cx), (vec!["Review".to_string()], vec!["Mine".to_string()]), "folded for the search alone");
+        workspace.update(cx, |w, cx| w.sidebar.ticket_search.update(cx, |s, cx| s.focus(window, cx)));
+    })
+    .unwrap();
+    cx.simulate_keystrokes(handle.into(), "backspace backspace backspace");
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(folded(workspace.read(cx), cx), (vec!["Mine".to_string()], vec!["Mine".to_string()]), "cleared: yours, as it was");
+        assert!(workspace.read(cx).tickets.searched == Default::default(), "the search's folds gone with it");
+    })
+    .unwrap();
+    cx.quit();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// In Tickets, what waits in Needs you lights Sessions' tab; in Sessions, where Needs you is in sight, nothing does.
+#[gpui_kit::test]
+fn sessions_light_up_while_tickets_hide_what_waits(cx: &mut gpui_kit::TestAppContext) {
+    use crate::state::{State, TicketList};
+    use crate::workspace::Workspace;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{AppContext as _, Bounds, Point, WindowBounds, WindowOptions, px, size};
+    let _one = crate::workspace::variants::tests::ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = std::env::temp_dir().join(format!("ideae-waiting-light-test-{}", std::process::id()));
+    // SAFETY: set before anything of the app reads them, one window at a time.
+    unsafe {
+        std::env::set_var("IDEAE_STATE", dir.join("state.json"));
+        std::env::set_var("IDEAE_NO_DAEMON", "1");
+    }
+    let repo = dir.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    // The main thread's question has answered, not looked at: it waits for you.
+    let saved: State = serde_json::from_value(serde_json::json!({"projects": [{"path": repo, "tasks": [{"path": repo, "title": "", "main": true,
+        "questions": [{"id": 1, "title": "Who reads f.txt?", "profile": "claude", "created": 1, "active": 2, "unread": true}], "asked": 1}]}]}))
+    .unwrap();
+    std::fs::write(dir.join("state.json"), serde_json::to_string(&saved).unwrap()).unwrap();
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        gpui_cn::init(cx);
+        crate::theme::init(cx);
+    });
+    let (handle, workspace) = crate::testing::open_window(cx, |cx| {
+        let bounds = Bounds { origin: Point::default(), size: size(px(1000.), px(700.)) };
+        let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
+        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(Vec::new(), Some(None), None, window, cx)))
+    });
+    for style in ["air", ""] {
+        let (in_tickets, in_sessions) = cx
+            .update_window(handle.into(), |_, window, cx| {
+                let mut settings = crate::state::settings();
+                settings.style = style.into();
+                settings.tickets = true;
+                settings.default_ticket_list = false;
+                settings.ticket_lists = vec![TicketList { name: "Mine".into(), integration: "acme".into(), query: "assignee = currentUser()".into(), ..Default::default() }];
+                crate::state::set_settings(settings);
+                workspace.update(cx, |w, _| w.tickets.shown = true);
+                window.render_frame(cx);
+                let in_tickets = window.try_find("view-projects-waiting").is_some();
+                workspace.update(cx, |w, _| w.tickets.shown = false);
+                window.render_frame(cx);
+                (in_tickets, window.try_find("view-projects-waiting").is_some())
+            })
+            .unwrap();
+        assert!(in_tickets, "{style}: lit in Tickets");
+        assert!(!in_sessions, "{style}: none in Sessions, Needs you in sight");
+    }
+    cx.quit();
+    let _ = std::fs::remove_dir_all(&dir);
+}

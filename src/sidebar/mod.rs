@@ -17,6 +17,7 @@ use crate::{agent::AgentStatus, task, workspace::Workspace};
 mod menus;
 mod rail;
 mod rows;
+pub(crate) mod tickets;
 pub(crate) use menus::*;
 pub(crate) use rail::*;
 
@@ -25,12 +26,14 @@ pub enum DraggedRow {
     Project { ix: usize, name: SharedString },
     /// `at`: its place in its project when the drag began.
     Task { project: usize, at: usize, path: PathBuf, name: SharedString },
+    /// A list of Tickets, by its place.
+    List { ix: usize, name: SharedString },
 }
 
 impl Render for DraggedRow {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let name = match self {
-            DraggedRow::Project { name, .. } | DraggedRow::Task { name, .. } => name.clone(),
+            DraggedRow::Project { name, .. } | DraggedRow::Task { name, .. } | DraggedRow::List { name, .. } => name.clone(),
         };
         div()
             .px_3()
@@ -272,6 +275,14 @@ fn group_head(label: impl IntoElement, count: usize, cx: &App) -> Div {
     h_flex().gap_1().px_3().pt_1p5().pb_0p5().text_xs().text_color(cx.theme().muted_foreground).child(label).child(format!("· {count}"))
 }
 
+/// Rows: how dense the sidebar's rows are, the one now checked.
+fn rows_menu(menu: PopupMenu, now: Density) -> PopupMenu {
+    let dense = |to: &'static str| move |_: &ClickEvent, _: &mut Window, cx: &mut App| set_density(to, cx);
+    menu.item(PopupMenuItem::new("Compact").checked(now == Density::Compact).on_click(dense("compact")))
+        .item(PopupMenuItem::new("Default").checked(now == Density::Default).on_click(dense("default")))
+        .item(PopupMenuItem::new("Comfortable").checked(now == Density::Comfortable).on_click(dense("comfortable")))
+}
+
 fn set_density(to: &'static str, cx: &mut App) {
     let mut settings = crate::state::settings();
     settings.sidebar_density = to.into();
@@ -327,6 +338,8 @@ enum Place {
     Front,
     Starred,
     Paused,
+    /// Under its ticket, in Tickets.
+    Ticket,
 }
 
 /// Which of a task's open questions get a row.
@@ -339,6 +352,8 @@ enum QuestionRows {
     Needed,
     /// Under a folded project: those too, and those at work.
     Live,
+    /// That one alone, under its ticket in Tickets.
+    Only(u32),
 }
 
 /// What a question's row tells, the list's and the rail's (`question_facts`).
@@ -354,12 +369,17 @@ struct QuestionFacts {
 
 impl Workspace {
     pub fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let query = self.sidebar.search.read(cx).value().trim().to_lowercase();
+        let showing_tickets = self.showing_tickets();
+        let query = self.sidebar_search().read(cx).value().trim().to_lowercase();
         let cards = crate::style::look().cards;
         // As high as its rows, inside what scrolls: a column held to the
         // panel's height would squeeze a row that clips (a truncated line) to nothing.
         let mut list = v_flex().id("sidebar-rows").min_h_full().pb_2();
 
+        if showing_tickets {
+            let list = self.render_tickets(list, &query, cx);
+            return self.sidebar_frame(list, cx);
+        }
         // Read once: Needs you lists them, Starred leaves them out.
         let active = if query.is_empty() { self.active_rows(cx) } else { Vec::new() };
         let waiting: std::collections::HashSet<(usize, usize)> = active.iter().copied().collect();
@@ -734,6 +754,20 @@ impl Workspace {
                 })),
         );
 
+        self.sidebar_frame(list, cx)
+    }
+
+    /// The search over what the sidebar shows: Tickets' own, or the projects'.
+    fn sidebar_search(&self) -> &Entity<InputState> {
+        if self.showing_tickets() { &self.sidebar.ticket_search } else { &self.sidebar.search }
+    }
+
+    /// The sidebar around its list: the search and its buttons over it, Sessions | Tickets under them.
+    fn sidebar_frame(&self, list: Stateful<Div>, cx: &mut Context<Self>) -> AnyElement {
+        let cards = crate::style::look().cards;
+        // Tickets: its own search and buttons, the projects' out of its way.
+        let tickets = self.showing_tickets();
+        let search = self.sidebar_search();
         // Ctrl+wheel over it makes all of it larger or smaller.
         let factor = crate::zoom::sidebar_factor(cx);
         let sidebar = v_flex()
@@ -763,17 +797,18 @@ impl Workspace {
                                 .border_color(crate::theme::air_frame(cx))
                                 .bg(cx.theme().foreground.opacity(0.03))
                                 .child(svg().path("side-icons/search.svg").size(spx(15.)).flex_none().text_color(cx.theme().muted_foreground))
-                                .child(div().flex_1().min_w_0().child(Input::new(&self.sidebar.search).small().appearance(false).cleanable(true))),
+                                .child(div().flex_1().min_w_0().child(Input::new(search).small().appearance(false).cleanable(true))),
                         ),
                         false => top
                             .px_2()
                             .py_1p5()
                             .border_b_1()
                             .border_color(cx.theme().border)
-                            .child(div().flex_1().child(Input::new(&self.sidebar.search).xsmall().appearance(false).cleanable(true))),
+                            .child(div().flex_1().child(Input::new(search).xsmall().appearance(false).cleanable(true))),
                     })
+                    .when(tickets, |row| row.children(self.ticket_tools(cx)))
                     // Under the pointer: the projects where nothing runs fold, those where something does open.
-                    .child(
+                    .when(!tickets, |row| row.child(
                         div().invisible().group_hover("sidebar-top", |s| s.visible()).child(
                             Button::new("fold-idle")
                                 .xsmall()
@@ -782,11 +817,11 @@ impl Workspace {
                                 .tooltip("Fold the projects where nothing is at work and close the Paused lines; again, unfold all")
                                 .on_click(cx.listener(|this, _, _, cx| this.fold_idle_projects(cx))),
                         ),
-                    )
-                    .child(div().invisible().group_hover("sidebar-top", |s| s.visible()).child(self.view_button("sidebar-view", cx)))
+                    ))
+                    .when(!tickets, |row| row.child(div().invisible().group_hover("sidebar-top", |s| s.visible()).child(self.view_button("sidebar-view", cx))))
                     // Not while presenting: the window shows what was chosen, and nothing is added to it by a stray click.
                     // A chat of no project: begun at once, its agent's prompt in front.
-                    .when(!self.is_presenting(), |row| {
+                    .when(!self.is_presenting() && !tickets, |row| {
                         row.child(
                             Button::new("new-chat")
                                 .xsmall()
@@ -796,7 +831,7 @@ impl Workspace {
                                 .on_click(cx.listener(|this, _, window, cx| this.new_chat(String::new(), String::new(), String::new(), window, cx))),
                         )
                     })
-                    .when(!self.is_presenting(), |row| {
+                    .when(!self.is_presenting() && !tickets, |row| {
                         row.child(
                             // A folder, not a bare plus: beside the search of tasks that would read as a new task.
                             Button::new("add-project")
@@ -822,15 +857,26 @@ impl Workspace {
                         )
                     }),
             )
+            .when(self.tickets_offered(), |s| s.child(self.render_view_switch(cx)))
             .child(
                 div()
                     .relative()
                     .flex_1()
                     .min_h_0()
                     .child(div().id("sidebar-list").size_full().overflow_y_scroll().track_scroll(&self.sidebar.sidebar_scroll).child(list))
-                    .child(gpui_kit::component::scroll::Scrollbar::vertical(&self.sidebar.sidebar_scroll)),
+                    .child({
+                        let bar = gpui_kit::component::scroll::Scrollbar::vertical(&self.sidebar.sidebar_scroll);
+                        // Air: in the gap right of the blocks, not over their edge (nor its hover there); wider under the pointer.
+                        if cards {
+                            let gap = air_inset(cx);
+                            let wide = |t: gpui_kit::component::scroll::ScrollbarThumbStyle| t.width(gap - px(2.)).inset(px(1.)).radius(px(3.));
+                            bar.styles(|s| s.track(|t| t.width(gap)).thumb(|t| t.width(px(4.)).inset(px(2.)).radius(px(2.))).thumb_hover(wide).thumb_active(wide))
+                        } else {
+                            bar
+                        }
+                    }),
             );
-        crate::zoom::rem_scaled(factor, sidebar)
+        crate::zoom::rem_scaled(factor, sidebar).into_any_element()
     }
 
     /// Folds the projects where nothing is at work, unfolds the others and
@@ -883,12 +929,7 @@ impl Workspace {
                         .item(PopupMenuItem::new("By name").on_click(sort(SortBy::Name)))
                         .item(PopupMenuItem::new("By path").on_click(sort(SortBy::Path)))
                 })
-                .submenu("Rows", window, cx, move |menu, _, _| {
-                    let dense = |to: &'static str| move |_: &ClickEvent, _: &mut Window, cx: &mut App| set_density(to, cx);
-                    menu.item(PopupMenuItem::new("Compact").checked(now == Density::Compact).on_click(dense("compact")))
-                        .item(PopupMenuItem::new("Default").checked(now == Density::Default).on_click(dense("default")))
-                        .item(PopupMenuItem::new("Comfortable").checked(now == Density::Comfortable).on_click(dense("comfortable")))
-                })
+                .submenu("Rows", window, cx, move |menu, _, _| rows_menu(menu, now))
                 .separator()
                 .item(PopupMenuItem::new("Tasks, reviews and questions apart").checked(groups).on_click(move |_, _, cx| {
                     let mut settings = crate::state::settings();
@@ -1042,13 +1083,9 @@ impl Workspace {
         for (pi, p) in self.projects.iter().enumerate() {
             for (ti, t) in p.tasks.iter().enumerate() {
                 let unread = t.questions.iter().any(|q| q.closed == 0 && q.unread);
-                let waiting = unread || t.live.view.as_ref().is_some_and(|v| {
-                    let v = v.read(cx);
-                    let asks = matches!(v.agent.status, AgentStatus::NeedsInput(_)) || v.question_asks().is_some() || v.asks_db();
-                    // A variant that is done waits for the others: the group
-                    // is looked at once, when all of it is ready.
-                    asks || v.unseen && (t.group.is_empty() || self.group_settled(&t.group, cx))
-                });
+                // A variant that is done waits for the others: the group
+                // is looked at once, when all of it is ready.
+                let waiting = unread || self.task_asks(pi, ti, cx) || t.live.view.as_ref().is_some_and(|v| v.read(cx).unseen && (t.group.is_empty() || self.group_settled(&t.group, cx)));
                 // Its agent's tab behind a question's or a file's: what it did is not in view.
                 let in_view = (self.active.as_deref() == Some(t.path.as_path()) && t.live.view.as_ref().is_none_or(|v| v.read(cx).agent_in_sight(crate::task::Who::Main)))
                     || (!t.group.is_empty() && self.active_group.as_deref() == Some(t.group.as_str()));
@@ -1061,18 +1098,20 @@ impl Workspace {
         rows
     }
 
+    /// Whether a task's agent, a question of its or its database query asks something of you.
+    fn task_asks(&self, pi: usize, ti: usize, cx: &App) -> bool {
+        self.projects[pi].tasks[ti].live.view.as_ref().is_some_and(|v| {
+            let v = v.read(cx);
+            matches!(v.agent.status, AgentStatus::NeedsInput(_)) || v.question_asks().is_some() || v.asks_db()
+        })
+    }
+
     /// Alt+Down: the task that waits for you, the questions first, then the
     /// finished ones, the longest waiting first; into its agent.
     pub fn next_waiting(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut rows = self.active_rows(cx);
-        let asks = |&(pi, ti): &(usize, usize), cx: &App| {
-            self.projects[pi].tasks[ti].live.view.as_ref().is_some_and(|v| {
-                let v = v.read(cx);
-                matches!(v.agent.status, AgentStatus::NeedsInput(_)) || v.question_asks().is_some() || v.asks_db()
-            })
-        };
         rows.reverse();
-        rows.sort_by_key(|row| !asks(row, cx));
+        rows.sort_by_key(|&(pi, ti)| !self.task_asks(pi, ti, cx));
         let Some(&(pi, ti)) = rows.first() else {
             gpui_kit::component::WindowExt::push_notification(window, gpui_kit::component::notification::Notification::info("No task waits for you."), cx);
             return;
@@ -1119,6 +1158,8 @@ pub(crate) struct Sidebar {
     pub rail_scroll: ScrollHandle,
     /// Filters the sidebar's tasks.
     pub search: Entity<InputState>,
+    /// Filters Tickets' tickets: a search of its own, as what it finds is.
+    pub ticket_search: Entity<InputState>,
     /// The sidebar's list, for its scrollbar.
     pub sidebar_scroll: ScrollHandle,
     /// A chat is being dragged: the spaces it can be dropped into show
@@ -1165,6 +1206,18 @@ impl Sidebar {
             search: {
                 let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search tasks…"));
                 cx.subscribe(&search, |_, _, _: &InputEvent, cx| cx.notify()).detach();
+                search
+            },
+            ticket_search: {
+                let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search tickets…"));
+                // Cleared, what was folded for it is gone: the next search opens all again.
+                cx.subscribe(&search, |this, search, _: &InputEvent, cx| {
+                    if search.read(cx).value().trim().is_empty() {
+                        this.tickets.searched = Default::default();
+                    }
+                    cx.notify()
+                })
+                .detach();
                 search
             },
             sidebar_peek: Default::default(),

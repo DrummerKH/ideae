@@ -15,6 +15,19 @@ fn days_and_dates_go_both_ways() {
 }
 
 #[test]
+fn times_with_their_offset() {
+    let utc = epoch("2026-12-15T10:15:11Z").unwrap();
+    assert_eq!(epoch_zoned("2026-12-15T12:15:11.373+0200"), Some(utc), "Jira's");
+    assert_eq!(epoch_zoned("2026-12-15T12:15:11+02:00"), Some(utc));
+    assert_eq!(epoch_zoned("2026-12-15T05:15:11.5-0500"), Some(utc));
+    assert_eq!(epoch_zoned("2026-12-15T10:15:11.000Z"), Some(utc));
+    assert_eq!(epoch_zoned("2026-12-15T10:15:11"), None, "no offset");
+    assert_eq!(epoch_zoned("2026-12-15T10:15:11+02"), None);
+    assert_eq!(epoch_zoned("2026-12-15T10:15:11+0x00"), None);
+    assert_eq!(epoch_zoned("1970-01-01T01:00:00+0200"), None, "before 1970");
+}
+
+#[test]
 fn times_of_transcripts() {
     assert_eq!(epoch("1970-01-01T00:00:00.000Z"), Some(0));
     assert_eq!(epoch("2026-11-15T19:45:55.123Z"), Some(1_794_771_955));
