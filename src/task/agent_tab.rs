@@ -1329,6 +1329,7 @@ impl TaskView {
         let task = cx.weak_entity();
         let chat = cx.new(|cx| ChatView::new(id, spec, task, window, cx));
         let profile = launch.profile.id.clone();
+        chat.update(cx, |chat, _| chat.profile = profile.clone());
         cx.subscribe_in(&chat, window, move |this: &mut Self, chat, event: &ChatEvent, window, cx| match event {
             ChatEvent::Follow { path, line } => this.follow_file(chat.clone(), path.clone(), *line, window, cx),
             ChatEvent::FollowChanged { since } => this.follow_changed(chat.clone(), *since, window, cx),
@@ -1339,6 +1340,25 @@ impl TaskView {
             ChatEvent::Plan(_) => {}
             // The Structure panel lists them, and marks the one in view.
             ChatEvent::Prompts => cx.notify(),
+            ChatEvent::Connect => {
+                let chat = chat.downgrade();
+                let all = crate::state::with_settings(|s| s.agents.clone());
+                let Some(now) = crate::agents::profile_of(&this.root, &profile) else { return };
+                if now.elsewhere {
+                    let said = "This model is set up by the ideae of the machine the task is on, which keeps its key sealed there: this window cannot read it, nor change it. Give the task another agent, or have that profile, on that machine, take its key from a command: $(…).";
+                    return window.push_notification(Notification::warning(said).title("The key is on another machine"), cx);
+                }
+                window.defer(cx, move |window, cx| {
+                    crate::own_ui::open(Some(now), all, "Save and go on", window, cx, move |new, _, cx| {
+                        let id = new.id.clone();
+                        crate::state::update_profile(&id, move |p| {
+                            *p = new;
+                            true
+                        });
+                        let _ = chat.update(cx, |chat, cx| chat.restart_anew(cx));
+                    })
+                });
+            }
             ChatEvent::Chose { id, value } => crate::state::update_profile(&profile, |p| p.choices.insert(id.clone(), value.clone()).as_ref() != Some(value)),
             ChatEvent::Offered => {
                 let offered = chat.read(cx).thread.options.clone();
@@ -1360,6 +1380,11 @@ impl TaskView {
     fn chat_spec(root: &PathBuf, who: Who, launch: &crate::agents::Launch, mut env: Vec<(String, String)>) -> crate::acp::wire::HostSpec {
         use crate::acp::policy::{CHOICE, Policy};
         env.extend(launch.profile.env_vars());
+        // Whom it asks, and with what key, is the host's alone.
+        let own = (launch.profile.kind == crate::agents::Kind::Own).then(|| crate::agents::own::connection(&launch.profile));
+        if own.is_some() {
+            env.retain(|(name, _)| !crate::agents::own::VARS.contains(&name.as_str()));
+        }
         env.push((crate::agent::ROLE_ENV.into(), "agent".into()));
         env.extend(who.tag().map(|tag| (crate::agent::AGENT_ENV.to_string(), tag)));
         // OpenCode asks nothing on its own: made to ask, the app's rules
@@ -1368,9 +1393,10 @@ impl TaskView {
         if opencode && !env.iter().any(|(k, _)| k == "OPENCODE_CONFIG_CONTENT") {
             env.push(("OPENCODE_CONFIG_CONTENT".into(), r#"{"permission":{"edit":"ask","bash":"ask","webfetch":"ask"}}"#.into()));
         }
+        let keys = env.iter().map(|(name, _)| name).filter(|name| crate::agents::model_key(name)).cloned().collect();
         let policy = match launch.profile.choices.get(CHOICE) {
             Some(chosen) => Policy::parse(chosen),
-            None if opencode => Policy::Rules,
+            None if opencode || own.is_some() => Policy::Rules,
             None => Policy::Ask,
         };
         crate::acp::wire::HostSpec {
@@ -1397,6 +1423,10 @@ impl TaskView {
             // Set where it runs ([`crate::acp::link`]).
             login_shell: false,
             journal_before: Some(crate::acp::journal_of_before(root, who.tag().as_deref())),
+            aside: launch.aside,
+            keys,
+            own,
+            anew: false,
         }
     }
 

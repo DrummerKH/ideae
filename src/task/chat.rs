@@ -104,6 +104,22 @@ pub struct ChatView {
     /// Files about to be put back as at an entry's checkpoint: the entry,
     /// and what would change once the host has looked (None inside: gone).
     restoring: Option<(usize, Option<Option<Vec<(char, String)>>>)>,
+    /// The prompt being written goes in this one's place, with what came
+    /// after it; whether the files go back too.
+    pub(super) instead: Option<(usize, bool)>,
+    /// What was being written before that, back once it is sent or given up.
+    set_aside: Option<(String, crate::attach::Attached)>,
+    /// Put into the input from elsewhere while it was changed: not the
+    /// edit's alone, it stays when that is given up.
+    put_meanwhile: String,
+    /// The pictures that prompt had: the rest in the tray was given since.
+    instead_own: Vec<std::sync::Arc<Image>>,
+    /// The next host takes its profile's model over the one chosen here.
+    anew: bool,
+    /// Its pictures are being read: not sent without them.
+    instead_reading: Option<Task<()>>,
+    /// The profile it runs, for a connection changed while it is open.
+    pub(super) profile: String,
     /// The search waiting for a pause in typing.
     finding: Task<()>,
     /// What is being written, looked at once typing pauses.
@@ -231,6 +247,8 @@ pub enum ChatEvent {
     Plan(Vec<(String, String)>),
     /// Your prompts in it changed: the Structure panel lists them.
     Prompts,
+    /// ideae's own agent has no key that is taken: its connection is asked for.
+    Connect,
 }
 
 impl EventEmitter<ChatEvent> for ChatView {}
@@ -333,6 +351,13 @@ impl ChatView {
             diff_job: 0,
             search: None,
             restoring: None,
+            instead: None,
+            set_aside: None,
+            put_meanwhile: String::new(),
+            instead_own: Vec::new(),
+            anew: false,
+            instead_reading: None,
+            profile: String::new(),
             finding: Task::ready(()),
             drafting: Task::ready(()),
             stale_host: false,
@@ -363,6 +388,7 @@ impl ChatView {
 
     fn connect(&mut self, cx: &mut Context<Self>) {
         let link = Link::open(self.id.clone(), self.spec.clone());
+        self.spec.anew = false;
         let events = link.events.clone();
         self.link = Some(link);
         self._reading = cx.spawn(async move |this, cx| {
@@ -397,7 +423,7 @@ impl ChatView {
                 ToWindow::Op { op } => {
                     match &op {
                         Op::Set { ix, .. } | Op::Append { ix, .. } => self.forget(Some(*ix)),
-                        Op::Reset { .. } => self.forget(None),
+                        Op::Reset { .. } | Op::Cut { .. } => self.forget(None),
                         Op::Status { .. } | Op::Session { .. } | Op::Usage { .. } | Op::Child { .. } => changed = true,
                         _ => {}
                     }
@@ -410,7 +436,13 @@ impl ChatView {
                         Op::Set { ix, .. } | Op::Append { ix, .. } => Some(*ix),
                         _ => None,
                     };
-                    let reset = matches!(op, Op::Reset { .. });
+                    let reset = matches!(op, Op::Reset { .. } | Op::Cut { .. });
+                    if reset {
+                        // The entries they name are others now.
+                        let from = if let Op::Cut { ix } = op { ix } else { 0 };
+                        self.restoring.take_if(|(ix, _)| *ix >= from);
+                        self.instead.take_if(|(ix, _)| *ix >= from);
+                    }
                     match &op {
                         // Its turn is at work, or no more: folded otherwise.
                         Op::Status { .. } => turns.extend(self.thread.entries.len().checked_sub(1)),
@@ -588,6 +620,7 @@ impl ChatView {
     /// chosen in it, not what this view was made with.
     fn spec_now(&self) -> HostSpec {
         let mut spec = self.spec.clone();
+        spec.anew = false;
         // A session never prompted is kept by no agent: nothing to go on with.
         if let Some(session) = self.thread.session.clone().filter(|_| self.thread.entries.iter().any(|e| matches!(e, Entry::User { .. }))) {
             spec.resume = Some(session);
@@ -601,13 +634,32 @@ impl ChatView {
             spec.options.retain(|(id, _)| *id != option.id);
             spec.options.push((option.id.clone(), option.current.clone()));
         }
+        // As its profile connects now: a key given since, another provider.
+        if let (Some(before), Some(profile)) = (&spec.own, crate::agents::profile_of(&spec.cwd, &self.profile).filter(|p| p.kind == crate::agents::Kind::Own)) {
+            let now = crate::agents::own::connection(&profile);
+            // The thread knows whom its host asked: this window may be younger than it.
+            let whom = if self.thread.whom.is_empty() { before.whom() } else { self.thread.whom.clone() };
+            if now.whom() != whom || self.anew {
+                spec.anew = true;
+                // The models of one are not the other's.
+                spec.options = profile.choices.iter().filter(|(id, _)| id.as_str() != crate::acp::policy::CHOICE).map(|(id, value)| (id.clone(), value.clone())).collect();
+            }
+            spec.own = Some(now);
+        }
         spec
+    }
+
+    /// The same with the model just chosen in its profile, for this very chat.
+    pub fn restart_anew(&mut self, cx: &mut Context<Self>) {
+        self.anew = true;
+        self.restart(cx);
     }
 
     /// A new host and agent, going on with the session.
     pub fn restart(&mut self, cx: &mut Context<Self>) {
         self.end();
         self.spec = self.spec_now();
+        self.anew = false;
         // What it said stays in view until the host tells the thread again.
         self.connect(cx);
         cx.notify();
@@ -622,9 +674,23 @@ impl ChatView {
         if send {
             return self.dispatch(ToHost::prompt(text), cx);
         }
+        if self.instead.is_some() {
+            if !self.put_meanwhile.is_empty() {
+                self.put_meanwhile.push('\n');
+            }
+            self.put_meanwhile.push_str(&text);
+        }
+        self.put_in(text, window, cx);
+    }
+
+    fn put_in(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
         let before = self.input.read(cx).value().to_string();
         let joined = if before.trim().is_empty() { text } else { format!("{}\n{text}", before.trim_end()) };
-        self.input.update(cx, |i, cx| i.set_value(joined, window, cx));
+        self.input.update(cx, |i, cx| {
+            let end = joined.len();
+            i.set_value(joined, window, cx);
+            i.set_selected_range(end..end, cx);
+        });
         let handle = self.input.read(cx).focus_handle(cx);
         handle.focus(window, cx);
     }
@@ -728,6 +794,8 @@ impl ChatView {
     pub(super) fn escaped(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.suggest.take().is_some() {
             cx.notify();
+        } else if self.instead.is_some() {
+            self.end_instead(window, cx);
         } else if self.search.take().is_some() {
             self.focus_handle(cx).focus(window, cx);
             cx.notify();
@@ -1386,6 +1454,14 @@ impl ChatView {
             Status::Idle | Status::Done if retry.is_some() => Some(
                 bar(line().child(div().flex_1().min_w_0().text_color(theme.muted_foreground).child("The agent's last turn did not finish")).children(retry)),
             ),
+            Status::SignIn if self.spec.own.is_some() => Some(
+                bar(line()
+                    .child(div().flex_1().min_w_0().child("Its model's provider wants a key"))
+                    .children(retry)
+                    .child(Button::new("chat-key").xsmall().primary().label("Give a key…").on_click(cx.listener(|_, _, _, cx| cx.emit(ChatEvent::Connect))))
+                    .child(Button::new("chat-signed-in").xsmall().ghost().label("Try again").on_click(cx.listener(|this, _, _, cx| this.restart(cx))))
+                    ),
+            ),
             Status::SignIn => {
                 let methods = self.thread.auth.clone();
                 Some(
@@ -1584,6 +1660,7 @@ impl Render for ChatView {
             .children(plan)
             .children(self.render_banner(cx))
             .children(self.render_restore(cx))
+            .children(self.render_instead(cx))
             .children(queued)
             .children(commands)
             .child(

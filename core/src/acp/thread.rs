@@ -40,6 +40,18 @@ pub struct Thread {
     pub policy: String,
     /// It takes images in a prompt.
     pub images: bool,
+    /// It hears a prompt in the midst of its turn, and can forget the
+    /// conversation from a prompt on: ideae's own agent.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub steers: bool,
+    /// Told to it in the midst of its turn, not heard yet: each is put in
+    /// the conversation where it is.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub telling: Vec<Prompt>,
+    /// Whom ideae's own agent asked last ([`crate::own::Connection::whom`]):
+    /// what was chosen here holds for them alone.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub whom: String,
     /// The files as they were before a prompt (or before they were put
     /// back, for a notice of that): a git tree, by the entry's index.
     /// Kept as pairs: a map's number keys are text in JSON, which serde
@@ -430,6 +442,11 @@ pub enum Op {
     Turn { ix: usize, turn: Turn },
     Policy { policy: String },
     Images { yes: bool },
+    Steers { yes: bool },
+    Telling { prompts: Vec<Prompt> },
+    Whom { whom: String },
+    /// Entry `ix` and all after it, gone.
+    Cut { ix: usize },
     Checkpoint { ix: usize, tree: String },
     /// A subagent's session announced, or what is known of it changed.
     Child { child: ChildInfo },
@@ -470,6 +487,14 @@ impl Thread {
             }
             Op::Policy { policy } => self.policy = policy,
             Op::Images { yes } => self.images = yes,
+            Op::Steers { yes } => self.steers = yes,
+            Op::Telling { prompts } => self.telling = prompts,
+            Op::Whom { whom } => self.whom = whom,
+            Op::Cut { ix } => {
+                self.entries.truncate(ix);
+                self.turns.split_off(&ix);
+                self.checkpoints.split_off(&ix);
+            }
             Op::Checkpoint { ix, tree } => {
                 self.checkpoints.insert(ix, tree);
             }
@@ -556,6 +581,20 @@ mod tests {
         assert_eq!(of(json!({ "inputTokens": 0, "outputTokens": 0, "totalTokens": 0 })), None);
         assert_eq!(of(json!({ "totalTokens": 7 })), None, "of what kind, it does not say");
         assert_eq!(of(json!(null)), None);
+    }
+
+    #[test]
+    fn what_is_cut_takes_its_turn_and_checkpoint_along() {
+        let mut thread = Thread::default();
+        for ix in 0..3 {
+            thread.apply(Op::Push { entry: Entry::User { text: ix.to_string() } });
+            thread.apply(Op::Turn { ix, turn: Turn::default() });
+            thread.apply(Op::Checkpoint { ix, tree: ix.to_string() });
+        }
+        thread.apply(Op::Cut { ix: 1 });
+        assert_eq!((thread.entries.len(), thread.turns.len(), thread.checkpoints.len()), (1, 1, 1));
+        thread.apply(Op::Cut { ix: 9 });
+        assert_eq!(thread.entries.len(), 1);
     }
 
     /// Prompts queued by a build of before were their words alone.

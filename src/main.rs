@@ -73,6 +73,7 @@ mod testing;
 mod palette;
 mod picture;
 mod pr;
+mod own_ui;
 mod predict;
 mod procs;
 mod project_config;
@@ -865,6 +866,9 @@ fn main() {
     }
     if argv.get(1).map(String::as_str) == Some("--opencode") {
         std::process::exit(ideae_core::opencode::run(argv.get(2..).unwrap_or_default()));
+    }
+    if argv.get(1).map(String::as_str) == Some("--own-ask") {
+        std::process::exit(ideae_core::own::ask::run(argv.get(2..).unwrap_or_default()));
     }
     if argv.get(1).map(String::as_str) == Some("--hook") {
         agent::run_hook(argv.get(2..).unwrap_or_default());

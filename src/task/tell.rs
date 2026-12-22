@@ -9,6 +9,7 @@ use std::path::Path;
 /// size an agent reads.
 const SELECTION_MOST: usize = 8 << 10;
 const PROBLEMS_MOST: usize = 200;
+const PROBLEM_FILES: usize = 20;
 
 impl TaskView {
     /// The files open in the editor: the one in front (last used) with its
@@ -61,9 +62,10 @@ impl TaskView {
         out
     }
 
-    /// The problems the language servers report: of `path` (in this
-    /// worktree), or of every open file.
-    pub fn mcp_diagnostics(&self, path: Option<&str>, cx: &App) -> Result<String, String> {
+    /// The problems the language servers find: of `path` (in this worktree,
+    /// open in the editor or not), or of every open file. Asked off this
+    /// thread, by [`Problems::answer`].
+    pub fn mcp_diagnostics(&mut self, path: Option<&str>, cx: &App) -> Result<Problems, String> {
         let wanted = match path.filter(|p| !p.trim().is_empty()) {
             Some(p) => {
                 let p = Path::new(p);
@@ -75,55 +77,26 @@ impl TaskView {
             }
             None => None,
         };
-        // Each open file's own server, else any of the task's for a file not open.
-        let mut asked: Vec<(PathBuf, Arc<lsp::LspClient>)> = self
+        // Edits not saved are what the editor's server sees: that text, not the disk's.
+        let mut files: Vec<(PathBuf, Option<String>)> = self
             .tabs
             .iter()
             .filter_map(|t| match &t.kind {
                 TabKind::File(f) => {
                     let f = f.read(cx);
-                    f.lsp_client.clone().map(|c| (f.path.clone(), c))
+                    let shown = wanted.as_ref().map_or(f.lsp_client.is_some(), |w| *w == f.path);
+                    shown.then(|| (f.path.clone(), f.dirty.then(|| f.editor.read(cx).text().to_string())))
                 }
                 _ => None,
             })
-            .filter(|(p, _)| wanted.as_ref().is_none_or(|w| w == p))
             .collect();
-        if let (Some(w), true) = (&wanted, asked.is_empty()) {
-            asked.extend(self.lsp.clients().into_iter().map(|c| (w.clone(), c)));
+        files.sort_by(|a, b| a.0.cmp(&b.0));
+        files.dedup_by(|a, b| a.0 == b.0);
+        if let (Some(w), true) = (&wanted, files.is_empty()) {
+            files.push((w.clone(), None));
         }
-        if asked.is_empty() {
-            return Ok(match wanted {
-                Some(w) => format!("No language server looks at {}: open it in ideae to have it analysed.", w.strip_prefix(&self.root).unwrap_or(&w).display()),
-                None => "No open file of this task has a language server.".into(),
-            });
-        }
-        let mut lines = Vec::new();
-        let mut seen = std::collections::HashSet::new();
-        for (path, client) in asked {
-            let (_, problems) = client.problems(&lsp::path_to_uri(&path));
-            let rel = path.strip_prefix(&self.root).unwrap_or(&path).display().to_string();
-            for p in problems {
-                let severity = match p.severity {
-                    Some(lsp_types::DiagnosticSeverity::ERROR) => "error",
-                    Some(lsp_types::DiagnosticSeverity::WARNING) => "warning",
-                    Some(lsp_types::DiagnosticSeverity::INFORMATION) => "info",
-                    _ => "hint",
-                };
-                let line = format!("{rel}:{}:{}: {severity}: {}", p.range.start.line + 1, p.range.start.character + 1, p.message.lines().next().unwrap_or_default());
-                if seen.insert(line.clone()) {
-                    lines.push(line);
-                }
-            }
-        }
-        if lines.is_empty() {
-            return Ok("No problems reported.".into());
-        }
-        let more = lines.len().saturating_sub(PROBLEMS_MOST);
-        lines.truncate(PROBLEMS_MOST);
-        if more > 0 {
-            lines.push(format!("and {more} more"));
-        }
-        Ok(lines.join("\n"))
+        self.lsp_asked = Some(std::time::Instant::now());
+        Ok(Problems { root: self.root.clone(), files, servers: self.servers_asked() })
     }
 
     /// When the last check started, to tell the next one from it.
@@ -198,6 +171,123 @@ impl TaskView {
     fn servers_asked(&self) -> Asked {
         Asked { servers: self.lsp.clone(), off: self.lsp_off }
     }
+}
+
+/// What is wrong in some files, asked of their language servers off the UI
+/// thread.
+pub struct Problems {
+    root: PathBuf,
+    /// Each with the editor's text where it has edits not saved.
+    files: Vec<(PathBuf, Option<String>)>,
+    servers: Asked,
+}
+
+/// How long a server has to say what it finds in a file as it is now, and
+/// how long it is then waited for to say more (a second pass, a slower tool).
+const REPORT_MOST: Duration = Duration::from_secs(8);
+const REPORT_MORE: Duration = Duration::from_millis(700);
+
+/// What a server said of a file.
+enum Found {
+    Told(Vec<lsp_types::Diagnostic>),
+    /// Nothing, though it had its time: most say nothing of a file without problems.
+    Silent,
+    /// It still reads the project.
+    Reading,
+}
+
+impl Problems {
+    /// Blocks: finds or starts a server, gives it the file as it is now and
+    /// waits for what it says of it. Never "no problems" of a file no
+    /// server looked at.
+    pub fn answer(self) -> Result<String, String> {
+        if self.files.is_empty() {
+            return Ok("No open file of this task has a language server: give `path`, the file to look at.".into());
+        }
+        let rel = |path: &Path| path.strip_prefix(&self.root).unwrap_or(path).display().to_string();
+        // Each file on its own: one server's wait is not another's.
+        let looked: Vec<(String, Result<Found, String>)> = std::thread::scope(|scope| {
+            let jobs: Vec<_> = self.files.iter().take(PROBLEM_FILES).map(|(path, text)| (rel(path), scope.spawn(|| self.look(path, text.clone())))).collect();
+            jobs.into_iter().map(|(name, job)| (name, job.join().unwrap_or_else(|_| Err("asking failed".into())))).collect()
+        });
+        let (mut lines, mut clean, mut notes) = (Vec::new(), Vec::new(), Vec::new());
+        for (name, found) in looked {
+            match found {
+                Ok(Found::Told(problems)) if problems.is_empty() => clean.push(name),
+                Ok(Found::Told(problems)) => lines.extend(problems.iter().map(|p| problem_line(&name, p))),
+                Ok(Found::Silent) => notes.push(format!("{name}: its language server said nothing of it in {} s, as most do of a file without problems.", REPORT_MOST.as_secs())),
+                Ok(Found::Reading) => notes.push(format!("{name}: not known yet, its language server is still reading the project (indexing). Ask again in a minute.")),
+                Err(e) => notes.push(format!("{name}: not looked at: {e}")),
+            }
+        }
+        if self.files.len() > PROBLEM_FILES {
+            notes.push(format!("{} more open files were not looked at: ask by `path`.", self.files.len() - PROBLEM_FILES));
+        }
+        let mut seen = std::collections::HashSet::new();
+        lines.retain(|l| seen.insert(l.clone()));
+        let more = lines.len().saturating_sub(PROBLEMS_MOST);
+        lines.truncate(PROBLEMS_MOST);
+        if more > 0 {
+            lines.push(format!("and {more} more"));
+        }
+        if !clean.is_empty() {
+            lines.push(format!("No problems in {}.", clean.join(", ")));
+        }
+        lines.extend(notes);
+        Ok(lines.join("\n"))
+    }
+
+    fn look(&self, path: &Path, text: Option<String>) -> Result<Found, String> {
+        let found = self.servers.server_for(&self.root, path)?;
+        let (client, uri) = (&found.client, lsp::path_to_uri(path));
+        let saved = text.is_none();
+        let text = match text {
+            Some(text) => text,
+            None => String::from_utf8(crate::hostfs::read(path).map_err(|e| e.to_string())?).map_err(|_| "it is not text")?,
+        };
+        let seen = client.problems(&uri).0;
+        let ours = client.borrow_file(path, found.language_id, &text).map_err(|e| e.to_string())?;
+        if !ours {
+            // Open in the editor, which takes a change on disk in a moment later.
+            client.did_change(path, 0, &text).map_err(|e| e.to_string())?;
+        }
+        if saved {
+            let _ = client.did_save(path);
+        }
+        let start = std::time::Instant::now();
+        let mut told: Option<(u64, std::time::Instant)> = None;
+        let answer = loop {
+            if client.is_gone() {
+                break Err("its language server ended".to_string());
+            }
+            let (report, problems) = client.problems(&uri);
+            if report != seen && told.is_none_or(|(last, _)| last != report) {
+                told = Some((report, std::time::Instant::now()));
+            }
+            let reading = client.reading(path);
+            match told {
+                Some((_, at)) if at.elapsed() >= REPORT_MORE && !reading => break Ok(Found::Told(problems)),
+                _ if start.elapsed() > READING_MOST => break Ok(if told.is_some() { Found::Told(problems) } else { Found::Reading }),
+                // The same as it said before: told once, of a file that has not changed.
+                None if !reading && start.elapsed() > REPORT_MOST => break Ok(if report > 0 { Found::Told(problems) } else { Found::Silent }),
+                _ => std::thread::sleep(Duration::from_millis(100)),
+            }
+        };
+        if ours {
+            client.return_file(path);
+        }
+        answer
+    }
+}
+
+fn problem_line(name: &str, p: &lsp_types::Diagnostic) -> String {
+    let severity = match p.severity {
+        Some(lsp_types::DiagnosticSeverity::ERROR) => "error",
+        Some(lsp_types::DiagnosticSeverity::WARNING) => "warning",
+        Some(lsp_types::DiagnosticSeverity::INFORMATION) => "info",
+        _ => "hint",
+    };
+    format!("{name}:{}:{}: {severity}: {}", p.range.start.line + 1, p.range.start.character + 1, p.message.lines().next().unwrap_or_default())
 }
 
 /// A question for the language servers, asked off the UI thread.
@@ -292,7 +382,7 @@ impl CodeQuestion {
             }
             Tool::Place(tool, place) => {
                 let client = &self.clients[0];
-                let text = std::fs::read_to_string(&place.path).map_err(|e| format!("{}: {e}", rel(&place.path)))?;
+                let text = read_text(&place.path).map_err(|e| format!("{}: {e}", rel(&place.path)))?;
                 let line_text = text.lines().nth(place.line - 1).ok_or_else(|| format!("{} has no line {}", rel(&place.path), place.line))?;
                 let character = match &place.at {
                     At::Column(column) => *column,
@@ -345,7 +435,7 @@ impl CodeQuestion {
                     .take(PLACES_MOST)
                     .filter_map(|(uri, at)| {
                         let path = lsp::uri_to_path(&uri)?;
-                        let said = std::fs::read_to_string(&path).ok().and_then(|t| t.lines().nth(at.line as usize).map(|l| l.trim().to_string())).unwrap_or_default();
+                        let said = read_text(&path).ok().and_then(|t| t.lines().nth(at.line as usize).map(|l| l.trim().to_string())).unwrap_or_default();
                         Some(format!("{}:{}:{}: {said}", rel(&path), at.line + 1, at.character + 1))
                     })
                     .collect();
@@ -355,6 +445,11 @@ impl CodeQuestion {
             _ => Err("not a question for a place".into()),
         }
     }
+}
+
+/// A file's text, on its host for a remote task.
+fn read_text(path: &Path) -> std::io::Result<String> {
+    String::from_utf8(crate::hostfs::read(path)?).map_err(std::io::Error::other)
 }
 
 fn hover_text(hover: &lsp_types::Hover) -> String {
@@ -372,7 +467,7 @@ fn hover_text(hover: &lsp_types::Hover) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{At, CodeQuestion, Place, Tool};
+    use super::{Arc, At, CodeQuestion, Place, Tool};
     use crate::lsp;
 
     /// An agent's questions of a rust-analyzer that has just started: asked
@@ -419,6 +514,18 @@ mod tests {
         }
         .answer();
         assert_eq!(wrong, Err("`nope` is not on line 7 of src/lib.rs".into()));
+
+        // What is wrong with a file nobody opened, as it is on disk now.
+        let servers = Arc::new(crate::lsp_share::TaskServers::default());
+        let problems = || super::Problems { root: root.clone(), files: vec![(lib.clone(), None)], servers: super::Asked { servers: servers.clone(), off: false } }.answer().unwrap();
+        std::fs::write(&lib, "pub fn answer() -> u32 {\n    \n").unwrap();
+        let broken = problems();
+        assert!(broken.contains("src/lib.rs:") && broken.contains(": error: "), "{broken}");
+        std::fs::write(&lib, "pub fn answer() -> u32 {\n    42\n}\n").unwrap();
+        let mended = problems();
+        assert!(!mended.contains(": error: "), "{mended}");
+        let off = super::Problems { root: root.clone(), files: vec![(lib.clone(), None)], servers: super::Asked { servers: servers.clone(), off: true } }.answer().unwrap();
+        assert!(off.contains("not looked at") && !off.contains("No problems"), "{off}");
         client.shut_down();
         let _ = std::fs::remove_dir_all(&root);
     }

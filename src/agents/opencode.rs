@@ -347,7 +347,7 @@ impl OpenCode {
             None => words.remove(0),
         };
         args.splice(0..0, words);
-        Some(OneShot { program, args, env, answer: Answer::Printed })
+        Some(OneShot { program, args, env, first: String::new(), answer: Answer::Printed })
     }
 
     /// The line that starts it as its version takes it (core/src/opencode.rs).

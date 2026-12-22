@@ -4222,9 +4222,11 @@ dependencies = [
  "libc",
  "notify 8.2.2",
  "reflink-copy",
+ "rustls",
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "ureq",
 ]
 
 [[package]]

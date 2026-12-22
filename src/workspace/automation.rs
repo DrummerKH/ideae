@@ -91,10 +91,19 @@ impl Workspace {
             "open_files" => reply(Answer::ok(view.read(cx).mcp_open_files(cx))),
             "diagnostics" => {
                 let path = request.args.get("path").and_then(serde_json::Value::as_str);
-                reply(match view.read(cx).mcp_diagnostics(path, cx) {
-                    Ok(text) => Answer::ok(text),
-                    Err(e) => Answer::error(e),
-                })
+                match view.update(cx, |t, cx| t.mcp_diagnostics(path, cx)) {
+                    Err(e) => reply(Answer::error(e)),
+                    Ok(question) => {
+                        let asked = cx.background_spawn(crate::procs::on_thread(move || question.answer()));
+                        cx.spawn(async move |_, _| {
+                            let _ = answer.try_send(match asked.await {
+                                Ok(text) => Answer::ok(text),
+                                Err(e) => Answer::error(e),
+                            });
+                        })
+                        .detach();
+                    }
+                }
             }
             "definition" | "references" | "hover" | "symbols" => {
                 match view.update(cx, |t, _| t.mcp_code(&request.tool, &request.args)) {

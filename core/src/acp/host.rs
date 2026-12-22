@@ -5,6 +5,9 @@
 //! open with edits), file writes, and permission questions, which wait for
 //! a window, or are answered yes for a variant left to work.
 //!
+//! ideae's own agent ([`crate::own`]) is no process but a thread of the
+//! host; all else here is the same for it.
+//!
 //! In the daemon it is a process of its own (`ideae --acp-host`), so the
 //! agent outlives the window and the daemon's other sessions a bad agent;
 //! without a daemon it is a thread of the window.
@@ -73,6 +76,9 @@ enum Call {
     Prompt,
     Choose { id: String, value: String },
     Authenticate,
+    /// A prompt told in the midst of a turn, or that it forgets some.
+    Steer,
+    Back,
     /// Of Auto's judge, about the question `request`.
     Judge { request: u64, step: judge::Step },
     JudgeEnd,
@@ -86,10 +92,10 @@ struct PendingRead {
     until: Instant,
 }
 
-struct Agent {
-    child: Child,
-    stdin: ChildStdin,
-    stderr: Arc<Mutex<VecDeque<u8>>>,
+enum Agent {
+    Process { child: Child, stdin: ChildStdin, stderr: Arc<Mutex<VecDeque<u8>>> },
+    /// ideae's own ([`crate::own::agent`]), on a thread here; `gone` closes with it.
+    Own { tx: mpsc::Sender<Value>, gone: mpsc::Receiver<()> },
 }
 
 pub struct Host {
@@ -118,6 +124,14 @@ pub struct Host {
     replaying: bool,
     /// The agent took the prompt and has not answered yet.
     prompting: bool,
+    /// The numbers of those told in the midst of the turn and not heard yet,
+    /// as they are in [`Thread::telling`].
+    told: Vec<u64>,
+    next_told: u64,
+    /// The turn is being stopped: nothing told is heard in it any more.
+    stopping: bool,
+    /// What the spec chooses holds over what the thread did, until its session is open.
+    anew: bool,
     /// Commands it runs through the app, by terminal id.
     terminals: HashMap<String, super::terminal::Term>,
     /// The tool call that shows each terminal, by its id.
@@ -130,6 +144,8 @@ pub struct Host {
     tx: Option<mpsc::Sender<Event>>,
     /// The first prompt of a new session, if the one asked for is not loaded.
     otherwise: Option<String>,
+    /// A prompt changed while the agent was starting: made once it is there.
+    changing: Option<(usize, Prompt, bool)>,
     /// A window is there to ask in (the daemon says when the last goes).
     window_here: bool,
     /// When each question waiting was asked.
@@ -178,7 +194,7 @@ impl Host {
         // Your pictures too: a journal carried over or restored has them beside it.
         if let Some(journal) = &spec.journal {
             let kept = super::children_dir(journal);
-            for picture in thread.turns.values_mut().flat_map(|t| &mut t.images).chain(thread.queued.iter_mut().flat_map(|p| &mut p.images)) {
+            for picture in thread.turns.values_mut().flat_map(|t| &mut t.images).chain(thread.queued.iter_mut().chain(&mut thread.telling).flat_map(|p| &mut p.images)) {
                 if let Some(here) = Path::new(&picture.path).file_name().map(|name| kept.join(name)).filter(|here| here.is_file()) {
                     picture.path = here.display().to_string();
                 }
@@ -204,6 +220,10 @@ impl Host {
             auth_methods: Vec::new(),
             replaying: false,
             prompting: false,
+            told: Vec::new(),
+            next_told: 0,
+            stopping: false,
+            anew: false,
             terminals: HashMap::new(),
             shown_at: HashMap::new(),
             next_terminal: 0,
@@ -217,6 +237,7 @@ impl Host {
             judge: judge::Judge::default(),
             raw_inputs: HashMap::new(),
             otherwise: None,
+            changing: None,
             window_here: true,
             asked_at: HashMap::new(),
             cost_seen: None,
@@ -231,6 +252,8 @@ impl Host {
         // Spent before it starts: nothing goes.
         host.over_budget = host.spec.budget.is_some_and(|b| b <= 0.0);
         host.reindex_tools();
+        let whom = host.spec.own.as_ref().map(crate::own::Connection::whom).unwrap_or_default();
+        host.anew = host.spec.anew || (!host.thread.whom.is_empty() && !whom.is_empty() && host.thread.whom != whom);
         // A conversation gone on with keeps who answers its questions: the
         // spec has what was chosen last, in whatever task that was.
         let begun = !host.thread.policy.is_empty() && host.prompted();
@@ -279,6 +302,11 @@ impl Host {
                 self.compact_journal();
                 self.decline_unanswered();
                 self.judge_late();
+                if matches!(self.thread.status, Status::SignIn | Status::Exited(_)) {
+                    if let Some((_, prompt, _)) = self.changing.take() {
+                        self.not_instead(prompt, "The agent did not start: nothing was changed, what you wrote waits above the input.");
+                    }
+                }
                 if self.starting.is_some_and(|at| at.elapsed() > START_WAIT) {
                     self.starting = None;
                     self.stop_agent();
@@ -309,13 +337,18 @@ impl Host {
         self.streaming.is_some()
             || self.starting.is_some()
             || self.judge.busy()
+            || self.changing.is_some()
             || !self.reads.is_empty()
             || (self.spec.unanswered_secs > 0 && !self.asked_at.is_empty())
             || self.terminals.iter().any(|(id, term)| self.shown_at.contains_key(id) && term.shown != usize::MAX)
     }
 
     fn start(&mut self, tx: mpsc::Sender<Event>) {
-        match spawn_agent(&self.spec, tx) {
+        let started = match self.spec.own.clone() {
+            Some(conn) => Ok(start_own(&self.spec, &self.options_now(), conn, self.kept_dir(), tx)),
+            None => spawn_agent(&self.spec, tx),
+        };
+        match started {
             Ok(agent) => {
                 self.agent = Some(agent);
                 self.starting = Some(Instant::now());
@@ -381,6 +414,11 @@ impl Host {
                     self.next_queued();
                 }
             }
+            ToHost::Tell { at } => self.tell(at),
+            ToHost::Instead { ix, text, files, images, files_back } => {
+                let images = images.into_iter().filter_map(|i| self.keep_image(i)).collect();
+                self.instead(ix, Prompt { text, files, images }, files_back)
+            }
             ToHost::Unhold => {
                 self.hold(false);
                 self.next_queued();
@@ -407,6 +445,9 @@ impl Host {
             ToHost::Otherwise { prompt } => self.otherwise = Some(prompt),
             ToHost::Detached => {
                 self.window_here = false;
+                for (_, read) in std::mem::take(&mut self.reads) {
+                    self.finish_read(read, None);
+                }
                 // A question asked a moment ago, to a window now gone.
                 if let Some(tool) = self.thread.asking() {
                     let what = if tool.title.is_empty() { tool.kind.clone() } else { tool.title.clone() };
@@ -426,6 +467,18 @@ impl Host {
             ToHost::Restore { ix } => self.restore(ix),
             ToHost::Stop => {}
         }
+    }
+
+    /// Model, mode and the like as they are to be: a conversation gone on
+    /// with keeps its own, the spec has what was chosen last, in whatever
+    /// task that was.
+    fn options_now(&self) -> Vec<(String, String)> {
+        let kept: Vec<(String, String)> = match self.prompted() && !self.anew {
+            true => self.thread.options.iter().map(|o| (o.id.clone(), o.current.clone())).collect(),
+            false => Vec::new(),
+        };
+        let spec = self.spec.options.iter().filter(|(id, _)| !kept.iter().any(|(k, _)| k == id)).cloned();
+        spec.chain(kept.iter().cloned()).collect()
     }
 
     fn prompted(&self) -> bool {
@@ -509,22 +562,40 @@ impl Host {
             self.queue(queued);
             return self.held(held, going + 1);
         }
-        let Some(session) = self.thread.session.clone() else { return };
+        if self.thread.session.is_none() {
+            return;
+        }
         self.limit_unheld(self.turned);
+        let ix = self.push_prompt(prompt);
+        self.send_prompt(ix);
+    }
+
+    /// Your prompt into the thread, its turn begun.
+    fn push_prompt(&mut self, prompt: Prompt) -> usize {
         let ix = self.thread.entries.len();
         let Prompt { text, files, images } = prompt;
-        self.emit(Op::Push { entry: Entry::User { text: text.clone() } });
-        self.emit(Op::Turn { ix, turn: Turn { files: files.clone(), images: images.clone(), started: now_ms(), ..Default::default() } });
-        self.emit(Op::Status { status: Status::Working });
+        self.emit(Op::Push { entry: Entry::User { text } });
+        self.emit(Op::Turn { ix, turn: Turn { files, images, started: now_ms(), ..Default::default() } });
+        // Told in the midst of a turn, a question may be waiting for you still.
+        if self.asks.is_empty() {
+            self.emit(Op::Status { status: Status::Working });
+        } else {
+            self.asking_since = Some(Instant::now());
+        }
         // The files as they are before it, to come back to: taken before the
         // agent has it (it may change them at once), after the window shows it.
         if let Some(tree) = super::checkpoint::take(&self.spec.cwd, &self.checkpoint_name()) {
             self.emit(Op::Checkpoint { ix, tree });
             self.prune_checkpoints();
         }
-        self.prompting = true;
+        ix
+    }
+
+    /// What the agent is sent of a prompt.
+    fn blocks(&self, prompt: &Prompt) -> Vec<Value> {
+        let Prompt { text, files, images } = prompt;
         let mut blocks = vec![json!({ "type": "text", "text": text })];
-        for file in &files {
+        for file in files {
             let name = file.strip_prefix(&self.spec.cwd).unwrap_or(file).to_string_lossy().into_owned();
             blocks.push(json!({ "type": "resource_link", "uri": format!("file://{}", file.display()), "name": name }));
         }
@@ -535,10 +606,129 @@ impl Host {
                 Some(json!({ "type": "image", "mimeType": i.mime, "data": data }))
             }));
         }
+        blocks
+    }
+
+    fn send_prompt(&mut self, ix: usize) {
+        let Some(session) = self.thread.session.clone() else { return };
+        let Some(Entry::User { text }) = self.thread.entries.get(ix) else { return };
+        let Turn { files, images, .. } = self.thread.turns.get(&ix).cloned().unwrap_or_default();
+        let mut blocks = self.blocks(&Prompt { text: text.clone(), files, images });
+        (self.prompting, self.stopping) = (true, false);
         if let Some(notice) = std::mem::take(&mut self.cut).notice(crate::cut::now()) {
             blocks.push(json!({ "type": "text", "text": notice }));
         }
-        self.call(Call::Prompt, "session/prompt", json!({ "sessionId": session, "prompt": blocks }));
+        let mut params = json!({ "sessionId": session, "prompt": blocks });
+        if self.thread.steers {
+            params["_meta"] = json!({ "ideae": { "entry": ix } });
+        }
+        self.call(Call::Prompt, "session/prompt", params);
+    }
+
+    /// The queued prompt at `at` into the turn under way: it is the next
+    /// thing the agent hears. One it has no turn for any more is sent as
+    /// any other, once that turn has ended ([`Self::answered`]).
+    fn tell(&mut self, at: usize) {
+        if at >= self.thread.queued.len() {
+            return;
+        }
+        if !self.thread.steers || !self.prompting || self.stopping {
+            return self.from_window(ToHost::SendNow { at });
+        }
+        let mut queued = self.thread.queued.clone();
+        let prompt = queued.remove(at);
+        let going = self.thread.going - usize::from(at < self.thread.going);
+        self.queue(queued);
+        self.held(self.thread.held, going);
+        self.steer(prompt);
+    }
+
+    fn steer(&mut self, prompt: Prompt) {
+        let Some(session) = self.thread.session.clone() else { return };
+        self.next_told += 1;
+        let told = self.next_told;
+        self.told.push(told);
+        let blocks = self.blocks(&prompt);
+        let mut prompts = self.thread.telling.clone();
+        prompts.push(prompt);
+        self.emit(Op::Telling { prompts });
+        self.call(Call::Steer, "_ideae/steer", json!({ "sessionId": session, "prompt": blocks, "_meta": { "ideae": { "told": told } } }));
+    }
+
+    /// The agent hears number `told` now: into the conversation, the files
+    /// as they are before it kept. Its entry.
+    fn heard(&mut self, told: u64) -> Option<usize> {
+        let at = self.told.iter().position(|t| *t == told).filter(|_| self.prompting && !self.stopping)?;
+        self.told.remove(at);
+        let mut prompts = self.thread.telling.clone();
+        let prompt = prompts.remove(at);
+        self.emit(Op::Telling { prompts });
+        self.flush();
+        self.end_turn(false);
+        Some(self.push_prompt(prompt))
+    }
+
+    /// What was told and not heard, taken back.
+    fn take_told(&mut self) -> Vec<Prompt> {
+        self.told.clear();
+        let prompts = self.thread.telling.clone();
+        if !prompts.is_empty() {
+            self.emit(Op::Telling { prompts: Vec::new() });
+        }
+        prompts
+    }
+
+    fn instead(&mut self, ix: usize, prompt: Prompt, files_back: bool) {
+        if self.thread.status == Status::Starting {
+            if let Some((_, before, _)) = self.changing.replace((ix, prompt, files_back)) {
+                self.not_instead(before, "Another prompt was changed before this one was sent: it waits above the input.");
+            }
+            return;
+        }
+        let mine = matches!(self.thread.entries.get(ix), Some(Entry::User { .. }));
+        let (true, true, Some(session)) = (mine, self.thread.steers, self.thread.session.clone()) else {
+            return self.not_instead(prompt, "This agent cannot go back in its conversation: nothing was changed, what you wrote waits above the input.");
+        };
+        if self.prompting || !matches!(self.thread.status, Status::Idle | Status::Done) {
+            return self.not_instead(prompt, "The agent is not free: nothing was changed, what you wrote waits above the input.");
+        }
+        let mut put_back = None;
+        if files_back {
+            let Some((tree, now, changed)) = self.restorable(ix) else {
+                return self.not_instead(prompt, "The files as they were before that prompt are kept no more: nothing was changed, what you wrote waits above the input.");
+            };
+            let restored = super::checkpoint::restore(&self.spec.cwd, &tree, &changed);
+            for (_, path) in &changed {
+                (self.out)(ToWindow::Wrote { path: self.spec.cwd.join(path) });
+            }
+            if let Err(e) = restored {
+                self.not_instead(prompt, &format!("The files could not all be put back, the conversation stays as it was, what you wrote waits above the input: {e}"));
+                // Some may have gone back: the way to where they were stays.
+                let at = self.thread.entries.len() - 1;
+                return self.emit(Op::Checkpoint { ix: at, tree: now });
+            }
+            put_back = (!changed.is_empty()).then_some((now, changed));
+        }
+        self.flush();
+        self.emit(Op::Cut { ix });
+        self.reindex_tools();
+        self.shown_at.retain(|_, at| *at < ix);
+        self.call(Call::Back, "_ideae/back", json!({ "sessionId": session, "entry": ix }));
+        if let Some((now, changed)) = put_back {
+            let at = self.thread.entries.len();
+            self.notice(format!("Files put back as they were before the prompt you changed: {}.", named(&changed)));
+            self.emit(Op::Checkpoint { ix: at, tree: now });
+        }
+        self.prompt(prompt);
+    }
+
+    /// It could not be: said, and what was written kept.
+    fn not_instead(&mut self, prompt: Prompt, why: &str) {
+        let mut queued = self.thread.queued.clone();
+        queued.push(prompt);
+        self.queue(queued);
+        self.hold(true);
+        self.notice(why.into());
     }
 
     /// The last prompt's turn is over; `failed`: not because the agent was done.
@@ -650,11 +840,8 @@ impl Host {
             Some(Entry::User { text }) => format!("before “{}”", text.lines().next().unwrap_or_default().chars().take(60).collect::<String>()),
             _ => "before the files were put back".to_string(),
         };
-        let names: Vec<&str> = changed.iter().take(4).map(|(_, p)| p.as_str()).collect();
-        let more = changed.len().saturating_sub(names.len());
-        let more = if more > 0 { format!(" and {more} more") } else { String::new() };
         let at = self.thread.entries.len();
-        self.notice(format!("Files put back as they were {what}: {}{more}. The agent is not told; say so in your next prompt if it should know.", names.join(", ")));
+        self.notice(format!("Files put back as they were {what}: {}. The agent is not told; say so in your next prompt if it should know.", named(&changed)));
         self.emit(Op::Checkpoint { ix: at, tree: now });
         for (_, path) in &changed {
             (self.out)(ToWindow::Wrote { path: self.spec.cwd.join(path) });
@@ -695,6 +882,7 @@ impl Host {
             return;
         }
         let Some(session) = self.thread.session.clone() else { return };
+        self.stopping = self.prompting;
         self.notify("session/cancel", json!({ "sessionId": session }));
         let waiting: Vec<u64> = self.asks.keys().copied().collect();
         for request in waiting {
@@ -798,6 +986,10 @@ impl Host {
                 if images != self.thread.images {
                     self.emit(Op::Images { yes: images });
                 }
+                let steers = result.pointer("/agentCapabilities/_meta/ideae/steer").and_then(Value::as_bool).unwrap_or(false);
+                if steers != self.thread.steers {
+                    self.emit(Op::Steers { yes: steers });
+                }
                 self.auth_methods = auth_methods(&result);
                 self.judge.end_with = ["delete", "close"].iter().zip(["session/delete", "session/close"]).find(|(can, _)| result.pointer(&format!("/agentCapabilities/sessionCapabilities/{can}")).is_some_and(|c| !c.is_null() && c != false)).map(|(_, method)| method);
                 if let Some(info) = result.get("agentInfo") {
@@ -826,13 +1018,15 @@ impl Host {
                     }
                 }
                 let options = config_options(&result);
-                // A conversation gone on with keeps its model and mode: the
-                // spec has what was chosen last, in whatever task that was.
-                let kept: Vec<(String, String)> = match call {
-                    Call::LoadSession if self.prompted() => self.thread.options.iter().map(|o| (o.id.clone(), o.current.clone())).collect(),
-                    _ => Vec::new(),
+                // A new session is chosen for as the spec says, ideae's own agent's as it was started.
+                let wanted = match call {
+                    Call::NewSession if self.spec.own.is_none() => self.spec.options.clone(),
+                    _ => self.options_now(),
                 };
-                let wanted: Vec<(String, String)> = self.spec.options.iter().filter(|(id, _)| !kept.iter().any(|(k, _)| k == id)).chain(&kept).cloned().collect();
+                self.anew = false;
+                if let Some(whom) = self.spec.own.as_ref().map(crate::own::Connection::whom).filter(|w| *w != self.thread.whom) {
+                    self.emit(Op::Whom { whom });
+                }
                 if !options.is_empty() || !self.thread.options.is_empty() {
                     self.emit(Op::Options { options });
                 }
@@ -850,6 +1044,9 @@ impl Host {
                 if let Some(first) = first {
                     self.prompt(Prompt { text: first, ..Default::default() });
                 }
+                if let Some((ix, prompt, files_back)) = self.changing.take() {
+                    self.instead(ix, prompt, files_back);
+                }
                 self.next_queued();
             }
             Call::Prompt => {
@@ -863,6 +1060,17 @@ impl Host {
                 // One cancelled may have used nothing to tell of.
                 self.turned |= reason != "cancelled";
                 self.limit_unheld(false);
+                // It ended before it heard what it was told: that is a prompt then.
+                let mut unheard = self.take_told();
+                if reason == "cancelled" || self.stopping || self.over_budget {
+                    self.untold(unheard);
+                } else if !unheard.is_empty() {
+                    self.end_turn(false);
+                    let ix = self.push_prompt(unheard.remove(0));
+                    self.send_prompt(ix);
+                    unheard.into_iter().for_each(|prompt| self.steer(prompt));
+                    return;
+                }
                 self.end_turn(false);
                 if self.thread.status.live() && self.thread.status != Status::SignIn {
                     self.emit(Op::Status { status: Status::Done });
@@ -881,9 +1089,24 @@ impl Host {
                 self.emit(Op::Auth { methods: Vec::new() });
                 self.open_session();
             }
+            Call::Steer | Call::Back => {}
             Call::Judge { request, step } => self.judge_answered(request, step, result),
             Call::JudgeEnd => self.judge_ended(),
         }
+    }
+
+    /// Told to a turn that was stopped or failed before it heard: it waits
+    /// with the prompts that do, after those that go all the same.
+    fn untold(&mut self, unheard: Vec<Prompt>) {
+        if unheard.is_empty() {
+            return;
+        }
+        let going = if self.thread.held { self.thread.going } else { 0 };
+        let mut queued = self.thread.queued.clone();
+        let at = going.max(usize::from(self.send_first)).min(queued.len());
+        queued.splice(at..at, unheard);
+        self.queue(queued);
+        self.held(true, going);
     }
 
     fn failed(&mut self, call: Call, error: &Value) {
@@ -893,16 +1116,23 @@ impl Host {
             Some(more) if !message.contains(more) => format!("{message}: {more}"),
             _ => message,
         };
+        if matches!(call, Call::Prompt) {
+            let unheard = self.take_told();
+            self.untold(unheard);
+        }
         match call {
+            Call::Steer => {}
+            Call::Back => self.notice(format!("The agent may still remember what was taken out: {message}")),
             Call::Judge { request, .. } => self.judge_failed(request, message),
             Call::JudgeEnd => self.judge_ended(),
-            Call::LoadSession => {
+            Call::LoadSession if code != AUTH_REQUIRED => {
                 // The agent no longer has it: a new one, the thread kept for reading.
                 self.replaying = false;
                 self.notice(format!("The agent could not continue its session ({message}); a new one was started."));
                 self.new_session();
             }
             _ if code == AUTH_REQUIRED => {
+                self.replaying = false;
                 if std::mem::take(&mut self.prompting) {
                     self.end_turn(true);
                 }
@@ -922,7 +1152,7 @@ impl Host {
                 self.notice(message);
                 self.emit(Op::Status { status: Status::Exited(None) });
             }
-            Call::Authenticate | Call::Choose { .. } => self.notice(message),
+            Call::LoadSession | Call::Authenticate | Call::Choose { .. } => self.notice(message),
         }
     }
 
@@ -1037,10 +1267,15 @@ impl Host {
                 let path = PathBuf::from(params.get("path").and_then(Value::as_str).unwrap_or_default());
                 let line = params.get("line").and_then(Value::as_u64).map(|n| n as usize);
                 let limit = params.get("limit").and_then(Value::as_u64).map(|n| n as usize);
+                let read = PendingRead { rpc, path, line, limit, until: Instant::now() + BUFFER_WAIT };
+                // No window, no edits of its that are not on disk.
+                if !self.window_here {
+                    return self.finish_read(read, None);
+                }
                 self.next_request += 1;
                 let request = self.next_request;
-                (self.out)(ToWindow::Read { request, path: path.clone() });
-                self.reads.insert(request, PendingRead { rpc, path, line, limit, until: Instant::now() + BUFFER_WAIT });
+                (self.out)(ToWindow::Read { request, path: read.path.clone() });
+                self.reads.insert(request, read);
             }
             "fs/write_text_file" => {
                 let path = PathBuf::from(params.get("path").and_then(Value::as_str).unwrap_or_default());
@@ -1054,6 +1289,10 @@ impl Host {
                     Err(e) => self.respond_error(rpc, -32603, &e.to_string()),
                 }
             }
+            "_ideae/heard" if self.spec.own.is_some() => match params.get("told").and_then(Value::as_u64).and_then(|told| self.heard(told)) {
+                Some(ix) => self.respond(rpc, json!({ "entry": ix })),
+                None => self.respond_error(rpc, -32602, "it was not told that, or is being stopped"),
+            },
             m if m.starts_with("terminal/") => self.terminal_request(m, rpc, &params),
             _ => self.respond_error(rpc, -32601, &format!("{method} is not supported")),
         }
@@ -1067,7 +1306,7 @@ impl Host {
                 let Some(tx) = self.tx.clone() else { return self.respond_error(rpc, -32603, "no host loop") };
                 let command = params.get("command").and_then(Value::as_str).unwrap_or_default();
                 let args = strings(params.get("args"));
-                let mut env = crate::env::run_made(self.spec.env.clone());
+                let mut env = crate::env::run_made(self.spec.env.iter().filter(|(name, _)| !self.spec.keys.contains(name)).cloned().collect());
                 env.extend(params.get("env").and_then(Value::as_array).into_iter().flatten().filter_map(|v| {
                     Some((v.get("name")?.as_str()?.to_string(), v.get("value")?.as_str()?.to_string()))
                 }));
@@ -1289,6 +1528,12 @@ impl Host {
                 self.within_budget();
             }
             "subagent_update" => self.child_announced(None, update),
+            // ideae's own agent: a word of the app's, not of the model's.
+            "_ideae_notice" if self.spec.own.is_some() => {
+                if let Some(text) = update.get("text").and_then(Value::as_str) {
+                    self.notice(text.to_string());
+                }
+            }
             "session_info_update" => {
                 if let Some(title) = update.get("title").and_then(Value::as_str) {
                     self.emit(Op::Title { title: title.to_string() });
@@ -1440,31 +1685,10 @@ impl Host {
     fn agent_gone(&mut self) {
         let mid_turn = std::mem::take(&mut self.prompting);
         self.starting = None;
-        let Some(mut agent) = self.agent.take() else { return };
-        #[cfg_attr(not(unix), allow(unused_mut))]
-        let (mut code, mut signal): (Option<Option<i32>>, Option<i32>) = (None, None);
-        for _ in 0..20 {
-            if let Ok(Some(status)) = agent.child.try_wait() {
-                code = Some(status.code());
-                #[cfg(unix)]
-                {
-                    use std::os::unix::process::ExitStatusExt as _;
-                    signal = status.signal();
-                }
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        if code.is_none() {
-            // It closed its output and runs on: of no use any more.
-            end(&mut agent.child);
-        }
-        // Its error stream may hold the reason a moment after.
-        std::thread::sleep(Duration::from_millis(50));
-        let (said, broken_npx) = {
-            let stderr = agent.stderr.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            (last_lines(&stderr), half_installed_npx(&String::from_utf8_lossy(&stderr.iter().copied().collect::<Vec<u8>>())))
-        };
+        let unheard = self.take_told();
+        self.untold(unheard);
+        let Some(agent) = self.agent.take() else { return };
+        let Ended { code, signal, said, broken_npx } = ended(agent);
         // A command of its own that ended processes: likely what ended it
         // (an agent cleaning up may take its own adapter for a stray one).
         let own_kill = self.thread.entries.iter().rev().take(8).find_map(|e| match e {
@@ -1571,10 +1795,17 @@ impl Host {
     }
 
     fn send(&mut self, msg: Value) {
-        let Some(agent) = &mut self.agent else { return };
+        let stdin = match &mut self.agent {
+            Some(Agent::Process { stdin, .. }) => stdin,
+            Some(Agent::Own { tx, .. }) => {
+                let _ = tx.send(msg);
+                return;
+            }
+            None => return,
+        };
         let mut line = serde_json::to_vec(&msg).unwrap_or_default();
         line.push(b'\n');
-        if agent.stdin.write_all(&line).and_then(|_| agent.stdin.flush()).is_err() {
+        if stdin.write_all(&line).and_then(|_| stdin.flush()).is_err() {
             // It is gone; its end is told when its output closes.
         }
     }
@@ -1647,10 +1878,19 @@ impl Host {
     /// with it).
     fn stop_agent(&mut self) {
         // Its input closed: some agents end on that alone.
-        let mut agent = self.agent.take().map(|a| {
-            drop(a.stdin);
-            a.child
-        });
+        let mut agent = match self.agent.take() {
+            Some(Agent::Process { child, stdin, .. }) => {
+                drop(stdin);
+                Some(child)
+            }
+            Some(Agent::Own { tx, gone }) => {
+                drop(tx);
+                // What it still writes of its conversation is on disk then.
+                let _ = gone.recv_timeout(Duration::from_millis(1500));
+                None
+            }
+            None => None,
+        };
         #[cfg(unix)]
         {
             let groups: Vec<i32> = self.terminals.values().map(|t| t.group() as i32).chain(agent.as_ref().map(|c| c.id() as i32)).collect();
@@ -1683,6 +1923,78 @@ impl Host {
             }
         }
     }
+}
+
+/// How an agent's process ended, and what it said last.
+struct Ended {
+    code: Option<Option<i32>>,
+    signal: Option<i32>,
+    said: Option<String>,
+    broken_npx: Option<PathBuf>,
+}
+
+fn ended(agent: Agent) -> Ended {
+    let Agent::Process { mut child, stderr, .. } = agent else {
+        return Ended { code: None, signal: None, said: Some("ideae's agent failed inside: this is a bug of ideae".into()), broken_npx: None };
+    };
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let (mut code, mut signal): (Option<Option<i32>>, Option<i32>) = (None, None);
+    for _ in 0..20 {
+        if let Ok(Some(status)) = child.try_wait() {
+            code = Some(status.code());
+            #[cfg(unix)]
+            {
+                use std::os::unix::process::ExitStatusExt as _;
+                signal = status.signal();
+            }
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    if code.is_none() {
+        // It closed its output and runs on: of no use any more.
+        end(&mut child);
+    }
+    // Its error stream may hold the reason a moment after.
+    std::thread::sleep(Duration::from_millis(50));
+    let stderr = stderr.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let broken_npx = half_installed_npx(&String::from_utf8_lossy(&stderr.iter().copied().collect::<Vec<u8>>()));
+    Ended { code, signal, said: last_lines(&stderr), broken_npx }
+}
+
+/// The first of the files changed, and how many more.
+fn named(changed: &[(char, String)]) -> String {
+    let names: Vec<&str> = changed.iter().take(4).map(|(_, p)| p.as_str()).collect();
+    let more = changed.len().saturating_sub(names.len());
+    let more = if more > 0 { format!(" and {more} more") } else { String::new() };
+    format!("{}{more}", names.join(", "))
+}
+
+/// ideae's own agent, in this process: it hears and says over channels what
+/// others do over their pipes.
+fn start_own(spec: &HostSpec, options: &[(String, String)], mut conn: crate::own::Connection, dir: PathBuf, tx: mpsc::Sender<Event>) -> Agent {
+    for (id, value) in options {
+        match id.as_str() {
+            "model" => conn.model = value.clone(),
+            "effort" => conn.effort = if value == "default" { String::new() } else { value.clone() },
+            _ => {}
+        }
+    }
+    let mcp = spec.mcp.as_ref().map(|(_, _, env)| crate::mcp::Who::of_env(|name| env.iter().find(|(n, _)| n == name).map(|(_, v)| v.clone())));
+    let (gone_tx, gone) = mpsc::channel();
+    let out = tx.clone();
+    let start = crate::own::agent::Start { conn, cwd: spec.cwd.clone(), dir, mcp };
+    let tx = crate::own::agent::start(
+        start,
+        Box::new(move |msg| {
+            let _ = out.send(Event::Agent(msg));
+        }),
+        move || {
+            drop(gone_tx);
+            let _ = tx.send(Event::AgentGone);
+        },
+    );
+    Agent::Own { tx, gone }
 }
 
 fn spawn_agent(spec: &HostSpec, tx: mpsc::Sender<Event>) -> std::io::Result<Agent> {
@@ -1769,7 +2081,7 @@ fn spawn_agent(spec: &HostSpec, tx: mpsc::Sender<Event>) -> std::io::Result<Agen
         }
         let _ = tx.send(Event::AgentGone);
     });
-    Ok(Agent { child, stdin, stderr })
+    Ok(Agent::Process { child, stdin, stderr })
 }
 
 fn end(child: &mut Child) {
@@ -1935,6 +2247,8 @@ fn open_journal(path: Option<&Path>) -> (Thread, Option<std::fs::File>, u64, cra
     }
     thread.status = Status::Starting;
     // What waited still does, for you to say when: its turn is no more.
+    let told = std::mem::take(&mut thread.telling);
+    thread.queued.splice(0..0, told);
     thread.held = !thread.queued.is_empty();
     thread.going = 0;
     if let Some(mut turn) = thread.turns.last_entry().filter(|t| t.get().ended.is_none()) {

@@ -353,7 +353,13 @@ mod tests {
         assert!(p.env_vars().contains(&("ANTHROPIC_API_KEY".into(), "sk-test-1".into())), "the mask left keeps it");
         p.set_env_text(&text.replace(crate::agents::MASK, "sk-test-2"));
         assert!(p.env_vars().contains(&("ANTHROPIC_API_KEY".into(), "sk-test-2".into())), "a new value replaces it");
+        assert_eq!(super::get("cc/ANTHROPIC_API_KEY").as_deref(), Some("sk-test-1"), "the dialog may be cancelled yet");
+        assert!(!serde_json::to_string(&p).unwrap().contains("sk-test-2"));
+        p.settle();
+        assert_eq!(super::get("cc/ANTHROPIC_API_KEY").as_deref(), Some("sk-test-2"));
         p.set_env_text("CLAUDE_CONFIG_DIR=/c");
+        assert!(p.env_vars().iter().all(|(k, _)| k != "ANTHROPIC_API_KEY"));
+        p.settle();
         assert!(p.secrets.is_empty() && super::get("cc/ANTHROPIC_API_KEY").is_none(), "taken out, forgotten");
         let launch = crate::agents::Launch::new(crate::agents::Profile { env: [("GH_TOKEN".into(), "$(echo t)".into())].into(), ..p }, crate::agents::Start::New(None), None);
         // In a shell the command makes the value itself; Windows has no such line, and the app runs it.

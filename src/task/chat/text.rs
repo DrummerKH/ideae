@@ -385,7 +385,10 @@ impl ChatView {
                 this.take_up(Prompt { text: text.clone(), files: turn.files, images: turn.images }, window, cx);
             }))
         });
-        let actions = h_flex().flex_none().gap_1().pt_1().opacity(0.).group_hover(group.clone(), |s| s.opacity(1.)).children(back).children(change).child(self.copy_button(("chat-user-copy", ix), ix, cx));
+        let instead = (self.readonly.is_none() && self.can_instead()).then(|| {
+            Button::new(("chat-instead", ix)).xsmall().ghost().label("Edit from here").tooltip("Changed and sent in its place: the agent forgets what came after it").on_click(cx.listener(move |this, _, window, cx| this.begin_instead(ix, window, cx)))
+        });
+        let actions = h_flex().flex_none().gap_1().pt_1().opacity(0.).group_hover(group.clone(), |s| s.opacity(1.)).children(back).children(instead).children(change).child(self.copy_button(("chat-user-copy", ix), ix, cx));
         let body = self.markdown(format!("chat-user-{ix}").into(), ix, 0, shown, cx);
         let theme = cx.theme();
         let more = (left > 0 || self.whole.contains(&ix)).then(|| {

@@ -156,7 +156,12 @@ impl Host {
     fn first_look(&self, request: u64) -> First {
         let Some((case, tool)) = self.judge.cases.get(&request).and_then(|c| Some((c, self.tool_at(c.ix)?))) else { return First::Ask(None) };
         let root = &self.spec.cwd;
+        if self.spec.aside && policy::changes_files(tool, &case.call) {
+            return First::Ask(Some("Asked aside, it changes files only when you say so".into()));
+        }
         let auto = match Policy::parse(&self.thread.policy) {
+            // Of a question asked aside, a command could still change them.
+            Policy::All if self.spec.aside => true,
             _ if self.spec.unasked => return First::Allow("Allowed: this variant works unasked".into()),
             Policy::All => return First::Allow("Allowed: Allow all".into()),
             Policy::Rules => true,
@@ -281,7 +286,7 @@ impl Host {
         match self.judge.session {
             Some(_) => self.judge_ask(request),
             None => {
-                self.call(Call::Judge { request, step: Step::Open }, "session/new", json!({ "cwd": self.spec.cwd, "mcpServers": [] }));
+                self.call(Call::Judge { request, step: Step::Open }, "session/new", json!({ "cwd": self.spec.cwd, "mcpServers": [], "_meta": { "ideae": { "judge": true } } }));
             }
         }
     }

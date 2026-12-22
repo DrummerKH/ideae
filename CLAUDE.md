@@ -132,6 +132,13 @@ core/src/acp/      the host process (`ideae --acp-host`, `ideae-server --acp-hos
                    with the window, thread.rs the conversation, checkpoint.rs the files before a prompt as a git tree, policy.rs who answers
                    its permission questions (the rules, what is always asked, what an "always" is), host/judge.rs Auto's judge: the agent's
                    model asked in a hidden session about what the rules do not know, terminal.rs commands it runs through the app (`terminal/*`)
+core/src/own/      ideae's own agent, no program: a thread in the host that speaks ACP's agent side over channels (docs/agents.md)
+  agent.rs         its sessions and the loop: a turn, its calls and their permission, words told in the midst of it (`_ideae/steer`), going back (`_ideae/back`), compaction, retries, a call repeated
+  api.rs           a request and its streamed answer on three wires (OpenAI's chat and responses, Anthropic's messages); `Without`: fields one refused, left out from then on
+  providers.rs     whom it asks: presets, how each is told to think, its models listed, what a server of yours holds; catalogue.rs models.dev's list (catalogue.json comes with the app, made by its ignored test)
+  history.rs       what the model was sent, word for word, appended beside the journal; prompt.rs what it is told first; tools.rs read, edit, write, shell; http.rs ureq, stopped at once
+  ask.rs           one question with no session (`ideae --own-ask`: commit messages, titles; the variants' judge, which may read its folders); fake.rs a stand-in API, the app's tests' too
+src/own_ui.rs      connecting a model to it: provider, address, key, Check, model; src/agents/own.rs its profile (the connection in its variables) and adapter
 src/mcp.rs         the window's side of ideae's MCP server (the server an agent runs is ideae-core's mcp.rs: `ideae --mcp`, `ideae-server --mcp`
                    on another machine, its socket reached there by ssh): tokens, the socket, the answers, a remote task's paths keyed each way.
                    core/src/mcp/http.rs: the same over loopback HTTP in this machine's daemon, for the Claude Code agents it runs (no process each)
@@ -248,6 +255,7 @@ scripts/           Xvfb driver for UI checks, ui-scale-traits.py (in check.sh), 
 - So has the start: `cargo test -- --ignored the_tasks_of_the_last_run` after changing how the tasks of the last run are restored.
 - So has archiving and restoring: `cargo test -- --ignored an_archived_task` after changing either.
 - And chat agents (ACP): `cargo build && cargo test -- --ignored an_acp_agent` after changing the host, its rules or judge, the chat's link or the daemon's pipes (a stand-in agent, the real daemon, an upgrade of it).
+- And ideae's own agent: `cargo test -p ideae-core own::` after changing core/src/own (a stand-in API); `an_acp_agent` above has the app's binary as its host. Beside OpenCode on a real model, by hand and paid: `COMPARE_KEY=… scripts/compare-agents.py --base … --model …`.
 - And the daemon's terminals: `cargo test -- --ignored a_window_that_does_not_read` after changing how output goes from a session to a window (it floods one that reads nothing); `a_window_that_quits_leaves` after changing what Exit or a prune ends (two windows on one daemon); `two_windows_share_the_store` after changing the store's calls or how a window's changes are counted (core/src/store/sync.rs).
 - And projects on another machine: `cargo build && cargo test -- --ignored a_remote_daemon a_remote_project` after changing the bridge, the remote link, calls, hostfs or hosts_ui (a stand-in ssh to this machine, ideae-server from target/debug). Against real sshd: `scripts/remote-live.sh` (Docker: two throwaway containers, each reached directly and one through the other, a password asked once; `IDEAE_LIVE_PLATFORM=linux/amd64` for the other architecture) after changing the remote link, ssh's master connections, forwards or the install. Against a host of your own: `scripts/server.sh && IDEAE_LIVE_REMOTE="ssh -i key -p 2222 me@host" cargo test -- --ignored a_real_server`.
 - And a project's setup, check and teardown: `cargo test -- --ignored a_task_is_set_up_checked_and_torn_down` after changing them.

@@ -872,14 +872,28 @@ pub(super) fn carry_session(profile: &crate::agents::Profile, from: &Path, to: &
     };
     if profile.acp {
         let (from, to) = (crate::acp::journal_found(from, tag), crate::acp::journal_path(to));
+        // What ideae's own agent goes on from is beside the conversation shown.
+        let own = session.filter(|_| profile.kind == crate::agents::Kind::Own).map(|id| {
+            let of = |journal: &Path| ideae_core::own::history::History::file(&ideae_core::acp::children_dir(journal), id);
+            (of(&from), of(&to))
+        });
         // A remote task's: on its host.
         if crate::hosts::is_remote(&to) {
             if crate::hostfs::stat(&to).is_err() && crate::hostfs::read(&from).and_then(|bytes| crate::hostfs::write(&to, &bytes)).is_ok() {
                 made.push(to);
             }
+            if let Some((from, to)) = own.filter(|(_, to)| crate::hostfs::stat(to).is_err()) {
+                let _ = to.parent().map(crate::hostfs::create_dir_all);
+                if crate::hostfs::read(&from).and_then(|bytes| crate::hostfs::write(&to, &bytes)).is_ok() {
+                    made.push(to);
+                }
+            }
             return made;
         }
         copy(&from, &to);
+        if let Some((from, to)) = own {
+            copy(&from, &to);
+        }
         return made;
     }
     let adapter = profile.adapter();

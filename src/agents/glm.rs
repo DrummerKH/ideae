@@ -158,7 +158,7 @@ impl Adapter for Glm {
                 Answer::ClaudeJson
             }
         };
-        Some(OneShot { program, args, env: profile.env_vars(), answer })
+        Some(OneShot { program, args, env: profile.env_vars(), first: String::new(), answer })
     }
 }
 

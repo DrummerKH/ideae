@@ -499,6 +499,7 @@ impl Settings {
         if self.agents.is_empty() && !self.agent.trim().is_empty() {
             self.agents.push(crate::agents::Profile::from_command(&self.agent));
         }
+        self.agents = std::mem::take(&mut self.agents).into_iter().map(crate::agents::Profile::mended).collect();
         for at in 0..self.agents.len() {
             if self.agents[at].id.is_empty() || self.agents[..at].iter().any(|p| p.id == self.agents[at].id) {
                 let name = self.agents[at].name.clone();
@@ -737,6 +738,7 @@ pub fn update_profile(id: &str, change: impl FnOnce(&mut crate::agents::Profile)
 /// what `settings` was reset of (chosen before, not now).
 pub fn set_settings(mut settings: Settings) {
     settings.normalize();
+    settings.agents.iter_mut().for_each(crate::agents::Profile::settle);
     let mut current = SETTINGS.write().unwrap();
     if let Some(old) = current.as_ref() {
         settings.choose_changed(old);

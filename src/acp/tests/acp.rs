@@ -852,3 +852,76 @@ fn an_acp_agent_judged_by_its_model() {
     assert_eq!(judged(), before);
     w.send(ToHost::Stop);
 }
+
+/// Asked a question beside the task's agent, it changes a file only when
+/// you say so, whatever answers its other questions.
+#[test]
+#[ignore]
+fn an_acp_agent_asked_aside_changes_nothing_unasked() {
+    let dir = crate::testing::fresh("acp-aside");
+    std::fs::write(dir.join("f.txt"), "one\n").unwrap();
+    let spec = HostSpec { command: super::fake::command(), cwd: dir.clone(), env: vec![(super::fake::ENV.into(), "1".into())], policy: "all".into(), aside: true, ..Default::default() };
+    let mut w = Window::open(spec);
+    w.until("a session", |t, _| t.status == Status::Idle);
+    w.send(ToHost::prompt("please edit"));
+    w.until("a question", |t, _| t.status == Status::Asking && t.asking().is_some());
+    assert!(w.thread.asking().and_then(|t| t.permission.as_ref()).and_then(|p| p.why.as_deref()).is_some_and(|why| why.starts_with("Asked aside")));
+    assert_eq!(std::fs::read_to_string(dir.join("f.txt")).unwrap(), "one\n");
+    w.send(ToHost::Stop);
+}
+
+/// ideae's own agent as the app runs it: its host a process of its own,
+/// the model's API a stand-in; and one question asked of the program.
+#[cfg(unix)]
+#[test]
+#[ignore]
+fn an_acp_agent_of_ideae_s_own() {
+    use crate::agents::{Ask, Kind, Profile, own};
+    use crate::testing::model_api::{self, Reply};
+    use std::io::{BufRead as _, Write as _};
+    let dir = crate::testing::fresh("acp-own");
+    let api = model_api::start(|asked, _| {
+        let last = asked.body["messages"].as_array().and_then(|m| m.last()).cloned().unwrap_or_default();
+        match (last["role"].as_str(), last["content"].to_string()) {
+            (Some("user"), said) if said.contains("make it") => Reply::calls(&[("write", serde_json::json!({ "path": "made.txt", "content": "made\n" })), ("shell", serde_json::json!({ "command": "env > env.txt" }))]),
+            (Some("tool"), _) => Reply::says("Made."),
+            _ => Reply::says("feat: a title"),
+        }
+    });
+    let mut profile = Profile { kind: Kind::Own, acp: true, ..Default::default() };
+    profile.env = [(own::PROVIDER, "custom"), (own::BASE, &api.base), (own::KEY, "sk-of-the-test")].map(|(k, v)| (k.to_string(), v.to_string())).into();
+    profile.choices.insert("model".into(), "m".into());
+    let app = crate::testing::app_binary();
+
+    let mut spec = HostSpec { cwd: dir.clone(), journal: Some(dir.join("j/journal.jsonl")), policy: "all".into(), own: Some(own::connection(&profile)), ..Default::default() };
+    spec.env = vec![("IDEAE_STATE".into(), dir.join("state.json").display().to_string())];
+    let mut host = std::process::Command::new(&app).arg("--acp-host").env("IDEAE_STATE", dir.join("state.json")).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+    let mut stdin = host.stdin.take().unwrap();
+    for line in [super::wire::line(&spec), super::wire::line(&ToHost::Attach { version: super::wire::VERSION }), super::wire::line(&ToHost::prompt("make it"))] {
+        stdin.write_all(&line).unwrap();
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    let out = host.stdout.take().unwrap();
+    std::thread::spawn(move || std::io::BufReader::new(out).lines().map_while(Result::ok).for_each(|line| drop(tx.send(line))));
+    let mut thread = Thread::default();
+    while !(thread.status == Status::Done && thread.last_said() == Some("Made.")) {
+        let line = rx.recv_timeout(Duration::from_secs(20)).unwrap_or_else(|e| panic!("{e}: {thread:#?}"));
+        match super::wire::parse::<ToWindow>(line.as_bytes()) {
+            Some(ToWindow::Hello { thread: told, .. }) => thread = *told,
+            Some(ToWindow::Op { op }) => thread.apply(op),
+            _ => {}
+        }
+    }
+    stdin.write_all(&super::wire::line(&ToHost::Stop)).unwrap();
+    drop(stdin);
+    assert!(host.wait().unwrap().success());
+    assert!(thread.steers);
+    assert_eq!(std::fs::read_to_string(dir.join("made.txt")).unwrap(), "made\n");
+    assert!(!std::fs::read_to_string(dir.join("env.txt")).unwrap().contains("sk-of-the-test"), "its commands do not see the key");
+    assert!(api.asked().iter().all(|a| a.headers.contains("sk-of-the-test")));
+
+    // The exe of a test is not the app's: the app's is asked.
+    let shot = crate::agents::OneShot { program: app.display().to_string(), ..profile.adapter().one_shot(&profile, &Ask::Quick).unwrap() };
+    assert_eq!(shot.ask("a title?", Some(&dir), Duration::from_secs(20)).unwrap().0.trim(), "feat: a title");
+    let _ = std::fs::remove_dir_all(&dir);
+}

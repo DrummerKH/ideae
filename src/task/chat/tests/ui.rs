@@ -458,3 +458,87 @@ fn always_is_kept_for_the_project(cx: &mut TestAppContext) {
     assert!(sent.iter().any(|m| matches!(m, ToHost::Answer { request: 7, option: Some(o) } if o == "yes")), "told once: {sent:?}");
     assert!(sent.iter().any(|m| matches!(m, ToHost::Rules { always, .. } if always == &["run git fetch *"])), "and the host the rule: {sent:?}");
 }
+
+/// An agent that takes words in the midst of its turn, and goes back in
+/// the conversation: a queued prompt told now, one changed in its place.
+#[gpui_kit::test]
+fn a_prompt_told_now_and_one_edited_in_place(cx: &mut TestAppContext) {
+    let (handle, view) = chat(cx);
+    let entries = || vec![Entry::User { text: "one".into() }, Entry::Agent { text: "1".into() }, Entry::User { text: "two".into() }, Entry::Agent { text: "2".into() }];
+    let hello = |status, steers| {
+        let queued = if status == Status::Working { vec![crate::acp::thread::Prompt { text: "and docs".into(), ..Default::default() }] } else { Vec::new() };
+        ToWindow::Hello { version: crate::acp::wire::VERSION, thread: Box::new(Thread { steers, queued, ..thread(status, entries()) }) }
+    };
+    let frame = |cx: &mut TestAppContext, id: &'static str| {
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            window.try_find((id, 0usize)).is_some()
+        })
+        .unwrap()
+    };
+    view.update(cx, |v, cx| v.hear(vec![hello(Status::Working, false)], cx));
+    assert!(!frame(cx, "chat-queued-tell") && !frame(cx, "chat-instead"), "not of an agent that cannot");
+    view.update(cx, |v, cx| v.hear(vec![hello(Status::Working, true)], cx));
+    assert!(frame(cx, "chat-queued-tell") && !frame(cx, "chat-instead"), "nothing is changed under a turn");
+    cx.update_window(handle, |_, window, cx| window.click(("chat-queued-tell", 0usize), cx)).unwrap();
+    assert!(view.read_with(cx, |v, _| matches!(v.sent.borrow().last(), Some(ToHost::Tell { at: 0 }))));
+
+    view.update(cx, |v, cx| v.hear(vec![hello(Status::Done, true)], cx));
+    assert!(frame(cx, "chat-instead"));
+    // What was being written waits aside, and is back when it is given up.
+    cx.update_window(handle, |_, window, cx| {
+        view.update(cx, |v, cx| {
+            v.input.update(cx, |i, cx| i.set_value("a draft", window, cx));
+            v.begin_instead(0, window, cx);
+            let first = v.input.read(cx).value().to_string();
+            v.begin_instead(0, window, cx);
+            assert!(!first.contains("draft") && v.input.read(cx).value() == first, "one prompt, not two");
+            assert!(v.escaped(window, cx) && v.instead.is_none() && v.input.read(cx).value() == "a draft");
+            // What comes to the input from elsewhere meanwhile is not the edit's to lose.
+            v.begin_instead(0, window, cx);
+            v.put("a passage".into(), false, window, cx);
+            assert!(v.input.read(cx).value().ends_with("a passage"));
+            v.begin_instead(2, window, cx);
+            assert_eq!(v.input.read(cx).value(), "two");
+            v.take_up(crate::acp::thread::Prompt { text: "a queued one".into(), ..Default::default() }, window, cx);
+            assert_eq!(v.input.read(cx).value(), "a draft\na passage\na queued one");
+            v.input.update(cx, |i, cx| i.set_value("a draft", window, cx));
+            // An edit whose prompt went away (a host started again) leaves the draft aside.
+            v.begin_instead(0, window, cx);
+            v.instead = None;
+            v.begin_instead(0, window, cx);
+            v.end_instead(window, cx);
+            assert!(v.input.read(cx).value().starts_with("a draft\n"));
+            v.input.update(cx, |i, cx| i.set_value("a draft", window, cx));
+            v.begin_instead(0, window, cx);
+            v.restoring = Some((0, None));
+        })
+    })
+    .unwrap();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("chat-instead-cancel").is_some());
+        view.update(cx, |v, cx| {
+            v.input.update(cx, |i, cx| i.set_value("uno", window, cx));
+            // Its turn begun by another window: kept, not sent.
+            v.thread.status = Status::Working;
+            v.submit(window, cx);
+            assert_eq!(v.input.read(cx).text().to_string(), "uno");
+            v.thread.status = Status::Done;
+            // No host here: one is not started for it.
+            v.asleep = false;
+            v.submit(window, cx);
+            assert_eq!(v.instead, None);
+            assert_eq!(v.input.read(cx).value(), "a draft");
+        });
+    })
+    .unwrap();
+    let sent = view.read_with(cx, |v, _| v.sent.borrow().last().cloned());
+    assert!(matches!(&sent, Some(ToHost::Instead { ix: 0, text, files_back: false, .. }) if text == "uno"), "{sent:?}");
+    // The host cut it: what came after is drawn no more.
+    view.update(cx, |v, cx| {
+        v.hear(vec![ToWindow::Op { op: crate::acp::thread::Op::Cut { ix: 0 } }], cx);
+        assert!(v.rows.is_empty() && v.prompts().is_empty() && v.restoring.is_none());
+    });
+}

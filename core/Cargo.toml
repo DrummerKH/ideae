@@ -24,6 +24,9 @@ sha2 = "0.10"
 base64 = "0.22"
 # A new task's build folder cloned copy-on-write (APFS, btrfs, XFS, ReFS).
 reflink-copy = "0.1"
+# ideae's own agent asks models over HTTPS (src/own): held at 3.5 as the app's is (Cargo.toml), on ring.
+ureq = { version = "~3.5", default-features = false, features = ["rustls-no-provider", "platform-verifier", "gzip"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 
 # The daemon: unix only.
 [target.'cfg(unix)'.dependencies]

@@ -11,7 +11,7 @@ use super::thread::{Op, Picture, Thread};
 
 /// Bumped when the messages change: a window meeting a host of another
 /// version starts a new one, which takes the session over.
-pub const VERSION: u32 = 5;
+pub const VERSION: u32 = 6;
 
 /// What the host is to run.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -58,6 +58,19 @@ pub struct HostSpec {
     /// to `journal` when that has none ([`super::carry_journal`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub journal_before: Option<PathBuf>,
+    /// Asked a question beside the task's agent: it changes files only when
+    /// you say so, whoever else answers its questions.
+    pub aside: bool,
+    /// Of `env`, the keys to its model: the commands it runs through the
+    /// host are not given them.
+    pub keys: Vec<String>,
+    /// ideae's own agent, and whom it asks: no command is run for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own: Option<crate::own::Connection>,
+    /// `options` were chosen for this very chat just now: they hold over
+    /// what was chosen in it before.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub anew: bool,
 }
 
 /// Window to host.
@@ -89,6 +102,21 @@ pub enum ToHost {
     /// The queued prompt at `at` goes now, before the others: a turn at
     /// work is stopped for it.
     SendNow { at: usize },
+    /// The queued prompt at `at` is told to the agent in the midst of its
+    /// turn, where it takes that ([`Thread::steers`]).
+    Tell { at: usize },
+    /// Entry `ix` (a prompt of yours) and all after it taken out, of the
+    /// agent's memory too, and this prompt sent in its place; `files_back`:
+    /// the files first put back as they were before it.
+    Instead {
+        ix: usize,
+        text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files: Vec<PathBuf>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        images: Vec<Image>,
+        files_back: bool,
+    },
     /// Prompts held go on, one by one.
     Unhold,
     /// The daemon: the last window went (a question then notifies).

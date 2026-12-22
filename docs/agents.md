@@ -17,7 +17,7 @@ and Gemini CLI (`gemini`, as any other program) on PATH (the login shell's) and 
 pnpm, Scoop, WinGet, Volta, `%LOCALAPPDATA%\agy\bin`. Claude Code alone, and the default: nothing is
 said. Others found: a card offers to add them as profiles (the default stays
 unless you tick it). None: a card says where to get one, and that tasks open
-with a shell until then. "Don't show again", or Add, ends it; it never shows
+with a shell until then, or connects a model to [ideae's own agent](#ideaes-own-agent). "Don't show again", or Add, ends it; it never shows
 while presenting. Settings → Agents → **Find installed agents** looks again
 and adds what it finds to the list.
 
@@ -187,8 +187,10 @@ turns it off; then you are asked.
 publishing, deleting or writing files outside the worktree (a redirect, `cp`,
 `mv`, `tee`… to a path there; the temporary folder is not), deleting all of the
 worktree, `sudo`, running
-what was just downloaded (`curl … | sh`), files of keys and passwords,
-formatting or stopping the machine.
+what was just downloaded (`curl … | sh`), files of keys and passwords
+(`.env`, `.npmrc`, `.ssh`, `.git-credentials`…, by the name given, by one a
+pattern matches or a link leads to, and a search through a folder that has
+one), formatting or stopping the machine.
 
 **Always: …** on a question allows it and the like of it from then on in all
 tasks of the project; the button says what that is: `git fetch *` (any
@@ -362,6 +364,77 @@ Codex's adapter and Gemini get the same field (`OPENAI_API_KEY`,
 `GEMINI_API_KEY`). A Claude plan is used
 by the terminal profile, as before.
 
+## ideae's own agent
+
+A small coding agent built into ideae, optional: it talks to a model's API
+itself, so there is nothing to install and no process beside the chat's
+host. Claude Code and Codex stay the way to use a subscription, OpenCode
+the one with plugins. It shows as any chat agent does, and all of the above
+holds for it.
+
+**Connecting a model.** Settings → Agents → **Use ideae's agent…** (on the
+card shown where no agent is installed too): the provider, its key, **Check** (asks for its list of models, which costs
+nothing), the model. One profile is one connection; two are two profiles.
+It is in the lists of agents beside the others, as `ideae · Ollama`.
+
+| Source | What it needs |
+| --- | --- |
+| DeepSeek, Z.ai (GLM), Moonshot (Kimi), Alibaba (Qwen), MiniMax, OpenRouter, OpenAI, Anthropic, Google, xAI, Mistral, Groq | a key paid by the token |
+| Ollama, LM Studio, llama.cpp, vLLM | the server's address (its usual one is filled in); how much the model holds is asked of the server |
+| the other providers of [models.dev](https://models.dev) that speak these APIs | a key |
+| **Your own address…** | an address, the API it speaks (OpenAI's chat or responses, Anthropic's), a key if it wants one |
+
+Claude is asked through Anthropic's Messages API, GPT through OpenAI's
+Responses API, the rest through what each documents. How a model is told
+how hard to think, given back what it thought, and what it refuses differs
+by provider; what one is not known to take and refuses is left out from
+then on.
+
+- **Not subscriptions.** The GLM Coding Plan's, Kimi Code's and a claude.ai
+  plan's terms name the programs they are for; this is not one. A key paid
+  by the token is.
+- **Tried live** through Ollama alone (DeepSeek Flash in its cloud), not with
+  a key of each provider: the requests follow their documentation and are
+  tested against a stand-in server.
+- The key is kept sealed as other keys are, or printed by a command
+  (`$(pass show deepseek)`), run on this machine. It goes to the chat's host
+  alone: the commands the agent runs do not see it. A task on another machine
+  has its host there: the key goes to it over ssh, for as long as it runs,
+  and is written nowhere there. What your own shell exports (an
+  `OPENAI_API_KEY` of yours) the commands do see, as any agent's do. A key
+  refused is asked for in the chat. One given for an address is not sent to
+  another. **Check** asks from this machine, a task from its own.
+- What each model holds and costs comes from the provider where it says, else
+  from models.dev's list: one comes with the app, and a newer is fetched, once
+  a day at most, when a model is connected or a chat of this agent starts.
+  Nothing of yours is sent for it.
+
+**What it does.** Four tools: read, edit, write and shell, and
+[ideae's own](#chat-agents-acp) (the language servers, the check, the
+databases…) asked with no process between. It reads the project's
+`AGENTS.md`, else `CLAUDE.md`, yours for all projects, and lists the skills
+in `.agents/skills` and `.claude/skills`. Permissions are ideae's, on Auto at
+first. The model, and how hard it thinks, can be changed between turns. A
+conversation that no longer fits is summed up and goes on (`/compact` does it
+now); a model that holds little is told less of the rules and of what it
+reads. Pictures are left out, and the chat says so, for a model that takes
+none. An overload or a cut connection is tried again; a call repeated over
+and over is stopped.
+
+**Told in the midst of a turn.** A prompt that waits has **Tell it now**
+beside *Send now*: it goes into the turn at work, heard at its next step, and
+nothing is stopped. Until it is heard it stays over the input; then it is in
+the conversation where it was. A turn stopped before that leaves it waiting.
+
+**Edit from here**, on a prompt of yours: it is back in the input, and sent
+in its own place. The agent forgets its answer and all that came after;
+the files go back as they were before it too, if you tick that, and a note
+with **Undo** says which. Esc leaves
+the conversation as it is.
+
+`scripts/compare-agents.py` runs it beside OpenCode on the same tasks and the
+same model, each result checked by a script.
+
 ## What you repeat
 
 A prompt you send a task's agent or one of its questions (a Claude Code
@@ -446,8 +519,8 @@ is a command run when the agent starts, for a password manager.
 
 Commit messages ("✦ Write") and the variants' judge ask one question and
 want one answer. Settings → Agents → "Agent for quick questions" says which
-profile answers (the default one unless chosen): `claude -p`, `codex exec`
-or `opencode run`. Any other program cannot be asked that way.
+profile answers (the default one unless chosen): `claude -p`, `codex exec`,
+`opencode run`, or ideae's own agent, which asks the model at once. Any other program cannot be asked that way.
 
 ## What each kind can do
 

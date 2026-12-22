@@ -23,6 +23,7 @@ pub mod generic;
 pub mod glm;
 pub mod kimi;
 pub mod opencode;
+pub mod own;
 pub mod own_config;
 pub mod registry;
 
@@ -40,6 +41,8 @@ pub enum Kind {
     /// Claude Code on Z.ai's GLM models: its Anthropic endpoint and a key
     /// of the GLM Coding Plan, set in the profile's variables.
     Glm,
+    /// ideae's own: no program, a model's API asked by its host ([`own`]).
+    Own,
     /// Any other program; also a kind written by a newer build.
     #[serde(other)]
     Generic,
@@ -50,6 +53,8 @@ const CLAUDE_ACP_VERSION: &str = "0.117.0";
 const CLAUDE_ACP: &str = "npx -y @agentclientprotocol/claude-agent-acp@0.117.0 --hide-claude-auth";
 
 impl Kind {
+    /// Those that are a program, to choose from in the profile editor;
+    /// ideae's own has a dialog of its own ([`crate::own_ui`]).
     pub const ALL: [Kind; 7] = [Kind::Claude, Kind::Codex, Kind::OpenCode, Kind::Kimi, Kind::Antigravity, Kind::Glm, Kind::Generic];
 
     /// By the program a command starts: `claude`, a path to `codex`…
@@ -74,6 +79,7 @@ impl Kind {
             Kind::OpenCode => &opencode::OpenCode,
             Kind::Kimi => &kimi::Kimi,
             Kind::Antigravity => &antigravity::Antigravity,
+            Kind::Own => &own::Own,
             Kind::Generic => &generic::Generic,
         }
     }
@@ -86,6 +92,7 @@ impl Kind {
             Kind::Kimi => "Kimi Code",
             Kind::Antigravity => "Antigravity",
             Kind::Glm => "Z.ai GLM",
+            Kind::Own => "ideae's agent",
             Kind::Generic => "Any other program",
         }
     }
@@ -112,7 +119,7 @@ impl Kind {
             Kind::OpenCode => "opencode acp",
             Kind::Kimi => "kimi acp",
             Kind::Antigravity => "agy acp",
-            Kind::Generic => "",
+            Kind::Own | Kind::Generic => "",
         }
     }
 
@@ -132,7 +139,7 @@ impl Kind {
             Kind::OpenCode => "opencode",
             Kind::Kimi => "kimi",
             Kind::Antigravity => "agy",
-            Kind::Generic => "",
+            Kind::Own | Kind::Generic => "",
         }
     }
 }
@@ -182,6 +189,20 @@ pub struct Profile {
     /// 0: none.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub color: u8,
+    /// Secrets typed or taken out in a dialog, sealed or forgotten once its
+    /// settings are those in force ([`Profile::settle`]): not if it is cancelled.
+    #[serde(skip)]
+    pub typed: BTreeMap<String, Option<String>>,
+    /// Another machine's own: its secrets are sealed there, not here.
+    #[serde(skip)]
+    pub elsewhere: bool,
+}
+
+/// A variable that pays for the model: what the agent runs has no need of it
+/// (a `GH_TOKEN` it may).
+pub fn model_key(name: &str) -> bool {
+    let name = name.to_ascii_uppercase();
+    name.ends_with("API_KEY") || name.ends_with("AUTH_TOKEN")
 }
 
 /// What a secret's value shows as in the profile editor.
@@ -224,7 +245,7 @@ impl Profile {
             Kind::Claude if self.name.is_empty() || self.name.starts_with("Claude") => "C".into(),
             Kind::Codex if self.name.is_empty() || self.name.starts_with("Codex") => "X".into(),
             Kind::OpenCode if self.name.is_empty() || self.name.starts_with("OpenCode") => "O".into(),
-            _ => self.name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().collect()).unwrap_or_else(|| "?".into()),
+            _ => self.name.strip_prefix(own::NAMED).unwrap_or(&self.name).chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().collect()).unwrap_or_else(|| "?".into()),
         }
     }
 
@@ -246,7 +267,12 @@ impl Profile {
             })
             .collect();
         for name in &self.secrets {
-            if let Some(value) = crate::secrets::get(&self.secret_scope(name)) {
+            let kept = || {
+                // One of the same id here may be of another provider: its key is not that one's to see.
+                let anothers = self.elsewhere && self.kind == Kind::Own;
+                (!anothers).then(|| crate::secrets::get(&self.secret_scope(name))).flatten()
+            };
+            if let Some(value) = self.typed.get(name).cloned().unwrap_or_else(kept) {
                 vars.push((name.clone(), value));
             }
         }
@@ -257,15 +283,18 @@ impl Profile {
         format!("{}/{name}", self.id)
     }
 
-    /// Values in the state that are secrets by their name go to the
-    /// sealed store. Whether any did.
-    pub fn seal_secrets(&mut self) -> bool {
-        let found: Vec<(String, String)> = self
-            .env
+    fn open_secrets(&self) -> Vec<(String, String)> {
+        self.env
             .iter()
             .filter(|(k, v)| crate::secrets::secret_name(k) && !v.trim().is_empty() && crate::secrets::command_value(v).is_none() && v.as_str() != MASK)
             .map(|(k, v)| (k.clone(), v.clone()))
-            .collect();
+            .collect()
+    }
+
+    /// Values in the state that are secrets by their name go to the
+    /// sealed store. Whether any did.
+    pub fn seal_secrets(&mut self) -> bool {
+        let found = self.open_secrets();
         for (name, value) in &found {
             crate::secrets::set(&self.secret_scope(name), value);
             self.env.remove(name);
@@ -275,17 +304,40 @@ impl Profile {
     }
 
     /// The editor's text made the environment: a masked secret left as
-    /// it was stays, a new value of a secret goes to the sealed store, one
-    /// taken out is forgotten.
+    /// it was stays; a new value of a secret goes to the sealed store, and
+    /// one taken out is forgotten, once it is settled.
     pub fn set_env_text(&mut self, text: &str) {
         let parsed = Self::parse_env(text);
         let kept: std::collections::BTreeSet<String> = parsed.iter().filter(|(k, v)| v.as_str() == MASK && self.secrets.contains(k.as_str())).map(|(k, _)| k.clone()).collect();
         for gone in self.secrets.iter().filter(|name| !parsed.contains_key(name.as_str())) {
-            crate::secrets::remove(&self.secret_scope(gone));
+            self.typed.insert(gone.clone(), None);
         }
         self.secrets = kept;
         self.env = parsed.into_iter().filter(|(k, v)| !(v.as_str() == MASK && self.secrets.contains(k.as_str()))).collect();
-        self.seal_secrets();
+        for (name, value) in self.open_secrets() {
+            self.env.remove(&name);
+            self.secrets.insert(name.clone());
+            self.typed.insert(name, Some(value));
+        }
+    }
+
+    /// What was typed for its secrets, sealed: it is in force now.
+    pub fn settle(&mut self) {
+        for (name, value) in std::mem::take(&mut self.typed) {
+            match value {
+                Some(value) => crate::secrets::set(&self.secret_scope(&name), &value),
+                None => crate::secrets::remove(&self.secret_scope(&name)),
+            }
+        }
+    }
+
+    /// An older build knows no agent of ideae's own and writes it back as
+    /// one of any program, with no program.
+    pub fn mended(mut self) -> Self {
+        if self.kind == Kind::Generic && self.command.trim().is_empty() && self.env.contains_key(own::PROVIDER) {
+            (self.kind, self.acp) = (Kind::Own, true);
+        }
+        self
     }
 
     /// A variable as the agent sees it: its own, else the app's.
@@ -323,6 +375,8 @@ pub fn shares_sessions(from: &Profile, to: &Profile) -> bool {
     let store = match (from.kind, to.kind) {
         (Kind::Claude, Kind::Claude) | (Kind::Glm, Kind::Glm) => "CLAUDE_CONFIG_DIR",
         (Kind::OpenCode, Kind::OpenCode) => "XDG_DATA_HOME",
+        // Kept beside the chat, whoever is asked.
+        (Kind::Own, Kind::Own) => return true,
         _ => return false,
     };
     from.var(store) == to.var(store)
@@ -334,8 +388,8 @@ fn is_zero(n: &u8) -> bool {
 
 /// A new id for a profile: not one of `taken`.
 pub fn new_profile_id(name: &str, taken: &[Profile]) -> String {
-    let stem: String = name.to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
-    let stem = stem.trim_matches('-').to_string();
+    let name = name.to_lowercase();
+    let stem = name.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join("-");
     let stem = if stem.is_empty() { "agent".to_string() } else { stem };
     std::iter::once(stem.clone()).chain((2..).map(|n| format!("{stem}-{n}"))).find(|id| !taken.iter().any(|p| &p.id == id)).unwrap_or(stem)
 }
@@ -361,7 +415,7 @@ pub fn profiles_for(path: &std::path::Path) -> (Vec<Profile>, String) {
 /// by name.
 fn pick_profiles(here: Vec<Profile>, default: String, machine: Option<(serde_json::Value, Vec<serde_json::Value>)>) -> (Vec<Profile>, String) {
     let Some((settings, profiles)) = machine else { return (here, default) };
-    let theirs: Vec<Profile> = profiles.into_iter().filter_map(|p| serde_json::from_value(p).ok()).collect();
+    let theirs: Vec<Profile> = profiles.into_iter().filter_map(|p| serde_json::from_value::<Profile>(p).ok()).map(|p| Profile { elsewhere: true, ..p.mended() }).collect();
     if theirs.is_empty() {
         return (here, default);
     }
@@ -393,6 +447,10 @@ fn a_machine_s_tasks_run_its_own_agents() {
     // No default of its own: this one's by id, else by name.
     let (_, default) = pick_profiles(here.clone(), "claude".into(), Some((serde_json::json!({}), as_json(&theirs))));
     assert_eq!(default, "cc", "Claude Code by its name there");
+    // One of ideae's own there, as an older build wrote it back: whole again, its key not looked for here.
+    let own = serde_json::json!({ "id": "claude", "name": "My model", "kind": "generic", "acp": true, "env": { "IDEAE_PROVIDER": "custom" }, "secrets": ["IDEAE_API_KEY"] });
+    let (all, _) = pick_profiles(here.clone(), "claude".into(), Some((serde_json::json!({}), vec![own])));
+    assert!(all[0].kind == Kind::Own && all[0].elsewhere && all[0].env_vars() == [("IDEAE_PROVIDER".to_string(), "custom".to_string())]);
     let (_, default) = pick_profiles(here, "x".into(), Some((serde_json::json!({ "default_agent": "gone" }), as_json(&theirs))));
     assert_eq!(default, "x", "by id");
 }
@@ -516,6 +574,9 @@ pub struct OneShot {
     pub program: String,
     pub args: Vec<String>,
     pub env: Vec<(String, String)>,
+    /// Goes before the question on its input: a key, which a process's
+    /// variables would show to every other of the user's.
+    pub first: String,
     pub answer: Answer,
 }
 
@@ -523,6 +584,11 @@ impl OneShot {
     /// As one shell line, for runs that are a process group.
     pub fn line(&self) -> String {
         std::iter::once(&self.program).chain(&self.args).map(|word| quote(word)).collect::<Vec<_>>().join(" ")
+    }
+
+    /// What it is given on its input to answer `prompt`.
+    pub fn input(&self, prompt: &str) -> String {
+        format!("{}{prompt}", self.first)
     }
 
     /// Runs the commands of variables made by one: not for the UI thread.
@@ -545,7 +611,7 @@ impl OneShot {
         let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
         // Each on a thread of its own: a long prompt and a long answer both fill a pipe.
         let stdin = child.stdin.take();
-        let prompt = prompt.to_string();
+        let prompt = self.input(prompt);
         std::thread::spawn(move || {
             if let Some(mut stdin) = stdin {
                 let _ = stdin.write_all(prompt.as_bytes());
