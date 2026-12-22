@@ -14,7 +14,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{Input, InputState, Textarea, TextareaState},
-    setting::{SettingGroup, SettingItem},
+    setting::{SettingField, SettingGroup, SettingItem},
     v_flex,
 };
 use gpui_kit::{TestSupportExt as _, prelude::FluentBuilder as _, *};
@@ -33,6 +33,11 @@ pub fn choices(settings: &state::Settings, layers: &Layers) -> Vec<Integration> 
 }
 
 pub fn group(draft: &Rc<RefCell<state::Settings>>, layers: &LayersDraft) -> SettingGroup {
+    let shown = {
+        let (read, write) = (draft.clone(), draft.clone());
+        SettingItem::new("Tickets in the sidebar", SettingField::switch(move |_| read.borrow().tickets_view, move |on, _| write.borrow_mut().tickets_view = on).default_value(true))
+            .description("Beside Sessions, your lists and starred tickets with their sessions. Off: Sessions alone, nothing read; the lists and stars are kept.")
+    };
     let (draft, layers) = (draft.clone(), layers.clone());
     let list = SettingItem::render(move |_, _, cx| {
         let muted = cx.theme().muted_foreground;
@@ -129,6 +134,7 @@ pub fn group(draft: &Rc<RefCell<state::Settings>>, layers: &LayersDraft) -> Sett
     SettingGroup::new()
         .title("Ticket lists")
         .description("The sidebar's Tickets: your tickets as your queries find them, each with its sessions and a way to start one. Read with the integration's token; asked again every 5 minutes while Tickets is open. The first Jira set up brings one, your open tickets: a list as yours are.")
+        .item(shown)
         .item(list)
 }
 

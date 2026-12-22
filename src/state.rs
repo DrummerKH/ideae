@@ -243,6 +243,10 @@ with_defaults! {
         /// Tickets' With active sessions, under Starred: the tickets of a session at work (Tickets' ⋯).
         #[serde(default)]
         pub tickets_working: bool = false,
+        /// Tickets in the sidebar beside Sessions. Off: Sessions alone, the lists not read, a task's ticket mark
+        /// opening its page; the lists and stars kept. The rest of tickets is `tickets`'.
+        #[serde(default = "yes")]
+        pub tickets_view: bool = true,
         /// Global's layer of how a ticket's task names its branch, its request's
         /// title, and what the request says of its tickets (crate::layers).
         #[serde(default)]

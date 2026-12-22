@@ -358,9 +358,9 @@ impl Workspace {
         });
     }
 
-    /// Whether Tickets is offered: tickets on, a list to show.
+    /// Whether Tickets is offered: tickets on, Tickets in the sidebar, a list to show.
     pub(crate) fn tickets_offered(&self) -> bool {
-        crate::state::with_settings(|s| s.tickets && (!s.ticket_lists.is_empty() || !s.starred_tickets.is_empty()))
+        crate::state::with_settings(|s| s.tickets && s.tickets_view && (!s.ticket_lists.is_empty() || !s.starred_tickets.is_empty()))
     }
 
     /// Each ticket's sessions, made again only after a change was saved.

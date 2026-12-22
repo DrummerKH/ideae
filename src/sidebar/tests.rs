@@ -475,3 +475,56 @@ fn sessions_light_up_while_tickets_hide_what_waits(cx: &mut gpui_kit::TestAppCon
     cx.quit();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Tickets left out of the sidebar (Settings): Sessions alone, no switch; back on, the switch is there again.
+#[gpui_kit::test]
+fn tickets_can_be_left_out_of_the_sidebar(cx: &mut gpui_kit::TestAppContext) {
+    use crate::state::{ProjectState, State, TicketList};
+    use crate::workspace::Workspace;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{AppContext as _, Bounds, Point, WindowBounds, WindowOptions, px, size};
+    let _one = crate::workspace::variants::tests::ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = std::env::temp_dir().join(format!("ideae-tickets-view-test-{}", std::process::id()));
+    // SAFETY: set before anything of the app reads them, one window at a time.
+    unsafe {
+        std::env::set_var("IDEAE_STATE", dir.join("state.json"));
+        std::env::set_var("IDEAE_NO_DAEMON", "1");
+    }
+    let repo = dir.join("repo");
+    let saved = State { projects: vec![ProjectState { path: repo.clone(), ..Default::default() }], ..Default::default() };
+    std::fs::create_dir_all(&repo).unwrap();
+    std::fs::write(dir.join("state.json"), serde_json::to_string(&saved).unwrap()).unwrap();
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        gpui_cn::init(cx);
+        crate::theme::init(cx);
+    });
+    let (handle, workspace) = crate::testing::open_window(cx, |cx| {
+        let bounds = Bounds { origin: Point::default(), size: size(px(1000.), px(700.)) };
+        let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
+        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(Vec::new(), Some(None), None, window, cx)))
+    });
+    let (on, off) = cx
+        .update_window(handle.into(), |_, window, cx| {
+            let set = |view: bool| {
+                let mut settings = crate::state::settings();
+                settings.tickets = true;
+                settings.tickets_view = view;
+                settings.default_ticket_list = false;
+                settings.ticket_lists = vec![TicketList { name: "Mine".into(), integration: "acme".into(), query: "assignee = currentUser()".into(), ..Default::default() }];
+                crate::state::set_settings(settings);
+            };
+            workspace.update(cx, |w, _| w.tickets.shown = true);
+            set(true);
+            window.render_frame(cx);
+            let on = (window.try_find("view-tickets").is_some(), workspace.read(cx).showing_tickets());
+            set(false);
+            window.render_frame(cx);
+            (on, (window.try_find("view-tickets").is_some(), workspace.read(cx).showing_tickets()))
+        })
+        .unwrap();
+    assert_eq!(on, (true, true), "on: the switch, Tickets shown");
+    assert_eq!(off, (false, false), "off: Sessions alone");
+    cx.quit();
+    let _ = std::fs::remove_dir_all(&dir);
+}

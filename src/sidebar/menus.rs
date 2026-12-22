@@ -191,12 +191,12 @@ impl Workspace {
                     }))
                     .when(!ticket.url.is_empty(), |m| m.item(crate::copying::item("Copy ticket link", ticket.url.clone())))
                     .item(crate::copying::item("Copy ticket key", key.clone()))
-                    .item({
+                    .when(crate::state::with_settings(|s| s.tickets_view), |m| {
                         let starred = crate::workspace::tickets_view::is_starred(&key);
                         let (key, integration) = (key.clone(), ticket.integration.clone());
-                        PopupMenuItem::new(format!("{} ticket {key}", if starred { "Unstar" } else { "Star" })).icon(menu_icon(if starred { "star-off" } else { "star" })).on_click(move |_, window, cx| {
+                        m.item(PopupMenuItem::new(format!("{} ticket {key}", if starred { "Unstar" } else { "Star" })).icon(menu_icon(if starred { "star-off" } else { "star" })).on_click(move |_, window, cx| {
                             let _ = star_w.update(cx, |w, cx| w.star_ticket(&key, &integration, window, cx));
-                        })
+                        }))
                     })
                     .item(PopupMenuItem::new("New task for this ticket…").on_click(move |_, window, cx| {
                         let _ = follow_w.update(cx, |w, cx| w.new_task_for_ticket(&follow_p, window, cx));

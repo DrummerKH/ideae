@@ -185,7 +185,9 @@ when it holds none: each goes to your integration at that address (one with a
 token first), one asking what one of yours asks is not added twice, a name
 taken gets a number, and a tracker you have not set up is told; you choose
 which, then Add.
-With a list set, **Sessions | Tickets** is over the sidebar's list. While
+With a list set, **Sessions | Tickets** is over the sidebar's list (Ticket
+lists' **Tickets in the sidebar** off: Sessions alone, nothing read, the lists
+and stars kept). While
 Tickets is shown, a light on Sessions tells what waits in its Needs you (a task
 done and not looked at, one asking, a question answered): the color of the
 most pressing, what in its tooltip; it goes out as Needs you would empty. Tickets shows

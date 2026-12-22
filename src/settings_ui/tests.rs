@@ -38,7 +38,7 @@ use super::{Rc, RefCell, open, state};
 
 fn window(cx: &mut TestAppContext) -> gpui_kit::AnyWindowHandle {
     crate::testing::open_window(cx, |cx| {
-        let bounds = Bounds { origin: Point::default(), size: size(px(1200.), px(800.)) };
+        let bounds = Bounds { origin: Point::default(), size: size(px(1200.), px(1000.)) };
         let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
         gpui_kit::open_window(options, cx, |_, cx| cx.new(|_| Empty))
     })
