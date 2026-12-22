@@ -106,10 +106,28 @@ A profile can run as a **chat** instead of a terminal (the profile editor's
 "Runs as"): its command starts the agent's Agent Client Protocol server,
 `opencode acp`, `gemini --acp`, `kimi acp`, `agy acp`, `qwen --acp`, or an adapter such
 as `npx -y @agentclientprotocol/codex-acp`. The agent tab then shows the
-conversation: its messages (markdown), its thinking folded, each tool call
-with its diff and output, its plan, and a prompt (Enter sends, Shift+Enter a
-new line; prompts sent while it works wait their turn, and one can be taken
-back to change, or all dropped).
+conversation: its messages (markdown), what it did on the way, its plan
+while it is followed, and a prompt (Enter sends, Shift+Enter a new line). PgUp and PgDn turn its pages from the prompt; **↓ Latest** goes
+back to its end, which is followed as it grows only from there.
+
+**Steps.** What an agent does between what it says (thinking, reading,
+commands, edits) is one line under your prompt: how long it worked, how many
+of each, how many failed. A click on it shows them all, a line each; a click
+on one, its whole command, its diff, its output and who allowed it. While it
+works the last three are there anyway, and those that failed stay with the
+error they gave (the last three). A question is never folded. Under a turn
+that changed files is what it changed, by whatever means, each a way to its
+change in Changes. **⋯ → Show every step** has the steps of every chat
+shown, turn by turn folded instead.
+
+**What waits.** Prompts sent while it works are listed over the input and
+sent one by one when it is done; each can be sent now (the turn at work is
+stopped for it), changed (back in the input, its pictures with it) or
+dropped. Esc stops the turn and keeps them: they then wait for you, as they
+do after a turn that failed or a restart. A prompt the agent cannot take
+(it has ended, its daily limit is spent) waits there too; one written to an
+agent that has ended starts it again. A turn that did not finish has
+**Retry**. What is written and not sent is kept through a restart of the app.
 
 **Adding one.** Settings → Agents → **Browse ACP agents…** lists the
 agents of the ACP registry by how they would run here: installed already,
@@ -128,27 +146,61 @@ with") and forgets it. The new-task dialog, and each variant, can start a
 task with a model of its own.
 
 **Permissions.** A tool call that asks shows the agent's answers on its
-card, with the change it would make when the agent sends it first; the
+card, the whole command and the change it would make when the agent sends it
+first (Alt+Y allows it once, Alt+N declines, whatever is being written); the
 task's row and the notification say what is asked. An agent with an "auto"
 mode of its own (Claude Code, Codex, Qwen, Kimi) has it in its mode menu.
 One without gets **Permissions** under the chat:
 
 - *Ask me*: every question waits for you;
-- *ideae decides*: reading in the worktree, changes inside it and commands
-  that only look, build or test (git status/diff/log, cargo/npm/go/make
-  test and build, grep, ls…) are allowed; the network, deleting, pushing,
-  paths outside (a link out of the worktree too), a read that names no
-  file, and commands it does not know are asked. So is a known command
-  given a way to write elsewhere or run another (`&`, `env cmd`,
-  `sort -o`, `sed w`, `rg --pre`, `git diff --output`, `cargo --config`,
-  `npx` of a package that is not the tool asked for…), and so is any word
-  the shell would expand (`$HOME`, `~`). It is no sandbox: a build or a
-  test runs the project's own code (`build.rs`, a `Makefile`, `conftest.py`),
-  which the agent may have changed;
+- *Auto*: rules first, then the agent's own model, then you. The rules allow
+  reading in the worktree, changes inside it and commands that only look,
+  build or test (git status/diff/log, cargo/npm/go/make test and build,
+  grep, ls…), each part of a line with `cd`, `git -C`, pipes, `&&` and `;`
+  looked at where it runs. The agent's own temporary folder
+  (`/tmp/opencode` and the like) is its as the worktree is. A known command
+  given a way to write elsewhere or run another (`env cmd`, `sort -o`,
+  `sed w`, `rg --pre`, `git diff --output`, `cargo --config`, `make --eval`,
+  `npm --prefix`, `awk`, `npx` of a
+  package that is not the tool asked for…) and any word the shell would
+  expand (`$HOME`, `~`) are not known. The rules are no sandbox: a build or
+  a test runs the project's own code (`build.rs`, a `Makefile`,
+  `conftest.py`), which the agent may have changed;
 - *Allow all*.
 
-Each card says who allowed it. OpenCode, which asks nothing by itself, is
-made to ask, and the rules answer it. A variant left to work answers yes.
+What the rules do not know, Auto asks the **agent's model** about, in a
+session of its own beside the conversation (deleted afterwards where the
+agent can). It is shown your last prompts, the command, its folder and the
+scripts it runs, not what the agent said, on the chat's model and in the
+agent's read-only mode where it has one (*plan*). Its tools are declined, and
+an answer after it tried one is not taken; nothing of it comes into the chat
+but its cost. It lets the command through or has
+you asked, and its reason is on the card. Late (40 s), failed or unclear, you
+are asked; after two failures in a row it is not tried again until the agent
+restarts, and the chat says so. An answer, its or yours, holds until the
+agent restarts for the same command in the same folder while the files it
+names are the same: `python3 a.py` is looked at again once `a.py` changed.
+Settings → Agents → "Auto: the agent's model looks at unknown commands"
+turns it off; then you are asked.
+
+**Always asked** on Auto, whatever the model would say: pushing and
+publishing, deleting or writing files outside the worktree (a redirect, `cp`,
+`mv`, `tee`… to a path there; the temporary folder is not), deleting all of the
+worktree, `sudo`, running
+what was just downloaded (`curl … | sh`), files of keys and passwords,
+formatting or stopping the machine.
+
+**Always: …** on a question allows it and the like of it from then on in all
+tasks of the project; the button says what that is: `git fetch *` (any
+arguments that stay in the worktree), `python3 a.py`, pages of a site,
+reading in a folder. ideae keeps it, not the agent, which is only told "once":
+OpenCode's own "always" would keep a wider one, out of sight. It holds on
+*Ask me* too, never for what is always asked. ⋯ → *Always allowed in this
+project…* lists them, to remove one or all.
+
+A conversation gone on with keeps who answers it, and its model and mode,
+whatever was chosen since in another task. Each card says who allowed it. OpenCode, which asks nothing by itself, is
+made to ask, and starts on Auto. A variant left to work answers yes.
 
 **Commands** the agent runs through the app (ACP's terminals; Claude Code's
 adapter runs its Bash this way) show their output live on their card, and
@@ -161,19 +213,32 @@ to it). A child session's updates go to a file of its own beside the
 thread's journal, not into the conversation; its row and tab are as a
 terminal agent's subagents' (docs/features.md, Subagents).
 
-**Around the chat.** **@** mentions a file of the task: it goes to the agent
-as a link to it. **Follow** opens the files the agent read or changed
+**Around the chat.** **@** typed in the prompt offers the task's files as
+their names are typed (↑ ↓, Enter; the **@** button opens the finder): one
+goes to the agent as a link to it. `/` offers the agent's own commands the
+same way. ↑ in an empty prompt goes back through your prompts, ↓ forward.
+What is typed while a text or a button of the chat has the keyboard goes
+into the prompt. **Follow** opens the files the agent read or changed
 beside the chat, at their line; when it changes files by a command of its
 own that names none (a script), the file of the task written last while
-the command ran. An image pasted (Ctrl+V) goes with the next
-prompt, for agents that take them. The plan of the turn stays above the
-prompt until it is done. `/` lists the agent's own commands (Tab
-completes). A message has **Copy** on hover.
+the command ran. A picture pasted (Ctrl+V), files dropped on the chat or
+chosen by the paperclip go with the next prompt: pictures in it, for agents
+that take them, the rest written into the worktree's `.ideae/in/` and named
+in the prompt. The plan of the turn stays above the prompt until the turn
+is done.
+
+A file the agent names (`src/main.rs:2`, a path in its text, on a step, over
+a diff) opens at its line. A code block has a copy of it alone, and **Run**
+when it is a shell's: in a new terminal of the task. An answer has **Copy**
+under it; a prompt of yours, on hover, a copy, **Change** (into the input,
+its pictures with it) and the files to go back to. Commands, outputs, diffs
+and thoughts are selected with the mouse. Ctrl+F marks the words it finds
+and opens the step they are in.
 
 **Checkpoints.** Before each prompt the task's files are kept as a git
 tree (untracked files too, not ignored ones nor any over 16 MB; the index
-is not touched). Hovering a prompt shows **↺ Files before this**: what
-would change is listed first, then the files go back, and a note in the
+is not touched). Hovering a prompt shows **↺ 3 files**, those that changed
+since it, and nothing when none did: what would change is listed first, then the files go back, and a note in the
 chat has **Undo**. Only the files change: the conversation and what is
 staged stay, and the agent is not told. They are kept by refs under
 `refs/ideae/checkpoints/`, the last 50 of a chat, and dropped with its

@@ -47,7 +47,12 @@ impl Attachment {
         Self { name: format!("image.{}", image.format.extension()), source: Source::Image(Arc::new(image)), ticket: None }
     }
 
-    fn file(path: PathBuf) -> Option<Self> {
+    /// A picture by what its bytes are; none when they are no picture.
+    pub fn of_bytes(bytes: Vec<u8>) -> Option<Self> {
+        Some(Self::image(Image::from_bytes(picture_format(&bytes)?, bytes)))
+    }
+
+    pub fn file(path: PathBuf) -> Option<Self> {
         let name = path.file_name()?.to_string_lossy().into_owned();
         Some(Self { name, source: Source::File(path), ticket: None })
     }
@@ -65,6 +70,10 @@ impl Attachment {
         Some(Self { name, source: Source::Image(Arc::new(Image::from_bytes(format, bytes))), ticket: Some(key.to_string()) })
     }
 
+    pub fn is_picture(&self) -> bool {
+        matches!(self.source, Source::Image(_)) || is_picture(&self.name)
+    }
+
     /// Drawn as a picture rather than a name.
     fn picture(&self) -> Option<ImageSource> {
         match &self.source {
@@ -75,7 +84,7 @@ impl Attachment {
     }
 }
 
-fn picture_format(bytes: &[u8]) -> Option<ImageFormat> {
+pub fn picture_format(bytes: &[u8]) -> Option<ImageFormat> {
     Some(match bytes {
         [0x89, b'P', b'N', b'G', ..] => ImageFormat::Png,
         [0xff, 0xd8, 0xff, ..] => ImageFormat::Jpeg,
@@ -207,8 +216,20 @@ impl Tray {
         self.0.borrow().is_empty()
     }
 
+    pub fn len(&self) -> usize {
+        self.0.borrow().len()
+    }
+
     pub fn take(&self) -> Attached {
         std::mem::take(&mut self.0.borrow_mut())
+    }
+
+    pub fn put(&self, files: Attached) {
+        self.0.borrow_mut().extend(files);
+    }
+
+    pub fn each<T>(&self, of: impl FnMut(&Attachment) -> T) -> Vec<T> {
+        self.0.borrow().iter().map(of).collect()
     }
 
     /// The pictures of the ticket `key` (by the key the title names, a ticket

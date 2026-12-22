@@ -1388,6 +1388,8 @@ impl TaskView {
             // What was chosen last for this agent, then what this task asks.
             options: launch.profile.choices.iter().filter(|(k, _)| k.as_str() != CHOICE).map(|(k, v)| (k.clone(), v.clone())).chain(launch.options.iter().cloned()).collect::<BTreeMap<_, _>>().into_iter().collect(),
             policy: policy.id().to_string(),
+            always: super::chat::allow::always_in(root),
+            judge_secs: super::chat::allow::judge_secs(),
             mcp: crate::mcp::server_for(root),
             unanswered_secs: crate::state::with_settings(|s| u64::from(s.agent_unanswered_minutes) * 60),
             notify_as: crate::state::with_settings(|s| s.notifications).then(|| launch.profile.name.clone()),

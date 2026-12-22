@@ -72,6 +72,12 @@ src/task/          one task, a module: what is private to it is seen by all of i
   change_popup.rs  a change of an open file, from its mark in the gutter: what was there, Revert, Stage
   term.rs          a terminal tab, made with its environment (make_terminal, terminal_env)
   chat.rs          an ACP agent's tab: the conversation, permission answers, the agent's choices, the prompt; read only, a subagent's transcript
+  chat/send.rs     what is sent to it: the prompt and what is attached, the prompts that wait, Retry, the draft kept through a restart
+  chat/turns.rs    a turn as it is shown: the line of its steps, those shown under it, a step's line and what is behind it, the files it changed
+  chat/text.rs     what is said as it is drawn: markdown, files it names as links, a code block's Copy and Run, your prompts with their pictures
+  chat/find.rs     Ctrl+F in it: the entries with the words, out of what they are folded in, marked
+  chat/allow.rs    the answers under a question and why it is asked, "Always" kept here by project, its list; tells the hosts
+  chat/write.rs    the prompt's helpers: commands after `/`, files after `@`, ↑ through those of before, letters typed elsewhere
   child.rs         a subagent's tab: its transcript read as it grows into a read-only chat, what it is, how long it ran
   tell.rs          what a task tells its agent through ideae's MCP server, and its language servers' answers to it
   session.rs       session save/restore, language servers asleep
@@ -124,7 +130,8 @@ src/acp/           agents that speak ACP, shown as a chat (docs/agents.md); thei
 core/src/acp/      the host process (`ideae --acp-host`, `ideae-server --acp-host` on another machine): speaks ACP with the agent, keeps the
                    thread and its journal (carried over from a name of before), answers its file reads and writes; wire.rs the messages
                    with the window, thread.rs the conversation, checkpoint.rs the files before a prompt as a git tree, policy.rs who answers
-                   its permission questions, terminal.rs commands it runs through the app (`terminal/*`)
+                   its permission questions (the rules, what is always asked, what an "always" is), host/judge.rs Auto's judge: the agent's
+                   model asked in a hidden session about what the rules do not know, terminal.rs commands it runs through the app (`terminal/*`)
 src/mcp.rs         the window's side of ideae's MCP server (the server an agent runs is ideae-core's mcp.rs: `ideae --mcp`, `ideae-server --mcp`
                    on another machine, its socket reached there by ssh): tokens, the socket, the answers, a remote task's paths keyed each way.
                    core/src/mcp/http.rs: the same over loopback HTTP in this machine's daemon, for the Claude Code agents it runs (no process each)
@@ -240,7 +247,7 @@ scripts/           Xvfb driver for UI checks, ui-scale-traits.py (in check.sh), 
 - Saving a file and following it on disk have one too: `cargo test -- --ignored an_open_file` after changing how an open file is written, reloaded or refreshed.
 - So has the start: `cargo test -- --ignored the_tasks_of_the_last_run` after changing how the tasks of the last run are restored.
 - So has archiving and restoring: `cargo test -- --ignored an_archived_task` after changing either.
-- And chat agents (ACP): `cargo build && cargo test -- --ignored an_acp_agent` after changing the host, the chat's link or the daemon's pipes (a stand-in agent, the real daemon, an upgrade of it).
+- And chat agents (ACP): `cargo build && cargo test -- --ignored an_acp_agent` after changing the host, its rules or judge, the chat's link or the daemon's pipes (a stand-in agent, the real daemon, an upgrade of it).
 - And the daemon's terminals: `cargo test -- --ignored a_window_that_does_not_read` after changing how output goes from a session to a window (it floods one that reads nothing); `a_window_that_quits_leaves` after changing what Exit or a prune ends (two windows on one daemon); `two_windows_share_the_store` after changing the store's calls or how a window's changes are counted (core/src/store/sync.rs).
 - And projects on another machine: `cargo build && cargo test -- --ignored a_remote_daemon a_remote_project` after changing the bridge, the remote link, calls, hostfs or hosts_ui (a stand-in ssh to this machine, ideae-server from target/debug). Against real sshd: `scripts/remote-live.sh` (Docker: two throwaway containers, each reached directly and one through the other, a password asked once; `IDEAE_LIVE_PLATFORM=linux/amd64` for the other architecture) after changing the remote link, ssh's master connections, forwards or the install. Against a host of your own: `scripts/server.sh && IDEAE_LIVE_REMOTE="ssh -i key -p 2222 me@host" cargo test -- --ignored a_real_server`.
 - And a project's setup, check and teardown: `cargo test -- --ignored a_task_is_set_up_checked_and_torn_down` after changing them.

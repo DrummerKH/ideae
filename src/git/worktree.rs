@@ -795,6 +795,10 @@ pub fn remove_task_worktree(repo: &Path, path: &Path, branch: &str, unlock: bool
     for file in files {
         let _ = crate::hostfs::remove_all(&file);
     }
+    // What was written to its agent and not sent is on this machine.
+    if let Some(draft) = crate::acp::draft_of(&crate::acp::journal_path(path)) {
+        let _ = std::fs::remove_file(draft);
+    }
     // Its chat's checkpoints: refs of the repository, not of the worktree.
     for thread in threads {
         crate::acp::forget_checkpoints(repo, &thread);

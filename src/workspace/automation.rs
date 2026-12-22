@@ -547,7 +547,8 @@ impl Workspace {
             ),
         };
         let this = cx.weak_entity();
-        let note = Notification::new().title(title).autohide(false).content(move |_, _, cx| {
+        // Not over the agent's input and what it says there: it stays until answered.
+        let note = Notification::new().title(title).autohide(false).placement(Anchor::TopRight).content(move |_, _, cx| {
             let (set_up, off) = (this.clone(), this.clone());
             let project = project.clone();
             v_flex()

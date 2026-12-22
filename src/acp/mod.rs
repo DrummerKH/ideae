@@ -61,6 +61,12 @@ pub fn journal_files(root: &std::path::Path, tag: Option<&str>) -> (Vec<std::pat
     (files, threads)
 }
 
+/// What is written to a chat's agent and not sent yet: beside the app's
+/// state on this machine, by its conversation's name.
+pub fn draft_of(journal: &std::path::Path) -> Option<std::path::PathBuf> {
+    Some(crate::state::state_dir().join("acp").join(journal.file_name()?).with_extension("draft"))
+}
+
 /// A chat's conversation out of its journal, as text another agent reads: what was asked and
 /// answered, each tool call a line. None when nothing was said.
 pub fn told_as_text(journal: &str) -> Option<String> {

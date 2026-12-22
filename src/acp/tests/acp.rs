@@ -89,8 +89,9 @@ fn an_acp_agent_through_its_host() {
     assert_eq!((tool.status.as_str(), tool.decided.as_deref(), tool.diffs.len()), ("completed", Some("Allow"), 1));
     assert_eq!(w.thread.last_said(), Some("Edited."));
 
-    // The files back as before the prompt, and back again.
     let asked = w.thread.entries.iter().rposition(|e| matches!(e, Entry::User { text } if text == "please edit")).unwrap();
+    w.until("what it changed", |t, _| t.turns.get(&asked).and_then(|t| t.changed.as_ref()).is_some_and(|c| c.files.iter().any(|f| (f.status, f.file.as_str(), f.added, f.removed) == ('M', "f.txt", 1, 1))));
+    // The files back as before the prompt, and back again.
     assert!(w.thread.checkpoints.contains_key(&asked), "a checkpoint before the prompt");
     w.send(ToHost::Preview { ix: asked });
     w.until("what would change", |_, heard| heard.iter().any(|m| matches!(m, ToWindow::Restorable { files: Some(f), .. } if f == &[('M', "f.txt".to_string())])));
@@ -133,23 +134,57 @@ fn an_acp_agent_through_its_host() {
     w.send(ToHost::prompt("slow"));
     w.until("working", |t, _| t.status == Status::Working);
     w.send(ToHost::prompt("then this"));
-    w.until("queued", |t, _| t.queued == ["then this"]);
+    let waiting = |t: &Thread| t.queued.iter().map(|p| p.text.clone()).collect::<Vec<_>>();
+    w.until("queued", |t, _| waiting(t) == ["then this"]);
     w.send(ToHost::prompt("and that"));
-    w.until("two queued", |t, _| t.queued == ["then this", "and that"]);
+    w.until("two queued", |t, _| waiting(t) == ["then this", "and that"]);
     w.send(ToHost::Take { at: 0 });
-    w.until("one taken back", |t, _| t.queued == ["and that"]);
+    w.until("one taken back", |t, _| waiting(t) == ["and that"]);
     w.send(ToHost::Cancel);
-    w.until("cancelled", |t, _| t.status == Status::Done && t.queued.is_empty());
+    w.until("cancelled, what waited held", |t, _| t.status == Status::Done && t.held && waiting(t) == ["and that"]);
+    let turn = w.thread.turns.last_key_value().unwrap().1.clone();
+    assert!(turn.ended.is_some_and(|ended| ended >= turn.started) && !turn.failed, "{turn:?}");
+
+    // One sent now stops the turn at work and goes before what waits, which goes on after it.
+    w.send(ToHost::prompt("slow again"));
+    w.until("working", |t, _| t.status == Status::Working);
+    let picture = crate::acp::wire::Image { mime: "image/png".into(), data: "iVBORw0KGgo=".into(), path: None };
+    w.send(ToHost::Prompt { text: "hi at once".into(), files: vec![dir.join("f.txt")], images: vec![picture] });
+    w.until("queued after it", |t, _| waiting(t) == ["hi at once", "and that"] && t.held && t.going == 1);
+    w.send(ToHost::SendNow { at: 0 });
+    w.until("sent before it", |t, _| t.status == Status::Done && t.last_said() == Some("Hello there.") && waiting(t) == ["and that"]);
+    let (ix, turn) = w.thread.turns.last_key_value().unwrap();
+    assert!(matches!(&w.thread.entries[*ix], Entry::User { text } if text == "hi at once"));
+    assert_eq!((turn.files.len(), turn.images.len()), (1, 1));
+    assert_eq!(std::fs::read(&turn.images[0].path).unwrap(), b"\x89PNG\r\n\x1a\n", "the picture in a file, not in the thread");
     let before = w.thread.entries.clone();
+    w.send(ToHost::Policy { policy: "all".into() });
+    w.until("the policy", |t, _| t.policy == "all");
     w.send(ToHost::Stop);
 
-    let mut w = Window::open(HostSpec { resume: Some("fake-1".into()), ..spec });
-    w.until("the session again", |t, _| t.status == Status::Done && t.option("model").is_some());
+    // A window that has what was chosen elsewhere since: this conversation keeps its own.
+    let elsewhere = HostSpec { policy: "ask".into(), options: vec![("model".into(), "small".into())], ..spec.clone() };
+    let mut w = Window::open(HostSpec { resume: Some("fake-1".into()), ..elsewhere });
+    w.until("the session again", |t, _| t.status == Status::Done && t.option("model").is_some_and(|o| o.current == "big"));
+    assert_eq!(w.thread.policy, "all", "who answers, as it was chosen here");
+    assert_eq!((waiting(&w.thread), w.thread.held), (vec!["and that".to_string()], true), "what waited still waits");
     assert_eq!(w.thread.entries, before, "the thread from the journal, the replay not added");
     assert!(w.thread.commands.iter().any(|c| c.name == "review"), "its commands, told while it loaded");
     assert_eq!(w.thread.children.iter().map(|c| c.state.as_str()).collect::<Vec<_>>(), ["idle"], "its subagent of before, not at work again");
     let written = std::fs::read_to_string(&child.transcript).unwrap();
     assert_eq!(written.matches("In f.txt.").count(), 1, "its transcript not written twice: {written}");
+    w.send(ToHost::Stop);
+    // Its journal under another name, its files with it; written as it starts, a prompt does not wait behind the one held.
+    let journal = spec.journal.clone().unwrap();
+    let moved = dir.join("moved.jsonl");
+    std::thread::sleep(Duration::from_millis(300));
+    std::fs::rename(&journal, &moved).unwrap();
+    std::fs::rename(ideae_core::acp::children_dir(&journal), ideae_core::acp::children_dir(&moved)).unwrap();
+    let mut w = Window::open(HostSpec { resume: Some("fake-1".into()), journal: Some(moved), ..spec.clone() });
+    w.send(ToHost::prompt("hi again"));
+    w.until("the new one alone is sent", |t, _| t.status == Status::Done && t.turns.last_key_value().is_some_and(|(ix, _)| matches!(&t.entries[*ix], Entry::User { text } if text == "hi again")) && waiting(t) == ["and that"] && t.held);
+    let picture = w.thread.turns.values().flat_map(|t| &t.images).next().unwrap();
+    assert!(std::path::Path::new(&picture.path).is_file(), "your picture is where the journal is now: {}", picture.path);
     w.send(ToHost::Stop);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -355,6 +390,7 @@ fn an_acp_agent_that_ends_mid_turn() {
     w.send(ToHost::prompt("hi"));
     w.until("an answer", |t, _| t.status == Status::Done);
     w.send(ToHost::prompt("crash"));
+    w.until("the turn failed", |t, _| t.turns.last_key_value().is_some_and(|(_, turn)| turn.failed));
     w.until("started again", |t, _| t.status == Status::Done && t.entries.iter().any(|e| matches!(e, Entry::Notice { text } if text.contains("started again"))));
     let notice = w.thread.entries.iter().rev().find_map(|e| match e { Entry::Notice { text } => Some(text.clone()), _ => None }).unwrap();
     assert!(notice.contains("out of memory"), "{notice}");
@@ -369,13 +405,13 @@ fn an_acp_agent_that_ends_mid_turn() {
     w.send(ToHost::prompt("hi"));
     w.until("an answer after", |t, _| t.status == Status::Done && t.last_said() == Some("Hello there."));
     w.send(ToHost::prompt("crash"));
-    w.send(ToHost::prompt("crash"));
     // Twice in a minute: it stays ended, and says why.
     w.until("ended", |t, _| matches!(&t.status, Status::Exited(Some(why)) if why.contains("out of memory")));
     // A prompt now goes nowhere, and says so, not "working" for ever.
     w.send(ToHost::prompt("are you there"));
     w.until("told", |t, _| t.entries.iter().any(|e| matches!(e, Entry::Notice { text } if text.contains("not sent"))));
     assert!(matches!(w.thread.status, Status::Exited(_)));
+    assert!(w.thread.held && w.thread.queued.iter().any(|p| p.text == "are you there"), "and is not lost");
     w.send(ToHost::Stop);
 
     let mut w = Window::open(HostSpec { command: "no-such-agent-here --acp".into(), journal: None, ..spec });
@@ -688,4 +724,131 @@ fn an_acp_agent_in_the_daemon_outlives_its_window() {
     drop(_daemon);
     let _ = std::fs::remove_file(&path);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Auto: what the rules do not know the agent's own model is asked about,
+/// in a session apart. Its yes lets it through, its no and its silence are
+/// your question with the reason; an answer holds for the same command
+/// while its script is the same; a push is asked whatever; what you
+/// always allow is, and the agent is only ever told "once".
+#[test]
+#[ignore]
+fn an_acp_agent_judged_by_its_model() {
+    let dir = crate::testing::fresh("acp-judge");
+    std::fs::write(dir.join("a.py"), "print('judge-yes')\n").unwrap();
+    let env = vec![(super::fake::ENV.into(), "1".into())];
+    let spec = HostSpec { command: super::fake::command(), cwd: dir.clone(), env, policy: "rules".into(), judge_secs: 20, options: vec![("model".into(), "big".into())], ..Default::default() };
+    let judged = || std::fs::read_to_string(dir.join("judged.txt")).unwrap_or_default().lines().count();
+    let last = |t: &Thread| t.entries.iter().rev().find_map(|e| match e { Entry::Tool(tool) => Some(tool.clone()), _ => None }).unwrap();
+    let turns_ended = |t: &Thread| t.turns.values().filter(|t| t.ended.is_some()).count();
+    let turns = |t: &Thread, n: usize| t.status == Status::Done && t.turns.values().filter(|t| t.ended.is_some()).count() == n;
+    let mut w = Window::open(spec.clone());
+    w.until("a session with its model", |t, _| t.status == Status::Idle && t.option("model").is_some_and(|o| o.current == "big"));
+
+    w.send(ToHost::prompt("command python3 a.py"));
+    w.until("let through", |t, _| turns(t, 1));
+    assert_eq!(last(&w.thread).decided.as_deref(), Some("Allowed: the model found it safe: only prints"));
+    assert_eq!(w.thread.last_said(), Some("Answered yes."));
+    let shown = std::fs::read_to_string(dir.join("judge.txt")).unwrap();
+    assert!(shown.starts_with("big\n") && shown.contains("command python3 a.py") && shown.contains("print('judge-yes')"), "the model of the chat, your prompt, the command and its script: {shown}");
+    assert!(!w.thread.entries.iter().any(|e| matches!(e, Entry::Thought { .. }) || matches!(e, Entry::Agent { text } if text.contains("ALLOW"))), "nothing of it is in the conversation");
+    assert!(!w.thread.commands.is_empty(), "nor are its session's commands taken for the chat's");
+    assert_eq!(w.thread.usage.as_ref().and_then(|u| u.dollars()), Some(0.002), "what it cost is the chat's");
+
+    w.send(ToHost::prompt("command python3 a.py"));
+    w.until("the same again", |t, _| turns(t, 2));
+    assert_eq!(judged(), 1, "not asked twice");
+    w.send(ToHost::prompt("command ./x judge-tool"));
+    w.until("its own tools declined, and its answer not taken", |t, _| t.status == Status::Asking);
+    let asked = last(&w.thread).permission.unwrap();
+    assert_eq!(asked.why.as_deref(), Some("Not judged by the model: it tried to act instead of answering"));
+    w.send(ToHost::Answer { request: asked.request, option: None });
+    w.until("over", |t, _| turns(t, 3));
+    std::fs::write(dir.join("a.py"), "print('judge-no')\n").unwrap();
+    w.send(ToHost::prompt("command python3 a.py"));
+    w.until("its script changed", |t, _| t.status == Status::Asking);
+    assert_eq!(judged(), 3);
+    let asked = last(&w.thread).permission.unwrap();
+    assert_eq!(asked.why.as_deref(), Some("The model asks you: it posts somewhere"));
+    assert_eq!(asked.always, ["run python3 a.py"]);
+    w.send(ToHost::Answer { request: asked.request, option: Some("yes".into()) });
+    w.until("your yes", |t, _| turns(t, 4));
+    w.send(ToHost::prompt("command python3 a.py"));
+    w.until("your yes holds", |t, _| turns(t, 5));
+    assert_eq!((judged(), last(&w.thread).decided.as_deref()), (3, Some("Allowed: the same as you allowed before")));
+
+    w.send(ToHost::prompt("command git push"));
+    w.until("a push", |t, _| t.status == Status::Asking);
+    let asked = last(&w.thread).permission.unwrap();
+    assert_eq!((judged(), asked.why.as_deref(), asked.always.len()), (3, Some("Always asked: it pushes"), 0));
+    w.send(ToHost::Answer { request: asked.request, option: None });
+    w.until("declined", |t, _| turns(t, 6));
+
+    // Asked with no turn at work (a subagent in the background): Esc answers that too.
+    w.send(ToHost::prompt("ask later"));
+    w.until("asked after its turn", |t, _| turns_ended(t) == 7 && t.status == Status::Asking);
+    w.send(ToHost::Cancel);
+    w.until("answered", |t, _| turns(t, 7) && t.asking().is_none());
+    // More scripts than it is shown: yours, not judged by some of them.
+    for n in 0..5 {
+        std::fs::write(dir.join(format!("s{n}.py")), "").unwrap();
+    }
+    w.send(ToHost::prompt("command python3 s0.py && python3 s1.py && python3 s2.py && python3 s3.py && python3 s4.py"));
+    w.until("too many", |t, _| t.status == Status::Asking);
+    let asked = last(&w.thread).permission.unwrap();
+    assert_eq!(asked.why.as_deref(), Some("Not judged by the model: there is too much of it to be shown whole"));
+    w.send(ToHost::Answer { request: asked.request, option: None });
+    w.until("declined", |t, _| turns(t, 8));
+
+    // Stopped while it is judged: nothing is left asking.
+    w.send(ToHost::prompt("command ./x judge-slow"));
+    w.until("being judged", |t, _| t.entries.iter().any(|e| matches!(e, Entry::Tool(t) if t.judging)));
+    w.send(ToHost::Cancel);
+    w.until("stopped", |t, _| turns(t, 9));
+    assert!(!last(&w.thread).judging && last(&w.thread).permission.is_none());
+
+    // "Always" is ideae's, and holds for a question that waits.
+    w.send(ToHost::Rules { always: vec!["run git fetch *".into()], judge_secs: 1 });
+    w.send(ToHost::prompt("command git fetch origin"));
+    w.until("always allowed", |t, _| turns(t, 10));
+    assert_eq!(last(&w.thread).decided.as_deref(), Some("Allowed: always in this project (git fetch *)"));
+    // No answer in time, twice: it is not asked any more, and that is said.
+    for n in 0..2 {
+        w.send(ToHost::prompt(format!("command ./x{n} judge-slow")));
+        w.until("late", |t, _| t.status == Status::Asking);
+        let asked = last(&w.thread).permission.unwrap();
+        assert_eq!(asked.why.as_deref(), Some("Not judged by the model: no answer in 1 s"));
+        if n == 0 {
+            w.send(ToHost::Answer { request: asked.request, option: None });
+        } else {
+            w.send(ToHost::Rules { always: asked.always, judge_secs: 1 });
+        }
+        w.until("over", |t, _| turns(t, 11 + n));
+    }
+    assert!(w.thread.entries.iter().any(|e| matches!(e, Entry::Notice { text } if text.contains("by its rules alone"))));
+    let before = judged();
+    w.send(ToHost::prompt("command ./y"));
+    w.until("yours", |t, _| t.status == Status::Asking);
+    assert_eq!((judged(), last(&w.thread).permission.unwrap().why), (before, None));
+    w.send(ToHost::Stop);
+
+    // The judge off; its session deleted at the end of one that had it.
+    let _ = std::fs::remove_file(dir.join("deleted.txt"));
+    let mut w = Window::open(spec.clone());
+    w.until("a session", |t, _| t.status == Status::Idle && t.option("model").is_some_and(|o| o.current == "big"));
+    w.send(ToHost::prompt("command ./z"));
+    w.until("judged", |t, _| turns(t, 1));
+    w.send(ToHost::Stop);
+    let until = Instant::now() + Duration::from_secs(5);
+    while !dir.join("deleted.txt").exists() {
+        assert!(Instant::now() < until, "its session stays in the agent's list");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let before = judged();
+    let mut w = Window::open(HostSpec { judge_secs: 0, ..spec });
+    w.until("a session", |t, _| t.status == Status::Idle);
+    w.send(ToHost::prompt("command ./z"));
+    w.until("asked", |t, _| t.status == Status::Asking);
+    assert_eq!(judged(), before);
+    w.send(ToHost::Stop);
 }

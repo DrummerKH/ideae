@@ -3,7 +3,7 @@
 //! prompt: "edit" asks to change `f.txt` and writes it through the client,
 //! "read" reads it through the client, "slow" works until cancelled;
 //! "spend" uses tokens and tells what (its words say how: "free", "euro",
-//! "total", "cut", "silent"); anything else is answered with a few words.
+//! "total", "cut", "silent"); "command …" asks to run it; anything else is answered with a few words.
 
 use std::io::{BufRead as _, Write as _};
 
@@ -20,6 +20,9 @@ pub fn command() -> String {
 struct Io {
     lines: std::io::Lines<std::io::StdinLock<'static>>,
     next: u64,
+    /// Sessions made, the first the conversation's; the others the judge's.
+    sessions: usize,
+    model: String,
 }
 
 impl Io {
@@ -56,8 +59,63 @@ impl Io {
             if msg.get("id").and_then(Value::as_u64) == Some(id) && msg.get("method").is_none() {
                 return msg;
             }
-            meanwhile.push(msg);
+            if !self.aside(&msg) {
+                meanwhile.push(msg);
+            }
         }
+    }
+
+    /// A session beside the conversation (Auto's judge), answered while the
+    /// conversation waits for a permission. What it says goes by the
+    /// command it is shown.
+    fn aside(&mut self, msg: &Value) -> bool {
+        let method = msg.get("method").and_then(Value::as_str).unwrap_or_default();
+        let id = msg.get("id").cloned().unwrap_or(Value::Null);
+        let session = msg.pointer("/params/sessionId").and_then(Value::as_str).unwrap_or_default().to_string();
+        if method == "session/new" && self.sessions > 0 {
+            self.sessions += 1;
+            let session = format!("fake-judge-{}", self.sessions);
+            self.update(&session, json!({ "sessionUpdate": "available_commands_update", "availableCommands": [] }));
+            self.reply(&id, json!({ "sessionId": session, "configOptions": options("other") }));
+            return true;
+        }
+        if !session.starts_with("fake-judge") {
+            return false;
+        }
+        match method {
+            "session/prompt" => {
+                let text = msg.pointer("/params/prompt/0/text").and_then(Value::as_str).unwrap_or_default().to_string();
+                let _ = std::fs::write("judge.txt", format!("{}\n{text}", self.model));
+                let _ = std::fs::OpenOptions::new().create(true).append(true).open("judged.txt").and_then(|mut f| writeln!(f, "{session}"));
+                self.update(&session, json!({ "sessionUpdate": "agent_thought_chunk", "content": { "type": "text", "text": "Judging." } }));
+                // The command alone: your prompts of before are shown too.
+                let text = text.rsplit("The command runs in").next().unwrap_or_default().to_string();
+                if text.contains("judge-slow") {
+                    return true;
+                }
+                if text.contains("judge-tool") {
+                    let answer = self.ask("session/request_permission", json!({ "sessionId": session, "toolCall": { "toolCallId": "j1", "title": "cat x", "kind": "execute", "rawInput": { "command": "cat x" } },
+                        "options": [{ "optionId": "yes", "name": "Allow", "kind": "allow_once" }, { "optionId": "no", "name": "Reject", "kind": "reject_once" }] }), &mut Vec::new());
+                    assert_eq!(answer.pointer("/result/outcome/optionId").and_then(Value::as_str), Some("no"));
+                }
+                let said = if text.contains("judge-no") { ["AS", "K: it posts somewhere"] } else { ["ALLOW", ": only prints"] };
+                for part in said {
+                    self.update(&session, json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": part } }));
+                }
+                self.update(&session, json!({ "sessionUpdate": "usage_update", "used": 10, "size": 100, "cost": { "amount": 0.002, "currency": "USD" } }));
+                self.reply(&id, json!({ "stopReason": "end_turn" }));
+            }
+            "session/set_config_option" => {
+                self.model = msg.pointer("/params/value").and_then(Value::as_str).unwrap_or_default().to_string();
+                self.reply(&id, json!({ "configOptions": options(&self.model) }));
+            }
+            "session/delete" => {
+                let _ = std::fs::write("deleted.txt", &session);
+                self.reply(&id, json!({}));
+            }
+            _ => {}
+        }
+        true
     }
 }
 
@@ -74,7 +132,7 @@ pub fn serve() {
     // The test harness wrote "test … " with no line end: ours starts a line.
     println!();
     let _ = std::fs::write(std::env::current_dir().unwrap().join("agent.pid"), std::process::id().to_string());
-    let mut io = Io { lines: std::io::stdin().lock().lines(), next: 0 };
+    let mut io = Io { lines: std::io::stdin().lock().lines(), next: 0, sessions: 0, model: String::new() };
     let mut model = "small".to_string();
     // The client takes subagents as sessions of their own.
     let mut subagents = false;
@@ -89,6 +147,9 @@ pub fn serve() {
                 None => return,
             },
         };
+        if io.aside(&msg) {
+            continue;
+        }
         let id = msg.get("id").cloned().unwrap_or(Value::Null);
         let params = msg.get("params").cloned().unwrap_or(Value::Null);
         let session = params.get("sessionId").and_then(Value::as_str).unwrap_or("fake-1").to_string();
@@ -97,12 +158,13 @@ pub fn serve() {
                 subagents = params.pointer("/clientCapabilities/subagents").is_some_and(Value::is_object);
                 io.reply(&id, json!({
                 "protocolVersion": 1,
-                "agentCapabilities": { "loadSession": true },
+                "agentCapabilities": { "loadSession": true, "sessionCapabilities": { "delete": {}, "close": {} } },
                 "authMethods": [],
                 "agentInfo": { "name": "fake", "version": "1" },
             }));
             }
             "session/new" => {
+                io.sessions = 1;
                 io.reply(&id, json!({ "sessionId": "fake-1", "configOptions": options(&model) }));
                 io.update("fake-1", json!({ "sessionUpdate": "available_commands_update", "availableCommands": [
                     { "name": "review", "description": "Review the changes of the task" },
@@ -113,6 +175,7 @@ pub fn serve() {
                 io.send(json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32002, "message": "Resource not found" } }));
             }
             "session/load" => {
+                io.sessions = 1;
                 io.update(&session, json!({ "sessionUpdate": "user_message_chunk", "content": { "type": "text", "text": "from before" } }));
                 io.update(&session, json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "replayed" } }));
                 if subagents {
@@ -137,6 +200,26 @@ pub fn serve() {
                 let text = params.pointer("/prompt/0/text").and_then(Value::as_str).unwrap_or_default().to_string();
                 let cwd = std::env::current_dir().unwrap();
                 let file = cwd.join("f.txt");
+                if let Some(line) = text.strip_prefix("command ") {
+                    let tool = json!({ "toolCallId": format!("c{}", io.next), "title": line, "kind": "execute", "status": "pending", "rawInput": { "command": line } });
+                    let answer = io.ask("session/request_permission", json!({ "sessionId": session, "toolCall": tool, "options": [
+                        { "optionId": "yes", "name": "Allow once", "kind": "allow_once" },
+                        { "optionId": "always", "name": "Always allow", "kind": "allow_always" },
+                        { "optionId": "no", "name": "Reject", "kind": "reject_once" }] }), &mut waiting);
+                    let picked = answer.pointer("/result/outcome/optionId").and_then(Value::as_str).unwrap_or("none").to_string();
+                    io.update(&session, json!({ "sessionUpdate": "tool_call_update", "toolCallId": tool["toolCallId"], "status": if picked == "yes" { "completed" } else { "failed" } }));
+                    io.update(&session, json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": format!("Answered {picked}.") } }));
+                    io.reply(&id, json!({ "stopReason": "end_turn" }));
+                    continue;
+                }
+                if text == "ask later" {
+                    io.reply(&id, json!({ "stopReason": "end_turn" }));
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    let tool = json!({ "toolCallId": "later", "title": "git push", "kind": "execute", "status": "pending", "rawInput": { "command": "git push" } });
+                    io.ask("session/request_permission", json!({ "sessionId": session, "toolCall": tool, "options": [{ "optionId": "yes", "name": "Allow once", "kind": "allow_once" }] }), &mut waiting);
+                    io.update(&session, json!({ "sessionUpdate": "tool_call_update", "toolCallId": "later", "status": "failed" }));
+                    continue;
+                }
                 if text.contains("spend") {
                     io.update(&session, json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "Spent." } }));
                     spent += 0.0013;

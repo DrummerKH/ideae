@@ -20,6 +20,8 @@ async-channel = "2"
 # The MCP servers' tokens (HMAC-SHA256), checked by the daemon too.
 hmac = "0.12"
 sha2 = "0.10"
+# Pictures pasted into a chat agent's prompt.
+base64 = "0.22"
 # A new task's build folder cloned copy-on-write (APFS, btrfs, XFS, ReFS).
 reflink-copy = "0.1"
 

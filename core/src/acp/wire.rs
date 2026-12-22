@@ -7,11 +7,11 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use super::thread::{Op, Thread};
+use super::thread::{Op, Picture, Thread};
 
 /// Bumped when the messages change: a window meeting a host of another
 /// version starts a new one, which takes the session over.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 5;
 
 /// What the host is to run.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -32,6 +32,13 @@ pub struct HostSpec {
     pub options: Vec<(String, String)>,
     /// Who answers permission questions ([`super::policy::Policy`]'s id).
     pub policy: String,
+    /// What you always allow in this project ([`super::policy::always_for`]).
+    #[serde(default)]
+    pub always: Vec<String>,
+    /// Auto asks the agent's model about what its rules do not know, and
+    /// waits this many seconds for it; 0: you are asked.
+    #[serde(default)]
+    pub judge_secs: u64,
     /// ideae's MCP server for the agent, scoped to its worktree: the
     /// program, its arguments and variables.
     pub mcp: Option<(String, Vec<String>, Vec<(String, String)>)>,
@@ -79,6 +86,11 @@ pub enum ToHost {
     Buffer { request: u64, text: Option<String> },
     /// Drop prompts queued while the agent worked.
     Unqueue,
+    /// The queued prompt at `at` goes now, before the others: a turn at
+    /// work is stopped for it.
+    SendNow { at: usize },
+    /// Prompts held go on, one by one.
+    Unhold,
     /// The daemon: the last window went (a question then notifies).
     Detached,
     /// Take back one queued prompt (to change it): dropped from the queue.
@@ -92,6 +104,8 @@ pub enum ToHost {
     Restore { ix: usize },
     /// Who answers permission questions from now on.
     Policy { policy: String },
+    /// What you always allow, and whether the judge is asked, from now on.
+    Rules { always: Vec<String>, judge_secs: u64 },
     /// End the agent and the host.
     Stop,
 }
@@ -100,8 +114,17 @@ pub enum ToHost {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Image {
     pub mime: String,
-    /// Base64.
+    /// Base64; empty for one the host keeps already.
     pub data: String,
+    /// Where the host keeps it: a picture sent again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+}
+
+impl Image {
+    pub fn kept(picture: &Picture) -> Image {
+        Image { mime: picture.mime.clone(), data: String::new(), path: Some(picture.path.clone()) }
+    }
 }
 
 impl ToHost {

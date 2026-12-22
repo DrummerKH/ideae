@@ -14,6 +14,8 @@ impl Workspace {
     /// changes (new tasks' agent, language servers of open files).
     pub fn apply_settings(&mut self, mut new: state::Settings, cx: &mut Context<Self>) {
         let old = state::settings();
+        // Not in the dialog: what was always allowed while it was open stays.
+        new.always_allowed = old.always_allowed.clone();
         let licence = new.lsp_licence.take().map(|key| key.trim().to_string()).filter(|key| key != crate::agents::MASK);
         let licence_changed = licence.as_ref().is_some_and(|key| crate::secrets::get(crate::lsp::INTELEPHENSE_LICENCE).as_ref() != Some(key));
         match licence.as_deref() {
@@ -94,6 +96,9 @@ impl Workspace {
         }
         if old.diff_ignore_whitespace != new.diff_ignore_whitespace {
             cx.set_global(crate::task::DiffWhitespace);
+        }
+        if old.judge_commands != new.judge_commands || old.always_allowed != new.always_allowed {
+            cx.set_global(crate::task::ChatRules);
         }
         if old.diff_expand_lines != new.diff_expand_lines {
             cx.set_global(gpui_kit::component::diff::DiffExpansionLines(new.diff_expand_lines as usize));

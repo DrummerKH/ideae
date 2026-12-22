@@ -1362,6 +1362,13 @@ fn agents_page(draft: &Draft, layers: &LayersDraft, lsp_switch: SettingItem, off
             "A task's agent can ask other agents of its project a question, which starts at once, can only read and spends your subscription's limit or tokens as any agent does, and propose tasks of their own, which you start or decline in Needs you. For agents started after a change.",
             |s| s.agents_start_agents,
             |s, v| s.agents_start_agents = v,
+        )).item(switch(
+            draft,
+            "judge_commands",
+            "Auto: the agent's model looks at unknown commands",
+            "For a chat agent whose permissions are on Auto. What the rules do not know is asked of the agent's own model, in a session apart from the conversation: it sees your prompts, the command and the scripts it runs, and either lets it through or has you asked, with its reason. It takes a few seconds and some tokens a command, counted with the chat's. Pushing, deleting outside the worktree, sudo and running what was just downloaded are asked of you in any case. Off, everything the rules do not know is asked of you.",
+            |s| s.judge_commands,
+            |s, v| s.judge_commands = v,
         )).item(crate::layers_ui::all_links(layers)).item(offer_rules))
         .group(crate::layers_ui::snippets_group(draft, layers, crate::layers_ui::Scope::Global))
         .group(SettingGroup::new().title("Claude Code").item(lsp_switch))

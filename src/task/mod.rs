@@ -149,7 +149,7 @@ pub use places::*;
 // Named, to come before the one of the same name in gpui's own glob.
 use outline::outline;
 pub use term::*;
-pub use chat::{ChatEvent, ChatView};
+pub use chat::{ChatEvent, ChatView, allow::ChatRules};
 pub use file::*;
 pub use changes::*;
 pub use session::*;
@@ -1188,6 +1188,20 @@ impl TaskView {
     /// A Ctrl+clicked `path[:line]` from terminal output: relative to the
     /// terminal's directory, else the worktree.
     fn open_terminal_path(&mut self, target: &str, cwd: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_path(target, cwd, false, window, cx);
+    }
+
+    /// A file an agent named, `path[:line]` as on the task's machine; said
+    /// when there is none.
+    pub(crate) fn open_named(&mut self, target: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let target = match target.starts_with('/') {
+            true => crate::hostfs::rekey(&self.root, PathBuf::from(target)).to_string_lossy().into_owned(),
+            false => target.to_string(),
+        };
+        self.open_path(&target, None, true, window, cx);
+    }
+
+    fn open_path(&mut self, target: &str, cwd: Option<PathBuf>, tell: bool, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(symbol) = target.strip_prefix("symbol:") {
             return self.open_symbol(symbol, window, cx);
         }
@@ -1231,6 +1245,7 @@ impl TaskView {
             let _ = this.update_in(cx, |this, window, cx| match found.or(in_tree.map(|p| (p, false))) {
                 Some((folder, true)) => file_tree::reveal(folder, true, cx),
                 Some((file, false)) => this.open_file(file, line.saturating_sub(1), window, cx),
+                None if tell => window.push_notification(Notification::info(needle).title("No such file in this task"), cx),
                 None => {}
             });
         })

@@ -4215,6 +4215,7 @@ name = "ideae-core"
 version = "0.1.0"
 dependencies = [
  "async-channel",
+ "base64 0.22.1",
  "cn-pty",
  "ctor",
  "hmac 0.12.1",

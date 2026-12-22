@@ -90,6 +90,34 @@ pub fn changes(cwd: &Path, from: &str, to: &str) -> Vec<(char, String)> {
         .collect()
 }
 
+/// The same with the lines added and removed in each, for telling it.
+pub fn counted(cwd: &Path, from: &str, to: &str) -> super::thread::Changed {
+    const MOST: usize = 100;
+    let changes = changes(cwd, from, to);
+    let counts: std::collections::HashMap<String, (u32, u32)> = match git(cwd).args(["diff-tree", "-r", "--no-renames", "--numstat", "-z", from, to]).output() {
+        Ok(out) if out.status.success() && !changes.is_empty() => String::from_utf8_lossy(&out.stdout)
+            .split('\0')
+            .filter_map(|row| {
+                let mut parts = row.splitn(3, '\t');
+                // A binary file's are "-".
+                let (added, removed) = (parts.next()?.parse().unwrap_or(0), parts.next()?.parse().unwrap_or(0));
+                Some((parts.next()?.to_string(), (added, removed)))
+            })
+            .collect(),
+        _ => Default::default(),
+    };
+    let more = changes.len().saturating_sub(MOST) as u32;
+    let files = changes
+        .into_iter()
+        .take(MOST)
+        .map(|(status, file)| {
+            let (added, removed) = counts.get(&file).copied().unwrap_or_default();
+            super::thread::FileChange { status, file, added, removed }
+        })
+        .collect();
+    super::thread::Changed { files, more }
+}
+
 /// The worktree's files back as in `tree`, given what changed since.
 pub fn restore(cwd: &Path, tree: &str, changed: &[(char, String)]) -> Result<(), String> {
     let back: Vec<&str> = changed.iter().filter(|(s, _)| *s != 'A').map(|(_, p)| p.as_str()).collect();

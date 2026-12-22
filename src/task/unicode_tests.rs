@@ -487,3 +487,14 @@ fn a_keepass_reference_in_any_script() {
         assert_eq!(back.entry, k.entry.trim().trim_matches('/'), "{reference}");
     }
 }
+
+#[test]
+fn a_chat_s_text() {
+    for at in places(TEXT) {
+        let (before, after) = TEXT.split_at(at);
+        let query: String = after.chars().take(2).flat_map(char::to_lowercase).collect();
+        super::chat::cut_all(before, &query);
+        super::chat::cut_all(after, &query);
+        super::chat::cut_all(&before.repeat(8), &query);
+    }
+}

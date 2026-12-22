@@ -25,7 +25,17 @@ pub struct Thread {
     /// How to sign in, while it waits for that.
     pub auth: Vec<AuthMethod>,
     /// Prompts sent while it worked, sent one by one when it is done.
-    pub queued: Vec<String>,
+    pub queued: Vec<Prompt>,
+    /// Those wait for you: its turn was stopped, or failed.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub held: bool,
+    /// Of those held, the first few that do not wait: written since, they
+    /// go as soon as the agent can take them.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub going: usize,
+    /// What is known of each prompt's turn, by the prompt's index.
+    #[serde(with = "pairs", skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub turns: std::collections::BTreeMap<usize, Turn>,
     /// Who answers its permission questions ([`super::policy::Policy`]).
     pub policy: String,
     /// It takes images in a prompt.
@@ -39,6 +49,88 @@ pub struct Thread {
     /// Sessions the agent started for parts of its work (ACP's `subagent_update`).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub children: Vec<ChildInfo>,
+}
+
+/// A prompt as it was written: its words, the files it mentions, its pictures.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(from = "PromptRead")]
+pub struct Prompt {
+    pub text: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<std::path::PathBuf>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<Picture>,
+}
+
+/// As a build of before wrote it too: its words alone.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum PromptRead {
+    Text(String),
+    Whole {
+        text: String,
+        #[serde(default)]
+        files: Vec<std::path::PathBuf>,
+        #[serde(default)]
+        images: Vec<Picture>,
+    },
+}
+
+impl From<PromptRead> for Prompt {
+    fn from(read: PromptRead) -> Self {
+        match read {
+            PromptRead::Text(text) => Prompt { text, ..Default::default() },
+            PromptRead::Whole { text, files, images } => Prompt { text, files, images },
+        }
+    }
+}
+
+/// A picture sent with a prompt, kept by the host in a file beside the journal.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct Picture {
+    pub mime: String,
+    pub path: String,
+}
+
+/// A prompt's turn: what went with the prompt, and how long it took.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct Turn {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<std::path::PathBuf>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<Picture>,
+    /// Milliseconds since 1970; `ended` None while it runs.
+    pub started: u64,
+    pub ended: Option<u64>,
+    /// Of that, how long its questions waited for you.
+    pub waited: u64,
+    /// It ended without the agent done with it: an error, the agent gone.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub failed: bool,
+    /// The files that differ at its end from before it; None: not known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub changed: Option<Changed>,
+}
+
+/// What a turn changed in the worktree, by whatever means.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct Changed {
+    pub files: Vec<FileChange>,
+    /// So many more than are listed.
+    pub more: u32,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct FileChange {
+    /// 'A' new, 'M' changed, 'D' deleted.
+    pub status: char,
+    /// From the worktree.
+    pub file: String,
+    pub added: u32,
+    pub removed: u32,
 }
 
 /// A subagent's session, as its agent announced it.
@@ -57,15 +149,15 @@ pub struct ChildInfo {
 }
 
 mod pairs {
-    use serde::{Deserialize as _, Deserializer, Serialize as _, Serializer};
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
     use std::collections::BTreeMap;
 
-    pub fn serialize<S: Serializer>(map: &BTreeMap<usize, String>, s: S) -> Result<S::Ok, S::Error> {
+    pub fn serialize<S: Serializer, T: Serialize>(map: &BTreeMap<usize, T>, s: S) -> Result<S::Ok, S::Error> {
         map.iter().collect::<Vec<_>>().serialize(s)
     }
 
-    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<BTreeMap<usize, String>, D::Error> {
-        Ok(Vec::<(usize, String)>::deserialize(d)?.into_iter().collect())
+    pub fn deserialize<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<BTreeMap<usize, T>, D::Error> {
+        Ok(Vec::<(usize, T)>::deserialize(d)?.into_iter().collect())
     }
 }
 
@@ -110,6 +202,10 @@ pub enum Entry {
 pub struct Tool {
     pub id: String,
     pub title: String,
+    /// What it is about, where its title does not say: the file, the words
+    /// looked for, the command.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub about: Option<String>,
     /// read, edit, delete, move, search, execute, think, fetch, other.
     pub kind: String,
     /// pending, in_progress, completed, failed.
@@ -120,6 +216,9 @@ pub struct Tool {
     pub output: String,
     /// While it waits for an answer.
     pub permission: Option<Permission>,
+    /// The agent's model is asked whether it may run.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub judging: bool,
     /// How the question was answered, and by whom.
     pub decided: Option<String>,
     /// The command it runs through the app (`terminal/*`), shown live.
@@ -140,11 +239,22 @@ pub struct Diff {
     pub new: String,
 }
 
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Permission {
     /// The host's number for the question, to answer it by.
     pub request: u64,
     pub options: Vec<PermissionOption>,
+    /// What "always" would let through in this project, as rules
+    /// ([`super::policy::always_for`]); empty: nothing narrow enough.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub always: Vec<String>,
+    /// Why you are asked, where that is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -311,7 +421,13 @@ pub enum Op {
     Commands { commands: Vec<SlashCommand> },
     Usage { usage: Usage },
     Auth { methods: Vec<AuthMethod> },
-    Queued { prompts: Vec<String> },
+    Queued { prompts: Vec<Prompt> },
+    Held {
+        held: bool,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        going: usize,
+    },
+    Turn { ix: usize, turn: Turn },
     Policy { policy: String },
     Images { yes: bool },
     Checkpoint { ix: usize, tree: String },
@@ -348,6 +464,10 @@ impl Thread {
             Op::Usage { usage } => self.usage = Some(usage),
             Op::Auth { methods } => self.auth = methods,
             Op::Queued { prompts } => self.queued = prompts,
+            Op::Held { held, going } => (self.held, self.going) = (held, going),
+            Op::Turn { ix, turn } => {
+                self.turns.insert(ix, turn);
+            }
             Op::Policy { policy } => self.policy = policy,
             Op::Images { yes } => self.images = yes,
             Op::Checkpoint { ix, tree } => {
@@ -436,6 +556,17 @@ mod tests {
         assert_eq!(of(json!({ "inputTokens": 0, "outputTokens": 0, "totalTokens": 0 })), None);
         assert_eq!(of(json!({ "totalTokens": 7 })), None, "of what kind, it does not say");
         assert_eq!(of(json!(null)), None);
+    }
+
+    /// Prompts queued by a build of before were their words alone.
+    #[test]
+    fn a_queue_of_before_is_read() {
+        let mut thread = Thread::default();
+        thread.apply(serde_json::from_str(r#"{"op":"Queued","prompts":["then this",{"text":"and that","files":["/w/a.rs"]}]}"#).unwrap());
+        assert_eq!(thread.queued, [Prompt { text: "then this".into(), ..Default::default() }, Prompt { text: "and that".into(), files: vec!["/w/a.rs".into()], ..Default::default() }]);
+        thread.apply(Op::Turn { ix: 3, turn: Turn { started: 5, failed: true, ..Default::default() } });
+        let copy: Thread = serde_json::from_str(&serde_json::to_string(&thread).unwrap()).unwrap();
+        assert_eq!(copy, thread);
     }
 
     #[test]

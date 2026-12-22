@@ -883,6 +883,12 @@ impl TextViewState {
         self.committed_revision
     }
 
+    /// ideae patch: whether range highlights are set, so a caller that draws
+    /// each frame sets them once.
+    pub fn has_range_highlights(&self) -> bool {
+        self.range_highlights.is_some()
+    }
+
     /// Remove all range highlights.
     pub fn clear_range_highlights(&mut self, cx: &mut Context<Self>) {
         if self.range_highlights.take().is_some() {
