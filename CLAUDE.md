@@ -148,7 +148,7 @@ src/meter.rs       Claude Code's status line (`ideae --statusline`): the window,
 src/agent.rs       agents' reports bridge: Claude Code hooks, Codex notify, OpenCode plugin (unix socket, `ideae --hook`)
 src/agents/        agent profiles and adapters (docs/agents.md): how each kind starts, resumes, reports, is asked once
   mod.rs           profiles, resolution (task > project > default), the Adapter trait, Launch
-  claude.rs codex.rs opencode.rs kimi.rs antigravity.rs glm.rs generic.rs   one adapter each (glm.rs: Claude Code on Z.ai, apart from claude.rs on purpose); Codex and OpenCode follow their source, Kimi and Antigravity their docs, not tried live
+  claude.rs codex.rs opencode.rs kimi.rs antigravity.rs glm.rs generic.rs   one adapter each (glm.rs: Claude Code on Z.ai, apart from claude.rs on purpose); Codex follows its source, Kimi and Antigravity their docs, not tried live; opencode_plugin.js what ideae adds to OpenCode, 1.x and 2.x in one
   own_config.rs    ideae's hooks put in an agent's own file when the user says so (Kimi's config.toml, Antigravity's hooks.json), and taken out
   commit_message.rs  a commit message written by the agent for quick questions
   registry.rs      the ACP registry: how its agents would run here, a download checked and unpacked
@@ -156,6 +156,7 @@ src/mac_notify.rs  macOS: notifications as the app's own (a click comes back), w
 src/image_diff.rs  a changed image in a diff: its two versions as pictures, read from git or the worktree
 src/local_time.rs  the machine's calendar: weekdays and hours for Defer
 src/crash.rs       what a panic leaves: crashes.log next to the state, told at the next start
+core/src/opencode.rs  OpenCode started for a task (`ideae --opencode`, `ideae-server --opencode`): its version asked where it runs, a 1.x's command put as 2.x takes it
 core/src/plan.rs   an agent's plan as steps, from each agent's form of it (a todo list, update_plan, a plan's Markdown)
 core/src/test_tmp.rs  a test run's temporary files in a folder of its own, gone when it ends
 core/src/fsx.rs    files written whole (a part of their own beside them, renamed), private or a script; jsonl.rs files of a value a line: read, appended, rewritten, capped, one followed as it grows (Followed)
@@ -230,6 +231,7 @@ scripts/           Xvfb driver for UI checks, ui-scale-traits.py (in check.sh), 
 - `cargo build`, `cargo test`. LSP tests are `#[ignore]` and need gopls / rust-analyzer.
 - Variants have an end-to-end test on a real repository with real terminals, `#[ignore]` too: `cargo test -- --ignored two_variants` after changing them.
 - So do agent profiles (two agents, session ids, guessed status, carrying a task on): `cargo test -- --ignored two_agents` after changing agents/ or how an agent is started.
+- And OpenCode 2.x in a terminal (a stand-in that loads the plugin; needs node and `cargo build`): `cargo test -- --ignored an_opencode_2_task` after changing its launcher, plugin or adapter. With the real one, by hand: `IDEAE_LIVE_OPENCODE="opencode -m provider/model" cargo test -- --ignored a_real_opencode`.
 - And questions asked aside (their agent, its reports apart from the task's, the main thread's session kept): `cargo test -- --ignored a_question_beside` after changing questions or how a task's agents are told apart.
 - And agents started by agents (a question, a task the user allows, waiting for their answers): `cargo test -- --ignored agents_start_agents` after changing crew.rs or the MCP server's tools; `agents_work_across_projects` after changing linked.rs or what an agent reaches of another project (projects asked for and linked, a task and a question there, a name refused).
 - And subagents (their rows, their tab, an agent waiting for those in the background): `cargo test -- --ignored agents_start_subagents` after changing children.rs, child.rs or the hooks of subagents.

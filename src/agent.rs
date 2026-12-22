@@ -43,7 +43,7 @@ pub struct Bridge {
     pub socket: String,
     socket_file: Option<PathBuf>,
     pub settings: PathBuf,
-    /// OpenCode's plugin, next to the settings.
+    /// The folder of OpenCode's plugin, next to the settings.
     plugin: PathBuf,
     /// Claude Code's `--mcp-config`, next to them too.
     mcp: PathBuf,
@@ -99,7 +99,7 @@ impl Bridge {
         } else {
             dir.join(format!("hooks-{pid}.json"))
         };
-        let plugin = settings.with_extension("opencode.js");
+        let plugin = settings.with_extension("opencode");
         let mcp = settings.with_extension("mcp.json");
         let mcp_http = settings.with_extension("http.mcp.json");
         let (socket, socket_file, incoming) = listen(&dir, pid)?;
@@ -134,7 +134,7 @@ impl Bridge {
         }
         let (mut claude_mcp, mut claude_mcp_http) = (None, None);
         if let Some(exe) = &exe {
-            let _ = std::fs::write(&bridge.plugin, crate::agents::opencode::plugin_source(exe));
+            let _ = crate::agents::opencode::write_plugin(exe, &bridge.plugin);
             // No token here: `ideae --mcp` reads the agent's terminal's variables.
             let config = json!({ "mcpServers": { "ideae": { "command": exe, "args": ["--mcp"] } } });
             if std::fs::write(&bridge.mcp, serde_json::to_vec_pretty(&config).unwrap_or_default()).is_ok() {
@@ -178,7 +178,7 @@ impl Drop for Bridge {
         }
         if cfg!(windows) {
             let _ = std::fs::remove_file(&self.settings);
-            let _ = std::fs::remove_file(&self.plugin);
+            let _ = std::fs::remove_dir_all(&self.plugin);
             let _ = std::fs::remove_file(&self.mcp);
             let _ = std::fs::remove_file(&self.mcp_http);
         }

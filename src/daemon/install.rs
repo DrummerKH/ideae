@@ -81,10 +81,16 @@ pub fn ensure(mut remote: Remote) -> Result<(Remote, crate::agents::Hooks), Stri
     run(&remote, &format!("test -x {} && exit 0; {}", q(&exe), put(&exe, true)), Some(&bytes))?;
     // The hooks' files, written each time: small, and they follow this window's build.
     let settings = dir.join(format!("hooks-{hash}.json"));
-    let plugin = settings.with_extension("opencode.js");
+    let plugin = settings.with_extension("opencode");
     let json = serde_json::to_vec_pretty(&crate::agent::hooks_settings(&exe)).map_err(|e| e.to_string())?;
     run(&remote, &put(&settings, false), Some(&json))?;
-    run(&remote, &put(&plugin, false), Some(crate::agents::opencode::plugin_source(&exe).as_bytes()))?;
+    let index = plugin.join(crate::agents::opencode::INDEX);
+    // Only a new one: OpenCode 2.x watches the folder, and an agent at work would load it again.
+    let new = format!("mkdir -p {} && cat > {i}.$$ && if cmp -s {i}.$$ {i}; then rm -f {i}.$$; else mv -f {i}.$$ {i}; fi", q(&plugin), i = q(&index));
+    // What it wrote there of sessions not gone on with for two weeks goes, as here (clean_children); no reader but the user.
+    let told = q(&dir.join("opencode-children"));
+    let new = format!("{new}; if [ -d {told} ]; then chmod 700 {told}; find {told} -type f -name 'opencode-*.jsonl' -mtime +13 -exec rm -f {{}} +; fi");
+    run(&remote, &new, Some(crate::agents::opencode::plugin_source(&exe, &plugin).as_bytes()))?;
     // Claude Code's MCP servers: ideae's there, which asks the window through its socket reached there.
     let mcp = settings.with_extension("mcp.json");
     let config = serde_json::json!({ "mcpServers": { "ideae": { "command": exe, "args": ["--mcp"] } } });

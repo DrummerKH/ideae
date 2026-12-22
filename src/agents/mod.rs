@@ -458,7 +458,7 @@ pub struct Hooks {
     pub claude_settings: Option<PathBuf>,
     /// This program, run as `ideae --hook …` by an agent.
     pub exe: Option<PathBuf>,
-    /// The plugin file written for OpenCode.
+    /// The folder of the plugin written for OpenCode.
     pub opencode_plugin: Option<PathBuf>,
     /// The `--mcp-config` file that gives Claude Code ideae's MCP server
     /// (`ideae --mcp`), which finds its task by the terminal's variables.

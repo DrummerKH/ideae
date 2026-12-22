@@ -301,9 +301,11 @@ pub(crate) fn ago(secs: u64) -> String {
     }
 }
 
-/// Claude puts a spinner or mark before its session title ("✳ Fix login").
+/// Claude puts a spinner or mark before its session title ("✳ Fix login"),
+/// OpenCode its initials ("OC | Fix login").
 fn clean_title(title: &str) -> String {
-    title.trim_start_matches(|c: char| !c.is_alphanumeric()).trim().to_string()
+    let title = title.trim_start_matches(|c: char| !c.is_alphanumeric()).trim();
+    title.strip_prefix("OC | ").unwrap_or(title).to_string()
 }
 
 /// A question's answer as its row's tooltip has it: the first lines.
@@ -1029,7 +1031,7 @@ impl Workspace {
             .and_then(|v| v.read(cx).agent_title(cx))
             .map(|s| clean_title(&s))
             // Until the agent names itself the terminal shows the command line.
-            .filter(|s| !s.is_empty() && !s.contains(" --settings ") && s != "Claude Code");
+            .filter(|s| !s.is_empty() && !s.contains(" --settings ") && s != "Claude Code" && s != "OpenCode");
         agent.unwrap_or_else(|| if t.main { "main".into() } else { t.branch.clone() })
     }
 

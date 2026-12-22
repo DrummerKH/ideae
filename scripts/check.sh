@@ -34,6 +34,7 @@ cargo test -- --ignored \
   an_open_file \
   two_variants \
   two_agents \
+  an_opencode_2_task \
   a_question_beside \
   agents_start_agents \
   agents_work_across_projects \

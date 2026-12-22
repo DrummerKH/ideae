@@ -584,7 +584,7 @@ project removed from the list takes its links with it.
 ## Subagents
 
 The subagents an agent starts for parts of its work (Claude Code's `Agent`
-tool, Codex's spawned threads, OpenCode's `task` sessions, a chat agent's
+tool, Codex's spawned threads, OpenCode's child sessions, a chat agent's
 child sessions) are rows under their agent's, a subagent's own under it: their
 kind, what they were asked, what they do now. They fold into one line,
 however many ("▸ 3 subagents · 2 at work", and what the one at work does),

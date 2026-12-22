@@ -30,6 +30,8 @@ fn main() {
         ["--hook", ..] => {
             let _ = ideae_core::hook::run(&args[1..].iter().map(|a| a.to_string()).collect::<Vec<_>>(), None);
         }
+        // OpenCode for a task here, as its version takes it.
+        ["--opencode", ..] => std::process::exit(ideae_core::opencode::run(&args[1..].iter().map(|a| a.to_string()).collect::<Vec<_>>())),
         ["--version"] => println!("ideae-server {} (protocol {})", ideae_core::build::version(), protocol()),
         _ => {
             eprintln!("usage: ideae-server --daemon [--stdio] | --version");

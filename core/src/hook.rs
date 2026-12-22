@@ -41,6 +41,8 @@ pub fn activity(payload: &Value) -> Option<String> {
         "WebFetch" | "WebSearch" => "Browsing the web".into(),
         "Task" | "Agent" => format!("Delegating: {}", short(input["description"].as_str().unwrap_or("a subtask"), 120)),
         "TodoWrite" | "todowrite" => "Planning".into(),
+        // OpenCode's plugin: its provider refused, asked again later.
+        "retry" => format!("Trying again: {}", short(input["error"].as_str().unwrap_or("its provider did not answer"), 120)),
         "mcp__ideae__update_plan" => "Planning".into(),
         other if other.starts_with("mcp__") => format!("Using {}", other.trim_start_matches("mcp__").replace("__", " ")),
         other => format!("Using {other}"),
@@ -257,6 +259,8 @@ pub fn run(args: &[String], log: Option<&Path>) -> Option<(String, String)> {
     let said = match event {
         "Stop" => crate::said::last_words(&payload),
         // What a subagent reported, for its row.
+        // Its turn failed: why, not the call it was at.
+        "Notification" if payload["notification_type"] == "error" => message.clone(),
         "SubagentStop" => payload["last_assistant_message"].as_str().map(|m| crate::said::cap(m.trim(), 4000)).filter(|m| !m.is_empty()),
         "PreToolUse" => crate::said::asks(&payload),
         // A resumed conversation: what the process before had under way.
@@ -345,6 +349,10 @@ pub fn sub_of(event: &str, payload: &Value) -> crate::status::Sub {
 /// in the background reported when it ended.
 pub fn automatic_prompt(prompt: &str) -> bool {
     let prompt = prompt.trim_start();
+    // OpenCode 2.x's.
+    if prompt.starts_with("<background-result ") {
+        return true;
+    }
     // A subagent's hand-back comes after a line of the harness's ("Another Claude session sent a message:").
     prompt.starts_with("<task-notification>") || prompt.lines().take(2).any(|line| line.trim_start().starts_with("<agent-message from="))
 }
@@ -528,5 +536,6 @@ fn a_subagent_told_apart_from_its_agent() {
     let back = json!({ "prompt": "<task-notification>\n<task-id>ab5f</task-id>\n<status>completed</status>" });
     assert!(sub_of("UserPromptSubmit", &back).automatic);
     assert!(automatic_prompt("Another Claude session sent a message:\n<agent-message from=\"ab5f\">\n[Subagent hand-back]"));
+    assert!(automatic_prompt("<background-result kind=\"subagent\" state=\"completed\">\nDone\n</background-result>"));
     assert!(!automatic_prompt("Please read <task-notification> handling in hook.rs"));
 }

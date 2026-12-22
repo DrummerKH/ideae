@@ -237,3 +237,135 @@ fn two_agents_in_two_variants_and_one_carried_on(cx: &mut gpui_kit::TestAppConte
     });
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A task whose agent is OpenCode 2.x, as far as the app goes: a stand-in
+/// says it is one and loads the plugin it is given, by its config. Its
+/// session is resumed on a server of its own, its model in the config;
+/// what it tells is the task's: a turn that failed waits for the user,
+/// one that ended is done, with what it said and used.
+///
+/// `cargo build && cargo test -- --ignored an_opencode_2_task` after changing OpenCode's launcher, plugin or adapter.
+#[cfg(unix)]
+#[gpui_kit::test]
+#[ignore]
+fn an_opencode_2_task(cx: &mut gpui_kit::TestAppContext) {
+    use crate::agent::AgentStatus;
+    use crate::agents::{Kind, Profile};
+    use crate::state::{self, ProjectState, State, TaskState};
+    use crate::task::Who;
+    use gpui_kit::{AppContext as _, Bounds, Point, WindowBounds, WindowOptions, px, size};
+    if std::process::Command::new("node").arg("--version").output().is_err() {
+        eprintln!("no node here: OpenCode's plugin is not tried");
+        return;
+    }
+    let _one = crate::workspace::variants::tests::ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
+    cx.executor().allow_parking();
+    let dir = crate::testing::fresh("opencode-task");
+    assert!(std::process::Command::new("sh").arg("-ec").arg("git init -q -b main repo; cd repo; git config user.email t@t; git config user.name t; echo one > f.txt; git add f.txt; git commit -qm base").current_dir(&dir).status().unwrap().success());
+    let repo = dir.join("repo").canonicalize().unwrap();
+    let opencode = dir.join("opencode");
+    crate::testing::script(
+        &opencode,
+        &r#"#!/usr/bin/env node
+const args = process.argv.slice(2);
+if (args[0] === "--version") { console.log("opencode v2.99.0"); process.exit(); }
+const fs = require("node:fs");
+const config = JSON.parse(process.env.OPENCODE_CONFIG_CONTENT);
+fs.writeFileSync("STARTED", JSON.stringify({ args, config, flags: process.env.OPENCODE_FLAGS }));
+const folder = new URL(config.plugin[0]).pathname;
+fs.copyFileSync(folder + "/index.js", "PLUGIN.mjs");
+const queue = []; let wake = () => {}, n = 0;
+const e = (type, data) => { queue.push({ id: "evt_" + ++n, type, data: { sessionID: "ses_1", ...data } }); wake(); };
+import("PLUGIN.mjs").then(async ({ default: plugin }) => {
+  await plugin.setup({
+    location: { directory: process.cwd() },
+    model: { list: async () => ({ data: [{ id: "m", providerID: "p", limit: { context: 1000 } }] }) },
+    session: { get: async () => ({ id: "ses_1", title: "One", cost: 0.25, tokens: { input: 90, output: 10, reasoning: 0, cache: { read: 0, write: 0 } } }) },
+    event: { subscribe: async function* () { for (;;) { if (queue.length) yield queue.shift(); else await new Promise((r) => (wake = r)); } } },
+  });
+  e("session.execution.started", {});
+  e("session.execution.failed", { error: { type: "x", message: "No credit left" } });
+});
+// Then its subagent asks, its own turn over, and is answered by the user.
+const asks = () => {
+  const child = { sessionID: "ses_2" };
+  e("session.execution.started", {});
+  e("session.created", { ...child, parentID: "ses_1", title: "Build it", agent: "general" });
+  e("session.execution.started", child);
+  e("session.execution.succeeded", {});
+  e("permission.asked", { ...child, id: "per_1", action: "shell", resources: ["cargo build"] });
+  setTimeout(() => e("permission.replied", { ...child, requestID: "per_1" }), 1200);
+};
+let turns = 0;
+process.stdin.on("data", () => {
+  if (++turns === 2) asks();
+  if (turns > 1) return;
+  e("session.execution.started", {});
+  e("session.step.started", { assistantMessageID: "m1", model: { id: "m", providerID: "p" } });
+  e("session.text.ended", { assistantMessageID: "m1", ordinal: 0, text: "All done here" });
+  e("session.step.ended", { assistantMessageID: "m1", cost: 0.25, tokens: { input: 90, output: 10, reasoning: 0, cache: { read: 0, write: 0 } } });
+  e("session.execution.succeeded", {});
+});
+"#
+        .replace("STARTED", &dir.join("started").display().to_string())
+        .replace("PLUGIN.mjs", &dir.join("plugin.mjs").display().to_string()),
+    );
+    // SAFETY: set before anything of the app reads them.
+    unsafe {
+        std::env::set_var("IDEAE_STATE", dir.join("state.json"));
+        std::env::set_var("IDEAE_NO_DAEMON", "1");
+    }
+    let main = TaskState { record: state::TaskRecord { path: repo.clone(), main: true, sessions: vec![state::AgentSession { profile: "oc".into(), id: Some("ses_1".into()), started: 1 }], ..Default::default() }, ..Default::default() };
+    let saved = State { projects: vec![ProjectState { path: repo.clone(), tasks: vec![main], ..Default::default() }], ..Default::default() };
+    std::fs::write(dir.join("state.json"), serde_json::to_string(&saved).unwrap()).unwrap();
+    let profile = Profile { id: "oc".into(), name: "OpenCode".into(), kind: Kind::OpenCode, command: format!("{} -m p/m", opencode.display()), ..Profile::default() };
+    state::set_settings(state::Settings { notifications: false, pr_status: false, agents: vec![profile.clone()], default_agent: "oc".into(), ..Default::default() });
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        gpui_cn::init(cx);
+        crate::theme::init(cx);
+    });
+    let (handle, workspace) = crate::testing::open_window(cx, |cx| {
+        let bounds = Bounds { origin: Point::default(), size: size(px(1300.), px(800.)) };
+        let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
+        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(Vec::new(), None, None, window, cx)))
+    });
+    // The app itself is what the agent starts through and reports by, not this test.
+    let (app, folder) = (crate::testing::app_binary(), dir.join("hooks.opencode"));
+    crate::agents::opencode::write_plugin(&app, &folder).unwrap();
+    crate::agents::set_hooks(crate::agents::Hooks { exe: Some(app), opencode_plugin: Some(folder), claude_mcp: Some(dir.join("mcp.json")), ..Default::default() });
+    let status = |cx: &mut gpui_kit::TestAppContext| workspace.update(cx, |w, cx| w.projects[0].tasks[0].live.view.as_ref().map(|v| v.read(cx).agent.status.clone()));
+    let wait = |cx: &mut gpui_kit::TestAppContext, what: &str, done: &mut dyn FnMut(&mut gpui_kit::TestAppContext) -> bool| {
+        for _ in 0..1500 {
+            cx.run_until_parked();
+            if done(cx) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            cx.executor().advance_clock(std::time::Duration::from_millis(10));
+        }
+        panic!("waited in vain for {what}: {:?}", status(cx));
+    };
+    cx.update_window(handle.into(), |_, window, cx| workspace.update(cx, |w, cx| w.switch(&repo, window, cx))).unwrap();
+    wait(cx, "the failed turn", &mut |cx| status(cx) == Some(AgentStatus::NeedsInput("Stopped by an error: No credit left".into())));
+    let started: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("started")).unwrap()).unwrap();
+    assert_eq!(started["args"], serde_json::json!(["--standalone", "--session", "ses_1"]));
+    assert_eq!((started["config"]["model"].as_str(), started["config"]["mcp"]["ideae"]["type"].as_str(), started["flags"].as_str()), (Some("p/m"), Some("local"), Some("todo")));
+
+    let view = workspace.update(cx, |w, _| w.projects[0].tasks[0].live.view.clone().unwrap());
+    cx.update_window(handle.into(), |_, window, cx| view.update(cx, |t, cx| t.submit_to(Who::Main, "go on".into(), window, cx))).unwrap();
+    wait(cx, "the turn's end", &mut |cx| status(cx) == Some(AgentStatus::Done));
+    let who = crate::agents::SessionRef { profile, id: Some("ses_1".into()) };
+    assert_eq!(who.last_answer(&repo).as_deref(), Some("All done here"));
+    let (_, used) = who.usage(&repo).unwrap();
+    assert_eq!((used.context, used.window(), used.cost), (100, 1000, Some(0.25)));
+
+    // Its subagent's question, answered: nothing waits for the user, the subagent is at work.
+    cx.update_window(handle.into(), |_, window, cx| view.update(cx, |t, cx| t.submit_to(Who::Main, "build".into(), window, cx))).unwrap();
+    wait(cx, "the subagent's question", &mut |cx| status(cx) == Some(AgentStatus::NeedsInput("OpenCode needs your permission: shell cargo build".into())));
+    wait(cx, "it answered", &mut |cx| status(cx) == Some(AgentStatus::Working));
+    wait(cx, "the subagent waited for", &mut |cx| workspace.update(cx, |w, _| !w.projects[0].tasks[0].live.waiting.is_empty()));
+    assert_eq!(status(cx), Some(AgentStatus::Working));
+    cx.update_window(handle.into(), |_, window, cx| workspace.update(cx, |w, cx| w.stop(&repo, window, cx))).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}

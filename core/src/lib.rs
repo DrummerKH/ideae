@@ -20,6 +20,7 @@ pub mod hook;
 pub mod ipc;
 pub mod jsonl;
 pub mod mcp;
+pub mod opencode;
 pub mod out;
 pub mod paths;
 pub mod plan;

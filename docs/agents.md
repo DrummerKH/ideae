@@ -183,9 +183,9 @@ worktree or when another agent takes the task.
 Changes tab beside the chat, where it is staged or reverted whole or in
 parts.
 
-**ideae's tools.** A chat agent, and Claude Code in a task's terminal
-(`--mcp-config`, its token in the terminal's variables, not on the
-command line), is given ideae as an MCP server (`ideae --mcp`), for its
+**ideae's tools.** A chat agent, and Claude Code and OpenCode in a task's
+terminal (`--mcp-config`, and `mcp` in the config given for the session; the
+token in the terminal's variables, not on the command line), is given ideae as an MCP server (`ideae --mcp`), for its
 own task alone: `open_files` (the files open in
 the editor, the one in front with its cursor and selection, those not
 saved), `diagnostics` (what the language servers report for a file of
@@ -200,10 +200,10 @@ from sleeping while the agent asks, and wait out its indexing rather
 than answer nothing: the agent needs no language server of its own. It
 asks the window over a socket of the app, with a token made for its
 worktree: another task's agent cannot ask about this one. With no window
-open it says so. Claude Code in a terminal of this machine's daemon
+open it says so. Claude Code or OpenCode in a terminal of this machine's daemon
 reaches it over HTTP instead: one server in the daemon for all such
 agents, on a loopback port, its URL and headers (the port, the worktree,
-its token) filled in by Claude Code from the terminal's variables, so no
+its token) filled in by the agent from the terminal's variables, so no
 process runs beside each agent. It refuses a request without the
 worktree's token and any a browser's page sends. Other agents, chat
 agents, agents on another machine and terminals in the window (no daemon,
@@ -392,7 +392,7 @@ or `opencode run`. Any other program cannot be asked that way.
 | Session id chosen by the app | yes | no, learned | no, learned | no, learned by its hooks | no, learned by its hooks | — |
 | Resume | `--resume <id>` | `codex resume <id>` | `--session <id>` | `--session <id>`; else the worktree's latest | `--conversation <id>`; else the worktree's latest | — |
 | Variants run unasked | `--permission-mode auto` | `--sandbox workspace-write --ask-for-approval never` | `--auto` | `--yolo` (still asks what is risky) | `--mode auto` (its sandbox) | as typed |
-| Tokens and context | transcript | rollout file (`$CODEX_HOME/sessions`) | not read (SQLite) | — | — | — |
+| Tokens and context | transcript | rollout file (`$CODEX_HOME/sessions`) | told by the plugin | — | — | — |
 | One question | `claude -p` | `codex exec -` | `opencode run` | — | — | — |
 | Subagents | hooks, their transcripts | spawned threads' rollouts, their turn ends by `notify` | plugin events; it writes their transcripts | — | — | — |
 | Archived sessions | transcript and subagents | rollout file | its database, left as it is | its folder, left as it is | its folder, left as it is | — |
@@ -400,16 +400,54 @@ or `opencode run`. Any other program cannot be asked that way.
 Nothing of an agent's own configuration is written. Claude Code gets its
 hooks from a `--settings` file the app writes in its runtime folder (on macOS
 next to its state: the system empties the temporary folder); Codex
-its `notify` through `-c` for the session; OpenCode a plugin file in the
+its `notify` through `-c` for the session; OpenCode a plugin in the
 same folder, added with `OPENCODE_CONFIG_CONTENT` (a profile that sets that
 variable itself keeps it, and then reports nothing). The one thing put in
 an agent's own folder is a restored task's session files, where it keeps
 its sessions (a new file next to the others, none replaced).
 
-**Codex and OpenCode have not been tried live**: their adapters follow their
-source code (openai/codex `codex-rs/`, anomalyco/opencode `packages/`), and
-the tests run stand-ins that behave as that code says. Kimi Code's and
-Antigravity's follow their documentation. The profile editor says so.
+**OpenCode 1.x and 2.x** both work, with the command written as 1.x takes
+it: `opencode -m provider/model --agent plan`. The app starts it through
+itself (`ideae --opencode …`, `ideae-server --opencode …` on another
+machine), which asks the program its version there and puts the command as a
+2.x does:
+
+- `--standalone`: a server of the task's own, which ends with the task's
+  terminal. The background service 2.x otherwise shares among its windows
+  knows neither the task nor the plugin; yours is not used and not stopped.
+  A `--server` or `--standalone` in your command stands, and with a server
+  of your own the app is told nothing. Each agent takes more memory for it
+  (some 300 MB).
+  OpenCode is found in a longer command too: the last of several
+  (`cd x && opencode`), behind a program that starts it (`env`, `nice`,
+  `bunx`, `npx`, `mise` and the like), or by an alias or a function of your
+  bash, zsh or fish. An alias named as a program that is there is not used:
+  put what it adds in the profile's command. A group or a loop
+  (`(cd x; opencode)`) is run as it is, on the shared service of a 2.x.
+- the model and the agent, which 2.x's window has no flags for, in the
+  config given for the session (`model`, `default_agent`). An agent with a
+  model of its own in your config keeps that one.
+- a copy of a session (a question that starts from the main thread's) made
+  by its API first.
+- its todo list, off by default in 2.x, on (`OPENCODE_FLAGS=todo`; `-todo`
+  in yours keeps it off): the task's plan is read from it.
+
+A 2.x's subagents always work in the background: the turn that started them
+ends, and the task waits for them. On Windows this has not been tried live.
+
+Of a 2.x the task shows the command or file it is at, a provider asked
+again, and a turn stopped by an error (no credit, a wrong key, no network) as
+waiting for you, with the error, not as done. A 1.x tells of its turns,
+questions, plan and subagents, not of each tool nor of errors. For the
+tokens, the context and the cost, the plugin writes what each answer used,
+and what was said, to `opencode-children/` in the same folder; files not
+written to for two weeks are deleted. A cost of 0 is not shown: OpenCode
+says so of a model it has no price for too.
+
+**Codex has not been tried live**: its adapter follows its source code
+(openai/codex `codex-rs/`), and the tests run a stand-in that behaves as
+that code says. Kimi Code's and Antigravity's follow their documentation.
+The profile editor says so.
 
 Kimi Code and Antigravity read hooks from their own files alone
 (`config.toml` in `KIMI_CODE_HOME`, `~/.gemini/config/hooks.json`). The app

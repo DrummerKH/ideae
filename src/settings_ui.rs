@@ -1379,7 +1379,7 @@ fn kind_hint(kind: crate::agents::Kind) -> &'static str {
     match kind {
         Kind::Claude => "Reports through its hooks; each task resumes its own session by id. For a second account, set CLAUDE_CONFIG_DIR.",
         Kind::Codex => "Not tried live: its adapter follows Codex's source. Reports the end of each turn through notify and its approvals as terminal notifications; resumes a task's session by id. For a second account, set CODEX_HOME.",
-        Kind::OpenCode => "Not tried live: its adapter follows OpenCode's source. Reports through a plugin ideae adds for the session (OPENCODE_CONFIG_CONTENT); resumes a task's session by id. Separate accounts: XDG_DATA_HOME.",
+        Kind::OpenCode => "1.x and 2.x; a 2.x runs with a server of its own (--standalone). Reports through a plugin ideae adds for the session (OPENCODE_CONFIG_CONTENT); resumes a task's session by id. A model in the command (-m provider/model) works in both. Separate accounts: XDG_DATA_HOME.",
         Kind::Kimi => "Not tried live: its adapter follows Kimi Code's documentation. Without ideae's hooks its state is guessed from its terminal and a task goes on with the latest session of its worktree. As a chat (kimi acp) it tells what it does. Separate accounts: KIMI_CODE_HOME.",
         Kind::Antigravity => "Not tried live: its adapter follows the Antigravity CLI's documentation. Without ideae's hooks its state is guessed from its terminal and a task goes on with the latest conversation of its worktree. As a chat (agy acp) it tells what it does.",
         Kind::Glm => "Claude Code on Z.ai's GLM models, with its hooks and sessions: the variables below point it at Z.ai (open.bigmodel.cn/api/anthropic in China), the key is your GLM Coding Plan's.",

@@ -154,15 +154,6 @@ fn an_acp_agent_through_its_host() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The app itself, built next to the tests: `cargo build` first.
-#[cfg(unix)]
-fn app_binary() -> std::path::PathBuf {
-    // Above the tests' own folder, however deep cargo keeps that: `target/debug/deps` once, `target/debug/build/<crate>/<hash>/deps` since.
-    let exe = std::env::current_exe().unwrap();
-    let bin = exe.ancestors().skip(1).map(|above| above.join("ideae")).find(|bin| bin.is_file());
-    bin.unwrap_or_else(|| panic!("no ideae above {}: cargo build first", exe.display()))
-}
-
 /// A chat's agent through an upgrade of the daemon: the real app's
 /// daemon runs the real host, which runs a stand-in agent; a daemon of
 /// another build takes the pipes over, and the same agent, its turn
@@ -176,7 +167,7 @@ fn an_acp_agent_through_a_daemon_upgrade() {
     use crate::daemon::proto::{self, Frame, KIND_BYTES, Msg, Size, Spec};
     use std::os::unix::net::UnixStream;
     let _one = crate::workspace::variants::tests::ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
-    let app = app_binary();
+    let app = crate::testing::app_binary();
     let dir = crate::testing::fresh("acp-upgrade");
     let state = dir.join("state.json");
     // SAFETY: set before anything of the daemon reads it.
