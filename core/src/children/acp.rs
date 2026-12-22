@@ -6,7 +6,7 @@
 use serde_json::Value;
 
 use super::Reader;
-use crate::acp::thread::{Diff, Entry, Location, Op, Tool};
+use crate::acp::thread::{Diff, Entry, Location, Op, Tool, acp_tokens};
 
 /// One update.
 pub(super) fn line(r: &mut Reader, v: &Value, ops: &mut Vec<Op>) {
@@ -27,8 +27,16 @@ pub(super) fn line(r: &mut Reader, v: &Value, ops: &mut Vec<Op>) {
             tool(r, v, ops);
         }
         Some("usage_update") => {
-            if let Some(amount) = v.pointer("/cost/amount").and_then(Value::as_f64) {
+            let n = |key: &str| v[key].as_u64().unwrap_or(0);
+            if n("used") > 0 {
+                r.context = Some((n("used"), n("size")));
+            }
+            if let Some((amount, _)) = v.get("cost").and_then(crate::acp::host::told_cost).filter(|(_, currency)| currency == "USD") {
                 r.usd = amount;
+            }
+            // Its running total: each replaces the last.
+            if let Some(total) = v.get("cumulativeUsage") {
+                r.spent = acp_tokens(total).map(|tokens| (String::new(), tokens)).into_iter().collect();
             }
         }
         // Written by the host as the agent told it of the session.
@@ -141,6 +149,8 @@ mod tests {
             json!({"sessionUpdate":"tool_call_update","toolCallId":"t1","status":"completed","content":[{"type":"diff","path":"/w/form.ts","oldText":"a","newText":"b"}]}),
             json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Done "}}),
             json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"it."}}),
+            json!({"sessionUpdate":"usage_update","used":1000,"size":200_000,"cost":{"amount":0.5,"currency":"EUR"}}),
+            json!({"sessionUpdate":"usage_update","used":1200,"size":200_000,"cost":{"amount":0.0013,"currency":"USD"},"cumulativeUsage":{"totalTokens":1500,"inputTokens":1400,"outputTokens":100,"cachedReadTokens":400}}),
             json!({"sessionUpdate":"subagent_update","sessionId":"c","state":{"state":"idle"}}),
         ];
         let mut r = Reader { format: crate::children::Format::Acp, ..Reader::default() };
@@ -154,5 +164,7 @@ mod tests {
         assert_eq!((t.title.as_str(), t.status.as_str(), t.diffs.len()), ("Edit form.ts", "completed", 1));
         assert!(matches!(&thread.entries[2], Entry::Agent { text } if text == "Done it."));
         assert_eq!((r.files.as_slice(), r.over, r.doing.as_deref()), (["/w/form.ts".to_string()].as_slice(), Some(true), None));
+        assert_eq!((r.context, r.usd), (Some((1200, 200_000)), 0.0013));
+        assert_eq!(r.spent[""], crate::children::Spent { input: 1000, cache_read: 400, output: 100, ..Default::default() });
     }
 }

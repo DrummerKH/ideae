@@ -1726,18 +1726,20 @@ fn render_diff(diff: &DiffLines, review: AnyElement, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
+impl ChatView {
+    /// What its agent told of its use.
+    pub fn used(&self) -> crate::usage::ChatUsage {
+        crate::usage::ChatUsage::of(&self.thread)
+    }
+}
+
 impl Render for ChatView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let (muted, border, bg) = (theme.muted_foreground, theme.border, theme.background);
         let working = matches!(self.thread.status, Status::Working | Status::Asking);
-        let usage = self.thread.usage.as_ref().map(|u| {
-            let fill = if u.size > 0 { format!("{}%", (u.used * 100 / u.size).min(100)) } else { format!("{}k", u.used / 1000) };
-            match &u.cost {
-                Some(cost) => format!("{fill} · {cost}"),
-                None => fill,
-            }
-        });
+        let used = self.used();
+        let usage = used.line();
         let status = match &self.thread.status {
             Status::Starting => Some("Starting…"),
             Status::Working => Some("Working…"),
@@ -1857,13 +1859,11 @@ impl Render for ChatView {
                             .children(queued)
                             .when_some(status, |this, status| this.child(div().text_xs().text_color(muted).child(status)))
                             .when_some(usage, |this, usage| {
-                                // Nearly full: said in the warning's color, and what to do.
-                                let full = self.thread.usage.as_ref().is_some_and(|u| u.size > 0 && u.used * 10 >= u.size * 9);
-                                let text = div().id("chat-usage").text_xs().text_color(if full { cx.theme().warning } else { muted }).child(usage);
-                                this.child(if full {
-                                    text.tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Its context is nearly full: each turn costs more, and the agent may forget the start. /compact, if it has it, sums it up; or carry the task on in a new session.").build(window, cx)).into_any_element()
-                                } else {
-                                    text.into_any_element()
+                                // Nearly full: said in the warning's color, and in its tooltip what to do.
+                                let text = div().id("chat-usage").text_xs().text_color(if used.full() { cx.theme().warning } else { muted }).child(usage);
+                                this.child(match self.task.upgrade().and_then(|task| task.read(cx).usage_asked_of(&cx.entity())) {
+                                    Some(asked) => text.tooltip(move |_, cx| cx.new(|cx| crate::usage::UsageTooltip::new(asked.clone(), cx)).into()).into_any_element(),
+                                    None => text.into_any_element(),
                                 })
                             })
                             .when(working, |this| {

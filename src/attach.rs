@@ -28,6 +28,8 @@ pub enum Source {
     Image(Arc<Image>),
     /// A file of this machine, read when it is written.
     File(PathBuf),
+    /// Text made here.
+    Text(String),
 }
 
 #[derive(Clone)]
@@ -50,6 +52,10 @@ impl Attachment {
         Some(Self { name, source: Source::File(path), ticket: None })
     }
 
+    pub fn text(name: String, text: String) -> Self {
+        Self { name, source: Source::Text(text), ticket: None }
+    }
+
     /// A ticket's picture, by what its bytes are; none when they are no picture.
     pub fn of_ticket(key: &str, name: &str, bytes: Vec<u8>) -> Option<Self> {
         let format = picture_format(&bytes)?;
@@ -64,6 +70,7 @@ impl Attachment {
         match &self.source {
             Source::Image(image) => Some(ImageSource::Image(image.clone())),
             Source::File(path) => is_picture(&self.name).then(|| ImageSource::from(path.clone())),
+            Source::Text(_) => None,
         }
     }
 }
@@ -105,6 +112,7 @@ pub fn write(root: &Path, files: &[Attachment]) -> (Vec<String>, Vec<String>) {
         let read_here;
         let bytes: &[u8] = match &file.source {
             Source::Image(image) => &image.bytes,
+            Source::Text(text) => text.as_bytes(),
             Source::File(path) => match read(path) {
                 Ok(bytes) => {
                     read_here = bytes;

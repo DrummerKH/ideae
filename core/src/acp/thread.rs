@@ -209,8 +209,78 @@ pub struct Usage {
     /// Tokens in its context now, and how many fit.
     pub used: u64,
     pub size: u64,
-    /// What the session cost, as the agent says.
+    /// What the session cost, as the agent says, rounded: what a build of
+    /// before reads, and all that it wrote. Read it with [`Usage::price`].
     pub cost: Option<String>,
+    /// The same as the agent tells it, and in what (`USD`, `credits`).
+    pub amount: Option<f64>,
+    pub currency: Option<String>,
+    /// Dollars the session cost since ideae has it: what the agent's own
+    /// count grew by, one it began anew added to what was.
+    pub spent: Option<f64>,
+    /// Tokens of the last turn, and of the session: the agent's running
+    /// total where it keeps one (`total_told`), else its turns' added up.
+    pub turn: Option<Tokens>,
+    pub session: Option<Tokens>,
+    pub total_told: bool,
+}
+
+pub use crate::transcript::Usage as Tokens;
+
+impl Usage {
+    /// What the session cost and in what, as its agent estimates it.
+    pub fn price(&self) -> Option<(f64, &str)> {
+        if let Some(amount) = self.amount {
+            return Some((amount, self.currency.as_deref().unwrap_or("USD")));
+        }
+        let cost = self.cost.as_deref()?.trim();
+        match cost.strip_prefix('$') {
+            Some(usd) => Some((usd.parse().ok()?, "USD")),
+            None => cost.split_once(' ').and_then(|(amount, currency)| Some((amount.parse().ok()?, currency))),
+        }
+    }
+
+    /// The price in words; None for none, or for nothing: a model that is
+    /// free and one whose price the agent does not know are told alike.
+    pub fn priced(&self) -> Option<String> {
+        self.price().filter(|(amount, _)| *amount > 0.).map(|(amount, currency)| super::money(amount, currency))
+    }
+
+    pub fn usd(&self) -> Option<f64> {
+        self.price().filter(|(_, currency)| *currency == "USD").map(|(amount, _)| amount)
+    }
+
+    /// What of its cost counts as spent, in dollars.
+    pub fn dollars(&self) -> Option<f64> {
+        self.spent.or_else(|| self.usd())
+    }
+}
+
+/// An ACP agent's token counts, each kind apart. Agents differ in whether
+/// the cache is a part of the input and thoughts of the output (the
+/// protocol's draft says so; most count them beside): their total tells.
+/// None when there is nothing, or a total alone.
+pub fn acp_tokens(usage: &serde_json::Value) -> Option<Tokens> {
+    let n = |key: &str| usage.get(key).and_then(serde_json::Value::as_u64);
+    let (input, output) = (n("inputTokens").unwrap_or(0), n("outputTokens").unwrap_or(0));
+    let (read, write, thought) = (n("cachedReadTokens").unwrap_or(0), n("cachedWriteTokens").unwrap_or(0), n("thoughtTokens").unwrap_or(0));
+    let cache = read.saturating_add(write);
+    let sum = |parts: &[u64]| parts.iter().fold(0u64, |all, n| all.saturating_add(*n));
+    let (within, beside) = match n("totalTokens") {
+        Some(total) if total == sum(&[input, output]) => (true, false),
+        Some(total) if total == sum(&[input, output, cache]) => (false, false),
+        Some(total) if total == sum(&[input, output, cache, thought]) => (false, true),
+        Some(total) if total == sum(&[input, output, thought]) => (true, true),
+        _ => (cache <= input, false),
+    };
+    let tokens = Tokens {
+        input: if within { input.saturating_sub(cache) } else { input },
+        output: if beside { output.saturating_add(thought) } else { output },
+        cache_read: read,
+        cache_write: write,
+        cache_write_1h: 0,
+    };
+    (!tokens.is_empty()).then_some(tokens)
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -349,5 +419,33 @@ mod tests {
         let mut d = Thread::default();
         d.apply(serde_json::from_str(&copy).unwrap());
         assert_eq!(d.checkpoints.get(&0).map(String::as_str), Some("abc"));
+    }
+
+    /// The cache within the input or beside it, thoughts within the output
+    /// or beside it: told by the total.
+    #[test]
+    fn tokens_as_each_agent_counts_them() {
+        use serde_json::json;
+        let of = |v| acp_tokens(&v).map(|t| (t.input, t.cache_read, t.cache_write, t.output));
+        let opencode = json!({ "inputTokens": 19140, "outputTokens": 157, "totalTokens": 39553, "cachedReadTokens": 20256 });
+        assert_eq!(of(opencode), Some((19140, 20256, 0, 157)));
+        assert_eq!(of(json!({ "inputTokens": 10, "outputTokens": 5, "thoughtTokens": 7, "totalTokens": 52, "cachedReadTokens": 30 })), Some((10, 30, 0, 12)));
+        assert_eq!(of(json!({ "inputTokens": 10, "outputTokens": 9, "thoughtTokens": 7, "totalTokens": 49, "cachedReadTokens": 20, "cachedWriteTokens": 10 })), Some((10, 20, 10, 9)));
+        assert_eq!(of(json!({ "inputTokens": 100, "outputTokens": 9, "totalTokens": 109, "cachedReadTokens": 80 })), Some((20, 80, 0, 9)), "a part of the input");
+        assert_eq!(of(json!({ "inputTokens": 100, "outputTokens": 9, "cachedReadTokens": null })), Some((100, 0, 0, 9)));
+        assert_eq!(of(json!({ "inputTokens": 0, "outputTokens": 0, "totalTokens": 0 })), None);
+        assert_eq!(of(json!({ "totalTokens": 7 })), None, "of what kind, it does not say");
+        assert_eq!(of(json!(null)), None);
+    }
+
+    #[test]
+    fn a_price_is_not_rounded_away_and_one_of_before_is_read() {
+        let of_before: Usage = serde_json::from_str(r#"{"used":1,"size":2,"cost":"$0.42"}"#).unwrap();
+        assert_eq!((of_before.usd(), of_before.dollars(), of_before.priced().as_deref()), (Some(0.42), Some(0.42), Some("$0.42")));
+        let euro = Usage { cost: Some("0.42 EUR".into()), ..Usage::default() };
+        assert_eq!((euro.usd(), euro.priced().as_deref()), (None, Some("0.42 EUR")));
+        let small = Usage { cost: Some("$0.00".into()), amount: Some(0.0013), currency: Some("USD".into()), ..Usage::default() };
+        assert_eq!((small.usd(), small.priced().as_deref()), (Some(0.0013), Some("<$0.01")));
+        assert_eq!(Usage { cost: Some("$0.00".into()), ..Usage::default() }.priced(), None);
     }
 }

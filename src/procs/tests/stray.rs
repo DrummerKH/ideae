@@ -118,15 +118,20 @@ fn ends_the_tasks_strays_and_only_them() {
     let found = super::task_processes(Some("/t/a"), &socket);
     assert!(found.iter().all(|&p| !super::protected(p)), "nothing of the session in {found:?}");
     assert!(found.iter().all(|&p| super::ppid(p) != Some(1) || p == sleeps[1]), "only the orphan itself");
-    super::end_task_strays(Some("/t/a"), &socket, seen);
+    let since = super::clock();
+    // Started since, as a task's agent anew after a pause: not a stray.
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    let (mut anew, its_sleep) = take("/t/a", &socket);
+    super::end_task_strays(Some("/t/a"), &socket, seen, since);
 
     assert!(ours.try_wait().unwrap().is_some() || gone(ours.id() as i32), "the task's agent is ended");
     assert!(gone(sleeps[0]), "and the sleep it started");
     assert!(gone(sleeps[1]), "and the sleep whose agent was gone already");
+    assert!(anew.try_wait().unwrap().is_none() && super::running(its_sleep), "the agent started since lives on");
     assert!(other_task.try_wait().unwrap().is_none() && super::running(sleeps[2]), "another task's processes live on");
     assert!(other_app.try_wait().unwrap().is_none() && super::running(sleeps[3]), "another app's processes live on");
     drop(started);
-    for child in [&mut ours, &mut other_task, &mut other_app] {
+    for child in [&mut ours, &mut anew, &mut other_task, &mut other_app] {
         let _ = child.wait();
     }
 }

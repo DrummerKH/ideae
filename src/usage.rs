@@ -8,6 +8,7 @@ use std::{
 };
 
 use gpui_kit::component::{ActiveTheme as _, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde_json::Value;
 
@@ -189,14 +190,102 @@ fn with_tail<T>(path: &Path, what: impl FnOnce(&Tail) -> T) -> Option<T> {
 pub fn tokens(n: u64) -> String {
     match n {
         0..1_000 => n.to_string(),
-        1_000..1_000_000 => format!("{:.0}k", n as f64 / 1e3),
-        _ => format!("{:.1}M", n as f64 / 1e6),
+        1_000..999_500 => format!("{:.0}k", n as f64 / 1e3),
+        _ => format!("{:.1}M", n as f64 / 1e6).replace(".0M", "M"),
     }
+}
+
+/// What a chat's agent told of its use: what it did not is not there.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ChatUsage {
+    pub model: Option<String>,
+    pub told: ideae_core::acp::thread::Usage,
+}
+
+impl ChatUsage {
+    pub fn of(thread: &ideae_core::acp::thread::Thread) -> Self {
+        ChatUsage { model: thread.option("model").map(|o| o.current_name().to_string()), told: thread.usage.clone().unwrap_or_default() }
+    }
+
+    /// Of a chat with no agent running, from its journal. Not for the UI thread.
+    fn kept(root: &Path, tag: Option<&str>) -> Option<Self> {
+        let journal = crate::hostfs::read(&crate::acp::journal_found(root, tag)).ok()?;
+        let mut thread = ideae_core::acp::thread::Thread::default();
+        for op in String::from_utf8_lossy(&journal).lines().filter_map(|line| serde_json::from_str(line).ok()) {
+            thread.apply(op);
+        }
+        Some(Self::of(&thread))
+    }
+
+    /// Its context is nearly full.
+    pub fn full(&self) -> bool {
+        self.told.size > 0 && self.told.used.saturating_mul(10) >= self.told.size.saturating_mul(9)
+    }
+
+    /// In a few words, under its chat: `10k / 1M · $0.03`.
+    pub fn line(&self) -> Option<String> {
+        let u = &self.told;
+        let context = match (u.used, u.size) {
+            (0, 0) => u.session.map(|t| format!("{} tokens", tokens(t.shown()))),
+            (used, 0) => Some(tokens(used)),
+            (used, size) => Some(format!("{} / {}", tokens(used), tokens(size))),
+        };
+        let parts: Vec<String> = context.into_iter().chain(u.priced()).collect();
+        (!parts.is_empty()).then(|| parts.join(" · "))
+    }
+
+    /// Each thing it told, with its name; `agent`: who says so.
+    pub fn rows(&self, agent: &str) -> Vec<(&'static str, String)> {
+        let u = &self.told;
+        let kinds = |t: &ideae_core::acp::thread::Tokens| {
+            let mut said = format!("in {}", tokens(t.input));
+            if t.cache_read > 0 {
+                said.push_str(&format!(" · cache read {}", tokens(t.cache_read)));
+            }
+            if t.cache_write > 0 {
+                said.push_str(&format!(" · cache write {}", tokens(t.cache_write)));
+            }
+            format!("{said} · out {}", tokens(t.output))
+        };
+        let context = match (u.used, u.size) {
+            (0, 0) => None,
+            (used, 0) => Some(format!("{} tokens", tokens(used))),
+            (used, size) => Some(format!("{} of {} tokens", tokens(used), tokens(size))),
+        };
+        let cost = match u.priced() {
+            Some(cost) => Some(format!("{cost}, as {agent} estimates it")),
+            None => u.price().map(|_| format!("none told by {agent}: a free model, or a price it does not know")),
+        };
+        let used = [("In context", context), ("Last turn", u.turn.as_ref().map(kinds)), ("Session", u.session.as_ref().map(kinds)), ("Cost", cost)];
+        let used: Vec<_> = used.into_iter().filter_map(|(name, said)| Some((name, said?))).collect();
+        if used.is_empty() {
+            return used;
+        }
+        self.model.clone().filter(|m| !m.is_empty()).map(|m| ("Model", m)).into_iter().chain(used).collect()
+    }
+}
+
+/// Whose use a tooltip tells: a task's agent, by its transcript or its chat.
+#[derive(Clone)]
+pub struct Asked {
+    pub root: PathBuf,
+    pub who: Option<crate::agents::SessionRef>,
+    /// Its question's tag, none for the main agent.
+    pub tag: Option<String>,
+    pub chat: Option<WeakEntity<crate::task::ChatView>>,
+}
+
+/// What was read of it.
+enum Read {
+    Session(Usage),
+    Chat(ChatUsage),
 }
 
 /// The tooltip: reads the transcript off the UI thread.
 pub struct UsageTooltip {
-    usage: Option<Option<Usage>>,
+    usage: Option<Option<Read>>,
+    /// A chat open: told as it is now.
+    chat: Option<WeakEntity<crate::task::ChatView>>,
     /// The agent's name, and whether its adapter can tell.
     agent: String,
     tells: bool,
@@ -204,17 +293,30 @@ pub struct UsageTooltip {
 }
 
 impl UsageTooltip {
-    pub fn new(root: PathBuf, who: Option<crate::agents::SessionRef>, cx: &mut Context<Self>) -> Self {
+    pub fn new(asked: Asked, cx: &mut Context<Self>) -> Self {
+        let Asked { root, who, tag, chat } = asked;
         let agent = who.as_ref().map_or_else(|| "the agent".to_string(), |w| w.profile.name.clone());
-        let tells = who.as_ref().is_some_and(|w| w.profile.adapter().tells_usage());
+        let acp = who.as_ref().is_some_and(|w| w.profile.acp);
+        let tells = acp || who.as_ref().is_some_and(|w| w.profile.adapter().tells_usage());
+        let open = chat.is_some();
         let read = cx.spawn(async move |this, cx| {
-            let usage = cx.background_spawn(async move { who.and_then(|who| who.usage(&root)).map(|(_, usage)| usage) }).await;
+            if open {
+                return;
+            }
+            let usage = cx
+                .background_spawn(async move {
+                    if acp {
+                        return ChatUsage::kept(&root, tag.as_deref()).map(Read::Chat);
+                    }
+                    who.and_then(|who| who.usage(&root)).map(|(_, usage)| Read::Session(usage))
+                })
+                .await;
             let _ = this.update(cx, |t, cx| {
                 t.usage = Some(usage);
                 cx.notify();
             });
         });
-        Self { usage: None, agent, tells, _read: read }
+        Self { usage: None, chat, agent, tells, _read: read }
     }
 }
 
@@ -227,11 +329,26 @@ impl Render for UsageTooltip {
                 .child(div().w(px(110.)).text_color(muted).child(name.to_string()))
                 .child(value)
         };
+        let chat_rows = |told: &ChatUsage| {
+            let rows = told.rows(&self.agent);
+            if rows.is_empty() {
+                return v_flex().child(format!("{} has not told yet what it used.", self.agent));
+            }
+            v_flex()
+                .gap_0p5()
+                .children(rows.into_iter().map(|(name, said)| row(name, said)))
+                .when(told.full(), |body| {
+                    body.child(div().max_w(px(360.)).pt_1().text_color(cx.theme().warning).child("Its context is nearly full: each turn costs more, and the agent may forget the start. /compact, if it has it, sums it up; or carry the task on in a new session."))
+                })
+        };
+        let open = self.chat.as_ref().map(|chat| chat.upgrade().map(|chat| chat.read(cx).used()).unwrap_or_default());
         let body = match &self.usage {
+            _ if open.is_some() => chat_rows(&open.unwrap_or_default()),
+            Some(Some(Read::Chat(told))) => chat_rows(told),
             None => v_flex().child("Reading the session…"),
             Some(None) if !self.tells => v_flex().child(format!("{} does not tell ideae what it used.", self.agent)),
             Some(None) => v_flex().child(format!("No session of {} here yet.", self.agent)),
-            Some(Some(u)) => v_flex()
+            Some(Some(Read::Session(u))) => v_flex()
                 .gap_0p5()
                 .child(row("Model", if u.model.is_empty() { "?".into() } else { u.model.clone() }))
                 .child(row("In context", format!("{} of {} tokens{}", tokens(u.context), tokens(u.window()), if u.window_told() { "" } else { " (window guessed from the model)" })))
@@ -256,6 +373,35 @@ impl Render for UsageTooltip {
 #[cfg(test)]
 mod tests {
     use super::{last_answer, read};
+
+    /// Under a chat and in its tooltip: only what its agent told, a cost
+    /// under a cent not as none, one of nothing not as a price.
+    #[test]
+    fn what_a_chat_agent_told() {
+        use super::ChatUsage;
+        use ideae_core::acp::thread::{Tokens, Usage};
+        let of = |told: Usage| ChatUsage { model: Some("GLM 5".into()), told };
+        assert_eq!(of(Usage::default()).line(), None);
+        assert!(of(Usage::default()).rows("OC").is_empty(), "a model alone says nothing of its use");
+        let turn = Tokens { input: 19_140, output: 157, cache_read: 20_256, ..Tokens::default() };
+        let told = of(Usage { used: 9972, size: 1_048_576, amount: Some(0.0013), currency: Some("USD".into()), turn: Some(turn), session: Some(turn), ..Usage::default() });
+        assert_eq!(told.line().as_deref(), Some("10k / 1M · <$0.01"));
+        assert_eq!(
+            told.rows("OC"),
+            [
+                ("Model", "GLM 5".to_string()),
+                ("In context", "10k of 1M tokens".into()),
+                ("Last turn", "in 19k · cache read 20k · out 157".into()),
+                ("Session", "in 19k · cache read 20k · out 157".into()),
+                ("Cost", "<$0.01, as OC estimates it".into()),
+            ]
+        );
+        assert!(!told.full());
+        let free = of(Usage { used: 190_000, size: 200_000, amount: Some(0.0), ..Usage::default() });
+        assert_eq!(free.line().as_deref(), Some("190k / 200k"));
+        assert!(free.full() && free.rows("OC").iter().any(|(name, said)| *name == "Cost" && said.contains("a price it does not know")));
+        assert_eq!(of(Usage { used: 5, cost: Some("0.42 EUR".into()), ..Usage::default() }).line().as_deref(), Some("5 · 0.42 EUR"), "a journal of before");
+    }
 
     #[test]
     fn the_last_answer_is_the_agents_own_last_words() {

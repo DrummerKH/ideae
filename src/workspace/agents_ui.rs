@@ -15,6 +15,7 @@ use gpui_kit::component::{
 use gpui_kit::*;
 
 use super::Workspace;
+use crate::task::Who;
 use crate::{agents, state};
 
 /// A button with the chosen agent's name; its menu has the others.
@@ -108,6 +109,39 @@ pub fn handoff(title: &str, prompt: &str, before: &str, said: Option<&str>, base
     text
 }
 
+/// The same for a question: what was asked, and where the conversation so
+/// far is, there being no work in git to read it from.
+fn question_handoff(q: &state::QuestionState, before: &str, said: Option<&str>, conversation: Option<&str>) -> String {
+    let mut text = format!("You are taking over a question that another agent ({before}) was answering in this folder; it has stopped.\n\nThe question: {}\n", q.title);
+    if !q.prompt.trim().is_empty() {
+        let cut = if q.prompt.chars().count() >= super::questions::ASKED_KEPT { " (its start)" } else { "" };
+        text.push_str(&format!("\nAs it was asked{cut}:\n<question>\n{}\n</question>\n", q.prompt.trim()));
+    }
+    if let Some(file) = conversation {
+        text.push_str(&format!("\nThe whole conversation so far is in {file}: read what you need of it.\n"));
+    }
+    if let Some(said) = said.map(str::trim).filter(|s| !s.is_empty()) {
+        text.push_str(&format!("\nWhat {before} said last:\n<previous>\n{said}\n</previous>\n"));
+    }
+    text.push_str("\nIf it is not answered yet, answer it. If it is, say in a line or two where it stands, and wait for what you are asked next.");
+    text
+}
+
+/// A file the next agent can read a question's conversation in: the
+/// agent's own, else a chat's written out into the folder's `.ideae/in/`.
+/// Not for the UI thread.
+fn conversation_file(root: &Path, who: &agents::SessionRef, n: u32) -> Option<String> {
+    if let Some(file) = who.id.as_ref().and_then(|_| who.own_transcript(root)) {
+        return Some(file.display().to_string());
+    }
+    if !who.profile.acp {
+        return None;
+    }
+    let journal = crate::hostfs::read(&crate::acp::journal_found(root, Who::Question(n).tag().as_deref())).ok()?;
+    let text = crate::acp::told_as_text(&String::from_utf8_lossy(&journal))?;
+    crate::attach::write(root, &[crate::attach::Attachment::text(format!("question-{n}.md"), text)]).0.pop()
+}
+
 impl Workspace {
     /// The agent new tasks of a project run, by profile id: its own
     /// choice, else its space's, else the default.
@@ -133,7 +167,7 @@ impl Workspace {
     pub fn task_profile_at(&self, pi: usize, ti: usize, cx: &App) -> Option<agents::Profile> {
         let t = self.projects.get(pi)?.tasks.get(ti)?;
         if let Some(launch) = t.live.view.as_ref().and_then(|v| v.read(cx).agent.launch.clone()) {
-            return Some(launch.profile);
+            return Some(agents::as_now_marked(&t.path, launch.profile));
         }
         let last = t.sessions.last().map(|s| s.profile.clone()).unwrap_or_default();
         let project = self.projects[pi].values().agent.clone();
@@ -141,12 +175,23 @@ impl Workspace {
         agents::resolve(&all, &[&last, &t.agent], Some(&project), &default).cloned()
     }
 
-    /// Asks which agent carries the task on.
-    pub fn continue_with_dialog(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
-        let current = self.task_profile(path, cx);
+    fn open_question(&self, path: &Path, n: u32) -> Option<&state::QuestionState> {
+        self.entry(path)?.questions.iter().find(|q| q.id == n && q.closed == 0)
+    }
+
+    /// Which agent `who` of a task is now.
+    fn agent_profile(&self, path: &Path, who: Who, cx: &App) -> Option<agents::Profile> {
+        let Who::Question(n) = who else { return self.task_profile(path, cx) };
+        let launched = self.view_of(path).and_then(|v| v.read(cx).agent_of(who).and_then(|a| a.launch.as_ref().map(|l| l.profile.clone())));
+        launched.or_else(|| agents::profile_of(path, &self.open_question(path, n)?.profile))
+    }
+
+    /// Asks which agent carries the task, or one of its questions, on.
+    pub fn continue_with_dialog(&mut self, path: &Path, who: Who, window: &mut Window, cx: &mut Context<Self>) {
+        let current = self.agent_profile(path, who, cx);
         let others: Vec<agents::Profile> = state::with_settings(|s| s.agents.iter().filter(|p| Some(&p.id) != current.as_ref().map(|c| &c.id)).cloned().collect());
         // The profiles that can go on with the session itself.
-        let session = self.task_session(path, cx);
+        let session = self.agent_session(path, who, cx);
         let same: std::collections::HashSet<String> = others.iter().filter(|p| session.is_some() && current.as_ref().is_some_and(|c| agents::shares_sessions(c, p))).map(|p| p.id.clone()).collect();
         if others.is_empty() {
             return;
@@ -169,6 +214,8 @@ impl Workspace {
                             .child(h_flex().gap_2().items_center().child(div().text_sm().child(format!("{now} stops; carrying on:"))).child(picker("continue-with", chosen.clone())))
                             .child(div().text_xs().text_color(muted).child(if native {
                                 "The same agent, as a chat or in a terminal: it goes on with the same session, the whole conversation in its memory. If it cannot load it, it starts anew and is told where the work stands."
+                            } else if who != Who::Main {
+                                "The new agent starts a session of its own in the same folder. It is told the question, what the one before said last, and where to read their conversation. The question keeps its place."
                             } else {
                                 "The new agent starts a session of its own in the same worktree. It is told the task, what the one before said last, and that git log and git diff show what was done. The earlier session stays recorded with the task."
                             })),
@@ -177,46 +224,69 @@ impl Workspace {
                 .footer(h_flex().justify_end().child(Button::new("continue-with-start").primary().label("Continue").on_click(move |_, window, cx| {
                     let id = picked.borrow().clone();
                     window.close_dialog(cx);
-                    let _ = this.update(cx, |w, cx| w.continue_with(&path, &id, window, cx));
+                    let _ = this.update(cx, |w, cx| w.continue_with(&path, who, &id, window, cx));
                 })))
         });
     }
 
-    /// The session the task's agent runs, when it is known.
-    fn task_session(&self, path: &Path, cx: &App) -> Option<String> {
-        let (pi, ti) = self.find(path)?;
-        let t = &self.projects[pi].tasks[ti];
-        let launched = t.live.view.as_ref().and_then(|v| v.read(cx).agent.launch.as_ref().and_then(|l| l.session_id()));
-        launched.or_else(|| t.sessions.last().and_then(|s| s.id.clone()))
+    /// The session an agent of the task runs, when it is known.
+    fn agent_session(&self, path: &Path, who: Who, cx: &App) -> Option<String> {
+        let launched = self.view_of(path).and_then(|v| v.read(cx).agent_of(who).and_then(|a| a.launch.as_ref().and_then(|l| l.session_id())));
+        launched.or_else(|| match who {
+            Who::Main => self.entry(path)?.sessions.last().and_then(|s| s.id.clone()),
+            Who::Question(n) => self.open_question(path, n)?.session.clone(),
+        })
     }
 
-    /// Stops the task's agent and starts the profile `id` in its place,
-    /// in a new session, told where the work stands.
-    pub fn continue_with(&mut self, path: &Path, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+    /// Stops the agent `who` of a task and starts the profile `id` in its
+    /// place, in a new session, told where the work or the question stands.
+    pub fn continue_with(&mut self, path: &Path, who: Who, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(profile) = agents::profile_of(path, id) else { return };
-        let before = self.task_profile(path, cx);
+        // On a host not connected yet: nothing is changed before its agent can start.
+        if self.view_of(path).is_none() && self.waits_for_host(path, window, cx) {
+            window.push_notification(Notification::info("Its host is being connected: choose the agent again once it is.".to_string()), cx);
+            return;
+        }
+        let before = self.agent_profile(path, who, cx);
+        let session = self.agent_session(path, who, cx);
         // The same agent's session, gone on with rather than told about.
-        let resume = self.task_session(path, cx).filter(|_| before.as_ref().is_some_and(|b| agents::shares_sessions(b, &profile)));
-        let Some((pi, ti)) = self.find(path) else { return };
-        let t = &self.projects[pi].tasks[ti];
+        let resume = session.clone().filter(|_| before.as_ref().is_some_and(|b| agents::shares_sessions(b, &profile)));
+        let Some(t) = self.entry(path) else { return };
+        let question = match who {
+            Who::Main => None,
+            Who::Question(n) => match self.open_question(path, n) {
+                Some(q) => Some(q.clone()),
+                None => return,
+            },
+        };
         let (title, prompt, base) = (t.label(), t.prompt.clone(), Some(t.base.clone()).filter(|b| !b.is_empty()));
-        let said = t.live.view.as_ref().and_then(|v| v.read(cx).agent.said.as_ref().map(|s| s.whole.to_string()));
-        let who = t.session_ref();
-        let unasked = !t.group.is_empty();
+        let said = t.live.view.as_ref().and_then(|v| v.read(cx).agent_of(who)?.said.as_ref().map(|s| s.whole.to_string()));
+        let from = match who {
+            Who::Main => t.session_ref(),
+            Who::Question(_) => before.clone().map(|profile| agents::SessionRef { profile, id: session }),
+        };
+        let unasked = question.is_none() && !t.group.is_empty();
         let before_name = before.map_or_else(|| "another agent".to_string(), |p| p.name);
         let root = path.to_path_buf();
         cx.spawn_in(window, async move |this, cx| {
-            // Its last words: as heard, else from its session's file.
-            let said = match said {
-                Some(said) => Some(said),
-                None => {
-                    let root = root.clone();
-                    cx.background_spawn(async move { who.and_then(|who| who.last_answer(&root)) }).await
-                }
+            let text = {
+                let root = root.clone();
+                cx.background_spawn(async move {
+                    // Its last words: as heard, else from its session's file.
+                    // A question's only by its id: the latest in the folder is another's.
+                    let said = said.or_else(|| from.as_ref().filter(|from| question.is_none() || from.id.is_some()).and_then(|from| from.last_answer(&root)));
+                    match &question {
+                        Some(q) => {
+                            let said = said.or_else(|| Some(q.answer.clone()));
+                            let file = from.as_ref().and_then(|from| conversation_file(&root, from, q.id));
+                            question_handoff(q, &before_name, said.as_deref(), file.as_deref())
+                        }
+                        None => handoff(&title, &prompt, &before_name, said.as_deref(), base.as_deref()),
+                    }
+                })
+                .await
             };
             let _ = this.update_in(cx, |this, window, cx| {
-                let text = handoff(&title, &prompt, &before_name, said.as_deref(), base.as_deref());
-                let Some(entry) = this.find(&root).map(|(pi, ti)| &mut this.projects[pi].tasks[ti]) else { return };
                 let (session, start) = match resume.clone() {
                     Some(id) => (Some(id.clone()), agents::Start::Resume(id)),
                     None => {
@@ -224,39 +294,67 @@ impl Workspace {
                         (session.clone(), agents::Start::New(session))
                     }
                 };
-                entry.sessions.push(state::AgentSession { profile: profile.id.clone(), id: session.clone(), started: state::now() });
-                let launch = agents::Launch { unasked, ..agents::Launch::new(profile.clone(), start, crate::hosts::split(&root).map(|(host, _)| host)) };
-                let view = match entry.live.view.clone() {
-                    Some(view) => view,
-                    None => {
-                        // Not running: it starts with the new agent, in a new
-                        // session or (not fresh) going on with the last.
-                        entry.fresh = resume.is_none();
-                        match this.load(&root, window, cx) {
-                            Some(view) => view,
-                            None => return,
-                        }
-                    }
-                };
-                let fresh = view.read(cx).agent.launch.as_ref() != Some(&launch);
-                // Told once it is there: a new agent starts after the old one's conversation is gone.
                 let resumed = resume.is_some();
+                let launch = agents::Launch { unasked, aside: who != Who::Main, ..agents::Launch::new(profile.clone(), start, crate::hosts::split(&root).map(|(host, _)| host)) };
+                let Some(view) = (match who {
+                    Who::Main => this.hand_task(&root, &profile, session, resumed, window, cx),
+                    Who::Question(n) => this.hand_question(&root, n, &launch, session, window, cx),
+                }) else {
+                    return;
+                };
+                // A task loaded just now starts with it already; a question of one may still run its agent of before in the daemon.
+                let fresh = who != Who::Main || view.read(cx).agent.launch.as_ref() != Some(&launch);
+                // Told once it is there: a new agent starts after the old one's conversation is gone.
                 let tell: crate::task::Then = Box::new(move |t, window, cx| match resumed {
                     // Its own session: it knows; a chat that cannot load it is told.
-                    true => t.otherwise_tell(text, cx),
-                    false => t.queue_prompt(text, true, window, cx),
+                    true => t.otherwise_tell(who, text, cx),
+                    false => t.queue_prompt_to(who, text, true, window, cx),
                 });
                 view.update(cx, |t, cx| match fresh {
-                    true => t.switch_agent(launch, tell, window, cx),
+                    true => t.switch_agent(who, launch, tell, window, cx),
                     false => tell(t, window, cx),
                 });
-                this.switch(&root, window, cx);
+                if who == Who::Main {
+                    this.switch(&root, window, cx);
+                }
+                this.save_later(cx);
+                let what = if who == Who::Main { "task" } else { "question" };
                 let how = if resumed { " in the same session" } else { "" };
-                window.push_notification(Notification::info(format!("{} carries the task on{how}.", profile.name)), cx);
+                window.push_notification(Notification::info(format!("{} carries the {what} on{how}.", profile.name)), cx);
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    /// The task's agent recorded as `profile`'s from now on; its view, loaded if it did not run.
+    fn hand_task(&mut self, root: &Path, profile: &agents::Profile, session: Option<String>, resumed: bool, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<crate::task::TaskView>> {
+        let entry = self.entry_mut(root)?;
+        entry.sessions.push(state::AgentSession { profile: profile.id.clone(), id: session, started: state::now() });
+        if let Some(view) = entry.live.view.clone() {
+            return Some(view);
+        }
+        // Not running: it starts with the new agent, in a new
+        // session or (not fresh) going on with the last.
+        entry.fresh = !resumed;
+        self.load(root, window, cx)
+    }
+
+    /// The question's agent recorded as `profile`'s from now on; its task's view, in view with it.
+    fn hand_question(&mut self, root: &Path, n: u32, launch: &agents::Launch, session: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<crate::task::TaskView>> {
+        // In view first: nothing is recorded where no agent can start.
+        self.switch_for_tab(root, window, cx);
+        let view = self.view_of(root)?;
+        // Closed meanwhile: left so.
+        let q = self.entry_mut(root)?.questions.iter_mut().find(|q| q.id == n && q.closed == 0)?;
+        q.profile = launch.profile.id.clone();
+        ideae_core::store::records::set_question_session(q, session);
+        (q.asleep, q.unread, q.opened) = (false, false, state::now());
+        let title = q.title.clone();
+        self.asides.question_usage.remove(&(root.to_path_buf(), n));
+        // Not there when its agent's profile was removed.
+        view.update(cx, |t, _| t.add_question(n, title.into(), launch.clone()));
+        Some(view)
     }
 }
 

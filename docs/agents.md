@@ -57,7 +57,8 @@ task can have its own, next to its own line of the prompt.
 With more than one profile, a task's row and its agent tab show the agent's
 letter (C, X, O, or the first letter of the profile's name). A profile can
 have a mark of its own instead (a letter or a few: W, Me) and a faint color
-(the profile editor's Mark; a click on it changes the color), so two
+(the profile editor's Mark; a click on it changes the color, shown at once
+on agents that run too), so two
 accounts of one agent tell apart at a glance.
 
 ## Sessions
@@ -88,6 +89,11 @@ stops the task's agent and starts another in the same worktree, in a new
 session. It is first told the task, what the agent before it said last, and
 that `git log` and `git diff` show what was done. The earlier session stays
 recorded with the task.
+
+A question has it too, in its row's menu: its agent stops, the other starts
+in the same tab. It is told what was asked, what was said last, and the file
+the conversation so far is in (the agent's own; a chat's is written to
+`.ideae/in/`). A closed question is asked again first.
 
 An archived task keeps its sessions' files (Claude Code's transcript and its
 subagents', Codex's rollout); a restore puts them back for the new worktree
@@ -250,10 +256,23 @@ context nearly full shows in the warning's color. An agent left running
 through an update of the app may not answer what came with it: the chat
 says so, with a Restart.
 
+**What it used.** Under the chat: the tokens in its context, how many fit,
+and what the session cost (`10k / 1M · $0.03`; under a cent it is
+`<$0.01`). The pointer over it, or over the agent's tab, tells the rest: the
+model, the last turn's and the session's tokens, those of the cache apart,
+the cost as the agent estimates it. What an agent does not tell is not
+there; a cost of $0 is a free model or a price the agent does not know, so
+no price is shown. A turn cut short (the model's limit of tokens or of
+requests, a refusal) says so in the chat. Insights counts chat agents'
+tokens by day and model too, where the agent keeps no transcript that is
+read already.
+
 **Cost.** A chat profile can have a **daily limit** in dollars: once its
 sessions cost that much today (UTC), as the agent reports its cost
 (Claude Code's adapter does), the turn stops and no prompt is sent until
-the limit is raised or the day ends. It is counted in `spend.json` next to
+the limit is raised or the day ends. An agent that tells its cost only as
+its turn ends is stopped after that turn, not in it; one that tells none, $0
+or another currency is not stopped at all, and its chat says so. It is counted in `spend.json` next to
 the state, by what each session grew, so a run with no window open counts.
 
 **When it goes wrong.** An agent that ends in the middle of its turn is

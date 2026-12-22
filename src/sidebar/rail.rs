@@ -575,10 +575,7 @@ impl Workspace {
                         row.on_hover(cx.listener(move |this, on: &bool, _, cx| this.hover_answer(&path, n, *on, cx)))
                     })
                     .on_click(cx.listener(move |this, _, window, cx| this.show_question(&path, n, window, cx)))
-                    .context_menu({
-                        let (title, answer) = (q.title.clone(), q.answer.clone());
-                        move |menu, _, _| menu.item(crate::copying::item("Copy title", title.clone())).when(!answer.is_empty(), |menu| menu.item(crate::copying::item("Copy answer", answer.clone())))
-                    }),
+                    .context_menu(self.question_menu(&t.path, q, cx)),
             );
         }
         rail

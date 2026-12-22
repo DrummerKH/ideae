@@ -18,7 +18,7 @@ fn cards_and_charts_are_drawn_and_a_card_hides(cx: &mut gpui_kit::TestAppContext
     let dir = std::env::temp_dir().join(format!("ideae-insights-tab-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let index = tokens::Index::default();
-    let charts = tokens::charts(&index, |_| tokens::Billing::Tokens, &[(20_000, "Gemini".into(), 1.5)], 20_001, 7);
+    let charts = tokens::charts(&index, |_| tokens::Billing::Tokens, &[(20_000, "Gemini".into(), 1.5)], &[], 20_001, 7);
     let read = Read {
         cards: vec![
             Card { finding: finding("skill:x", vec![Action::Rule { text: "Load the skill".into() }, Action::Task { title: "t".into(), prompt: "p".into() }], true), cost: Default::default(), tasks: Vec::new() },
@@ -124,7 +124,7 @@ fn read_again_is_clicked_in_a_real_window(cx: &mut gpui_kit::TestAppContext) {
 fn the_page_scrolls(cx: &mut gpui_kit::TestAppContext) {
     use gpui_kit::{ScrollDelta, point, px};
     cx.update(gpui_kit::init);
-    let charts = tokens::charts(&tokens::Index::default(), |_| tokens::Billing::Tokens, &[], 20_001, 7);
+    let charts = tokens::charts(&tokens::Index::default(), |_| tokens::Billing::Tokens, &[], &[], 20_001, 7);
     let cards = (0..20).map(|n| Card { finding: finding(&format!("k{n}"), vec![Action::Rule { text: "A rule".into() }], false), cost: Default::default(), tasks: Vec::new() }).collect();
     let read = Read { cards, sessions: 3, lost: Default::default(), charts, remote: false };
     let window = cx.add_window(|_, _| InsightsView::new(PathBuf::from("/w/app"), "app".into(), WeakEntity::new_invalid()));

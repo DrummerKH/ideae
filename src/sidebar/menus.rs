@@ -206,7 +206,7 @@ impl Workspace {
             })
             .when(can_continue, |m| {
                 m.when(main, |m| m.separator()).item(PopupMenuItem::new("Continue with another agent…").icon(menu_icon("bot")).on_click(move |_, window, cx| {
-                    let _ = g.update(cx, |w, cx| w.continue_with_dialog(&pg, window, cx));
+                    let _ = g.update(cx, |w, cx| w.continue_with_dialog(&pg, crate::task::Who::Main, window, cx));
                 }))
             })
             .when(can(T::Pause) || can(T::Archive) || can(T::RemoveSide), |m| m.separator())
@@ -221,6 +221,26 @@ impl Workspace {
             })
         };
         menu
+    }
+
+    /// What a right click on a question offers: the same from its row in the list and from the rail.
+    pub(super) fn question_menu(&self, path: &std::path::Path, q: &crate::state::QuestionState, cx: &mut Context<Self>) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
+        let (n, title, answer, path, this) = (q.id, q.title.clone(), q.answer.clone(), path.to_path_buf(), cx.weak_entity());
+        // Closed, it has no agent to change until it is asked again.
+        let can_continue = q.closed == 0 && crate::state::with_settings(|s| s.several_agents());
+        move |menu, _, _| {
+            let (note_w, note_p, go_w, go_p) = (this.clone(), path.clone(), this.clone(), path.clone());
+            menu.item(PopupMenuItem::new("Note…").icon(menu_icon("notepad-text")).on_click(move |_, window, cx| {
+                let _ = note_w.update(cx, |w, cx| w.question_memo_dialog(&note_p, n, window, cx));
+            }))
+            .item(crate::copying::item("Copy title", title.clone()))
+            .when(!answer.is_empty(), |menu| menu.item(crate::copying::item("Copy answer", answer.clone())))
+            .when(can_continue, |menu| {
+                menu.separator().item(PopupMenuItem::new("Continue with another agent…").icon(menu_icon("bot")).on_click(move |_, window, cx| {
+                    let _ = go_w.update(cx, |w, cx| w.continue_with_dialog(&go_p, crate::task::Who::Question(n), window, cx));
+                }))
+            })
+        }
     }
 }
 

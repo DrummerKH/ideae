@@ -78,6 +78,8 @@ pub struct ChildRow {
     pub by_token: bool,
     /// What its agent says it cost (OpenCode), USD.
     pub usd: f64,
+    /// Tokens in its context, and how many fit, where its agent says.
+    pub context: Option<(u64, u64)>,
 }
 
 impl ChildRow {
@@ -86,7 +88,7 @@ impl ChildRow {
     }
 
     fn of(who: Who, child: Child, state: ChildState) -> Self {
-        ChildRow { who, child, state, doing: None, said: None, ended: 0, files: Vec::new(), spent: BTreeMap::new(), by_token: false, usd: 0. }
+        ChildRow { who, child, state, doing: None, said: None, ended: 0, files: Vec::new(), spent: BTreeMap::new(), by_token: false, usd: 0., context: None }
     }
 
     /// A subagent known by its files alone (its worktree's): ended when
@@ -111,8 +113,8 @@ impl ChildRow {
     /// What it cost: money when its agent is paid by the token (as the
     /// list prices say), else the tokens it used. None before any.
     pub fn cost(&self) -> Option<String> {
-        if self.usd >= 0.005 {
-            return Some(format!("${:.2}", self.usd));
+        if self.usd > 0. {
+            return Some(ideae_core::acp::money(self.usd, "USD"));
         }
         if self.spent.is_empty() {
             return None;
@@ -120,7 +122,7 @@ impl ChildRow {
         if self.by_token {
             let usd: Option<f64> = self.spent.iter().map(|(model, s)| crate::insights::tokens::estimate(model, s)).sum();
             if let Some(usd) = usd {
-                return Some(if usd < 0.01 { "<$0.01".to_string() } else { format!("${usd:.2}") });
+                return Some(ideae_core::acp::money(usd, "USD"));
             }
         }
         let n: u64 = self.spent.values().map(|s| s.shown()).sum();
@@ -128,6 +130,15 @@ impl ChildRow {
             0..1000 => format!("{n} tokens"),
             1000..1_000_000 => format!("{}k tokens", n / 1000),
             _ => format!("{:.1}M tokens", n as f64 / 1e6),
+        })
+    }
+
+    /// How full its context is: `10k of 200k in context`.
+    pub fn in_context(&self) -> Option<String> {
+        let (used, size) = self.context?;
+        Some(match size {
+            0 => format!("{} in context", crate::usage::tokens(used)),
+            size => format!("{} of {} in context", crate::usage::tokens(used), crate::usage::tokens(size)),
         })
     }
 
@@ -471,6 +482,7 @@ impl Workspace {
             row.files.clone_from(&reader.files);
             row.spent.clone_from(&reader.spent);
             row.usd = reader.usd;
+            row.context = reader.context;
             if row.state == ChildState::Running && row.doing.is_none() {
                 row.doing.clone_from(&reader.doing);
             }

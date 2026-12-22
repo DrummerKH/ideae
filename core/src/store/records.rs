@@ -87,7 +87,7 @@ pub struct QuestionState {
     pub profile: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
-    /// Its sessions before that one (its agent cleared), the oldest first,
+    /// Its sessions before that one (its agent cleared, another agent's), the oldest first,
     /// the latest [`SESSIONS_KEPT`]: what Insights reads of it too.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub before: Vec<String>,
@@ -153,15 +153,23 @@ pub fn learn_session(sessions: &mut Vec<AgentSession>, id: &str, now: u64) -> bo
 
 /// The same for a question, whose sessions before its own are ids alone.
 pub fn learn_question_session(q: &mut QuestionState, id: &str) -> bool {
-    match q.session.replace(id.to_string()) {
-        Some(was) if was == id => false,
-        Some(was) => {
-            q.before.push(was);
-            let over = q.before.len().saturating_sub(SESSIONS_KEPT);
-            q.before.drain(..over);
-            true
-        }
-        None => true,
+    if q.session.as_deref() == Some(id) {
+        return false;
+    }
+    set_question_session(q, Some(id.to_string()));
+    true
+}
+
+/// `session` as the one the question's agent runs now (none: not known
+/// yet), the one before kept among those of before.
+pub fn set_question_session(q: &mut QuestionState, session: Option<String>) {
+    if q.session == session {
+        return;
+    }
+    if let Some(was) = std::mem::replace(&mut q.session, session) {
+        q.before.push(was);
+        let over = q.before.len().saturating_sub(SESSIONS_KEPT);
+        q.before.drain(..over);
     }
 }
 
@@ -185,6 +193,10 @@ fn a_session_after_another_is_kept_beside_it() {
     assert!(learn_question_session(&mut q, "q1") && q.before.is_empty());
     assert!(learn_question_session(&mut q, "q2") && !learn_question_session(&mut q, "q2"));
     assert_eq!((q.session.as_deref(), q.before.as_slice()), (Some("q2"), ["q1".to_string()].as_slice()));
+    // Handed to an agent whose session is not known yet.
+    set_question_session(&mut q, None);
+    assert_eq!((q.session.as_deref(), q.before.len()), (None, 2));
+    assert!(learn_question_session(&mut q, "q3") && q.before.len() == 2);
 }
 
 /// A session of an agent in a task.

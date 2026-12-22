@@ -403,6 +403,9 @@ pub fn runs_a_shell(_: u32) -> bool {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub use ideae_core::procs::name;
+pub use ideae_core::procs::table::clock;
+#[cfg(unix)]
+use ideae_core::procs::table::started;
 
 #[cfg(unix)]
 pub fn sid(pid: i32) -> i32 {
@@ -595,21 +598,52 @@ pub fn task_processes(_: Option<&str>, _: &str) -> Vec<i32> {
     Vec::new()
 }
 
+/// Of `all`, what ran at `since` and what that started: into `strays` too.
+#[cfg(unix)]
+fn old_or_theirs(all: &mut Vec<i32>, strays: &mut std::collections::HashSet<i32>, since: u64) {
+    // By turns: a child may come before its parent.
+    loop {
+        let found: Vec<i32> = all.iter().copied().filter(|p| !strays.contains(p) && (started(*p).is_none_or(|at| at <= since) || ppid(*p).is_some_and(|parent| strays.contains(&parent)))).collect();
+        if found.is_empty() {
+            break;
+        }
+        strays.extend(found);
+    }
+    all.retain(|p| strays.contains(p));
+}
+
+/// [`task_processes`] of the agents that ran at `since`: looked for while
+/// they still do, so what they start meanwhile is known as theirs.
+pub fn task_processes_since(task: Option<&str>, socket: &str, since: u64) -> Vec<i32> {
+    #[allow(unused_mut)]
+    let mut all = task_processes(task, socket);
+    #[cfg(unix)]
+    old_or_theirs(&mut all, &mut Default::default(), since);
+    #[cfg(not(unix))]
+    let _ = since;
+    all
+}
+
 /// Ends what a task started that left its terminals' sessions, such as a
 /// shell an agent runs in the background with a session of its own.
 /// `seen` is what [`task_processes`] found before the task's terminals
 /// were ended: once its parent is gone, a process that shows no
-/// environment is nobody's any more.
+/// environment is nobody's any more, so it holds strays alone
+/// ([`old_or_theirs`]). What started after `since` ([`clock`]) is no
+/// stray, unless one of them started it: a task paused may have a new
+/// agent while this still looks.
 #[cfg(unix)]
-pub fn end_task_strays(task: Option<&str>, socket: &str, seen: Vec<i32>) {
+pub fn end_task_strays(task: Option<&str>, socket: &str, seen: Vec<i32>, since: u64) {
+    let mut strays: std::collections::HashSet<i32> = seen.iter().copied().collect();
     // Not root's `login`, which ends with its terminal.
     let ours = |pid: &i32| !protected(*pid) && running(*pid) && unsafe { libc::kill(*pid, 0) } == 0;
-    let alive = || {
+    let mut alive = || {
         let mut all = task_processes(task, socket);
         all.extend(&seen);
         all.sort();
         all.dedup();
         all.retain(ours);
+        old_or_theirs(&mut all, &mut strays, since);
         all
     };
     for (signal, grace) in [(libc::SIGTERM, 500), (libc::SIGKILL, 0)] {
@@ -630,7 +664,7 @@ pub fn end_task_strays(task: Option<&str>, socket: &str, seen: Vec<i32>) {
 
 /// On Windows a terminal's tree is in a job that dies with it.
 #[cfg(not(unix))]
-pub fn end_task_strays(_: Option<&str>, _: &str, _: Vec<i32>) {}
+pub fn end_task_strays(_: Option<&str>, _: &str, _: Vec<i32>, _: u64) {}
 
 /// Once everything is saved and ended at quit: what is left of the process
 /// (the window's teardown, a driver's at exit) has a few seconds, then the

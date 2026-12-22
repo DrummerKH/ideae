@@ -79,6 +79,50 @@ pub fn stat(_pid: i32) -> Option<Stat> {
     None
 }
 
+/// The time now, as [`started`] tells it.
+#[cfg(target_os = "linux")]
+pub fn clock() -> u64 {
+    let mut now: libc::timespec = unsafe { std::mem::zeroed() };
+    // SAFETY: clock_gettime writes the time into `now`; sysconf only reads.
+    let hz = unsafe {
+        libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut now);
+        libc::sysconf(libc::_SC_CLK_TCK)
+    };
+    let hz = hz.max(1) as u64;
+    now.tv_sec as u64 * hz + now.tv_nsec as u64 * hz / 1_000_000_000
+}
+
+/// When a process started, by a clock of the system's own ([`clock`]).
+#[cfg(target_os = "linux")]
+pub fn started(pid: i32) -> Option<u64> {
+    stat(pid).map(|s| s.start)
+}
+
+#[cfg(target_os = "macos")]
+pub fn clock() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_micros() as u64)
+}
+
+/// Told of the user's own processes only.
+#[cfg(target_os = "macos")]
+pub fn started(pid: i32) -> Option<u64> {
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+    // SAFETY: proc_pidinfo writes at most `size` bytes into `info`.
+    let got = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, (&raw mut info).cast(), size) };
+    (got == size).then(|| info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub fn clock() -> u64 {
+    0
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub fn started(_pid: i32) -> Option<u64> {
+    None
+}
+
 /// Every process there is.
 #[cfg(target_os = "linux")]
 pub fn all_pids() -> Vec<i32> {

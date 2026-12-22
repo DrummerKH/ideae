@@ -18,7 +18,7 @@ use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 const CLOSED_MOST: usize = 100;
 /// Characters of what a question was asked kept with it, to find it by: a
 /// letter's start, its sender and subject.
-const ASKED_KEPT: usize = 2_000;
+pub(super) const ASKED_KEPT: usize = 2_000;
 
 /// Closed questions are kept as long as archived tasks (`archive_keep_days`,
 /// 0 for always), and the latest [`CLOSED_MOST`] of them at most.

@@ -41,6 +41,7 @@ impl ChildView {
             row.files = std::mem::take(&mut self.row.files);
             row.spent = std::mem::take(&mut self.row.spent);
             row.usd = self.row.usd;
+            row.context = self.row.context;
         }
         self.row = row;
         if moved {
@@ -70,16 +71,17 @@ impl ChildView {
                 reader = back;
                 quiet = if ops.is_empty() { quiet.saturating_add(1) } else { 0 };
                 let (model, hidden) = (reader.model.clone(), reader.hidden_thinking);
-                let (files, spent, usd) = (reader.files.clone(), reader.spent.clone(), reader.usd);
+                let (files, spent, usd, context) = (reader.files.clone(), reader.spent.clone(), reader.usd, reader.context);
                 let gone = this
                     .update(cx, |this, cx| {
-                        if !ops.is_empty() || this.model != model || this.hidden_thinking != hidden {
+                        if !ops.is_empty() || this.model != model || this.row.usd != usd || this.row.context != context || this.row.spent != spent || this.hidden_thinking != hidden {
                             this.model = model;
                             this.hidden_thinking = hidden;
                             // Read here as it grows: newer than its task's last look.
                             this.row.files = files;
                             this.row.spent = spent;
                             this.row.usd = usd;
+                            this.row.context = context;
                             this.chat.update(cx, |c, cx| c.read(ops, cx));
                             cx.notify();
                         }
@@ -112,7 +114,7 @@ impl Render for ChildView {
             ChildState::Interrupted => ("Ended with its agent", theme.warning),
         };
         let model = self.model.clone().or_else(|| row.child.model.clone());
-        let facts: Vec<String> = [row.child.kind.clone().filter(|kind| *kind != row.title()), model, Some(row.took()), row.cost()].into_iter().flatten().collect();
+        let facts: Vec<String> = [row.child.kind.clone().filter(|kind| *kind != row.title()), model, Some(row.took()), row.in_context(), row.cost()].into_iter().flatten().collect();
         let files = row.files.clone();
         let root = self.root.clone();
         let task = self.task.clone();

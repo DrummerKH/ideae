@@ -57,11 +57,35 @@ impl Workspace {
         (hook_tx, hook_rx, bridge, hook_socket)
     }
 
+    /// The last word of an agent no longer there (another took its place, it
+    /// was cleared): not the state of the one that runs, nor its session.
+    pub(super) fn of_a_session_before(&self, event: &agent::HookEvent) -> bool {
+        if matches!(event.event.as_str(), "SessionStart" | "UserPromptSubmit") {
+            return false;
+        }
+        let Some(id) = event.session.as_deref().filter(|id| !id.is_empty()) else { return false };
+        let Some(entry) = self.entry(&event.task) else { return false };
+        match crate::task::Who::of_tag(event.agent.as_deref()) {
+            crate::task::Who::Main => entry.sessions.split_last().is_some_and(|(now, before)| {
+                // Gone back to in the same agent: one that tells only its turns' ends (Codex) says so with them.
+                let ended = |s: &state::AgentSession| s.id.as_deref() == Some(id) && (event.event == "SessionEnd" || s.profile != now.profile);
+                now.id.as_deref() != Some(id) && before.iter().any(ended)
+            }),
+            crate::task::Who::Question(n) => entry.questions.iter().find(|q| q.id == n).is_some_and(|q| {
+                let ends_only = event.event == "Stop" && crate::agents::profile_of(&entry.path, &q.profile).is_some_and(|p| p.kind == crate::agents::Kind::Codex);
+                !ends_only && q.session.as_deref() != Some(id) && q.before.iter().any(|s| s == id)
+            }),
+        }
+    }
+
     pub(super) fn on_hook(&mut self, event: agent::HookEvent, window: &mut Window, cx: &mut Context<Self>) {
         if event.sub.child.is_some() {
             return self.subagent_heard(event, window, cx);
         }
         if self.children_see(&event, cx) {
+            return;
+        }
+        if self.of_a_session_before(&event) {
             return;
         }
         // A turn begins: an agent that tells nothing of its subagents is watched for them.

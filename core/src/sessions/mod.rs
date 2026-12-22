@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use crate::jsonl::Line;
 
 /// Bumped when what is read changes: an index of before is read again.
-const VERSION: u32 = 8;
+const VERSION: u32 = 9;
 /// A result this long is one an agent should not have asked for whole.
 const BIG: usize = 50_000;
 /// The same call this many times in a row: going round.
@@ -781,7 +781,7 @@ pub struct Reading {
     pub open: BTreeMap<String, Open>,
     /// Claude Code: the answer whose usage was counted last.
     pub answer: crate::transcript::ByMessage,
-    /// Codex: the totals its last count said.
+    /// Codex, a chat: the totals its last count said.
     pub totals: Tokens,
     /// A chat: how many entries its thread has, the tool calls among them
     /// counted already, and the prompt still being written.

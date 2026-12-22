@@ -107,6 +107,8 @@ pub struct Reader {
     pub spent: BTreeMap<String, Spent>,
     /// What it cost as its agent counts it, where it does (OpenCode), USD.
     pub usd: f64,
+    /// Tokens in its context now, and how many fit, where it says (ACP).
+    pub context: Option<(u64, u64)>,
     /// Its turn over (true) or under way (false), where its transcript says.
     pub over: Option<bool>,
     /// Claude Code: the answer whose usage was counted last.

@@ -791,7 +791,7 @@ pub fn remove_task_worktree(repo: &Path, path: &Path, branch: &str, unlock: bool
     };
     // A chat agent's conversation goes with its task (an archive keeps its copy).
     // A remote task's on its host; under its name of before too.
-    let (files, threads) = crate::acp::journal_files(path);
+    let (files, threads) = crate::acp::journal_files(path, None);
     for file in files {
         let _ = crate::hostfs::remove_all(&file);
     }

@@ -34,9 +34,10 @@ pub fn carry_journal(old: &std::path::Path, new: &std::path::Path, repo: &std::p
     checkpoint::rename_thread(repo, &checkpoint::thread_name(Some(old)), &checkpoint::thread_name(Some(new)));
 }
 
-/// What a cost said in USD is (`$0.42`).
-pub fn usd(cost: &str) -> Option<f64> {
-    cost.trim().strip_prefix('$')?.parse().ok()
+/// A sum of money in words: `$0.42`, `<$0.01`, `0.42 EUR`.
+pub fn money(amount: f64, currency: &str) -> String {
+    let (less, shown) = if amount > 0. && amount < 0.01 { ("<", 0.01) } else { ("", amount) };
+    if currency == "USD" { format!("{less}${shown:.2}") } else { format!("{less}{shown:.2} {currency}") }
 }
 
 #[cfg(all(test, unix))]

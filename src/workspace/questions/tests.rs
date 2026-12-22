@@ -45,7 +45,11 @@ fn a_question_beside_the_main_thread(cx: &mut gpui_kit::TestAppContext) {
     let mut settings = state::Settings { notifications: false, pr_status: false, ..Default::default() };
     let mut profile = Profile { command: claude.display().to_string(), ..Profile::claude_code() };
     profile.env.insert("CLAUDE_CONFIG_DIR".into(), config.display().to_string());
-    settings.agents = vec![profile];
+    // Another agent, to carry a question on: what it is told.
+    let other = dir.join("bin").join("other");
+    crate::testing::script(&other, "#!/bin/sh\nfor i in 1 2 3 4 5; do echo working; sleep 0.2; done\nexec cat > \"$PWD/.told-$IDEAE_AGENT\"\n");
+    let other = Profile { id: "other".into(), name: "Other".into(), kind: crate::agents::Kind::Generic, command: other.display().to_string(), ..Default::default() };
+    settings.agents = vec![profile, other];
     state::set_settings(settings);
     cx.update(|cx| {
         gpui_kit::init(cx);
@@ -361,6 +365,46 @@ fn a_question_beside_the_main_thread(cx: &mut gpui_kit::TestAppContext) {
     assert!(resumed.contains(&format!("--resume {second}")) && !resumed.contains("--append-system-prompt"), "its session, free to change files: {resumed}");
     let carried = config.join("projects").join(crate::agents::claude::project_dir(&task)).join(format!("{second}.jsonl"));
     assert!(carried.is_file(), "its conversation where Claude Code looks for the worktree");
+
+    // A third, carried on by another agent: told what was asked, where the
+    // conversation is and what was said last; the main thread left alone.
+    step(cx, &mut |w, window, cx| w.ask(0, "Who reads f.txt?\nLook in every folder.".into(), "claude".into(), None, None, false, window, cx));
+    wait(cx, "the third question's agent", &mut |_| !args("q-3").is_empty());
+    let third = workspace.update(cx, |w, _| main_entry(w).questions.iter().find(|q| q.id == 3).and_then(|q| q.session.clone()).expect("its id"));
+    std::fs::write(transcripts.join(format!("{third}.jsonl")), "{}\n").unwrap();
+    step(cx, &mut |w, window, cx| {
+        w.on_hook(hook("UserPromptSubmit", Some("q-3")), window, cx);
+        w.on_hook(HookEvent { said: Some("Nobody so far.".into()), ..hook("Stop", Some("q-3")) }, window, cx);
+    });
+    let main_sessions = workspace.update(cx, |w, _| main_entry(w).sessions.clone());
+    step(cx, &mut |w, window, cx| w.continue_with(&repo, Who::Question(3), "other", window, cx));
+    wait(cx, "the handoff to reach the question's new agent", &mut |_| {
+        std::fs::read_to_string(repo.join(".told-q-3")).is_ok_and(|told| told.contains("Look in every folder.") && told.contains(&format!("{third}.jsonl")) && told.contains("Nobody so far."))
+    });
+    step(cx, &mut |w, window, cx| {
+        // The last word of the one before, come late: not the new one's.
+        w.on_hook(HookEvent { session: Some(third.clone()), ..hook("SessionEnd", Some("q-3")) }, window, cx);
+        let t = main_entry(w);
+        let q = t.questions.iter().find(|q| q.id == 3).unwrap();
+        assert_eq!((q.profile.as_str(), q.session.as_deref(), q.before.as_slice()), ("other", None, [third.clone()].as_slice()));
+        assert_eq!(t.sessions, main_sessions);
+        let view = t.live.view.as_ref().unwrap().read(cx);
+        let agent = view.agent_of(Who::Question(3)).unwrap();
+        assert!(agent.status != AgentStatus::Exited && agent.launch.as_ref().is_some_and(|l| l.aside && l.profile.id == "other"));
+        assert_eq!(view.agent_tabs().iter().filter(|(who, _)| *who == Who::Question(3)).count(), 1, "in the tab it had");
+    });
+    // One whose agent's profile is gone has no place in the view: it gets one.
+    step(cx, &mut |w, window, cx| {
+        let lost = state::QuestionState { id: 9, title: "Lost".into(), profile: "removed".into(), created: 1, active: 1, ..Default::default() };
+        w.entry_mut(&path).unwrap().questions.push(lost);
+        w.continue_with(&path, Who::Question(9), "other", window, cx);
+    });
+    wait(cx, "the lost question's agent", &mut |cx| {
+        workspace.update(cx, |w, cx| {
+            let view = main_entry(w).live.view.as_ref().unwrap().read(cx);
+            view.agent_tabs().iter().any(|(who, _)| *who == Who::Question(9)) && view.agent_of(Who::Question(9)).unwrap().launch.as_ref().is_some_and(|l| l.profile.id == "other")
+        })
+    });
 
     step(cx, &mut |w, _, cx| {
         for view in w.views() {

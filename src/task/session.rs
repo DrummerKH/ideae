@@ -340,18 +340,19 @@ impl TaskView {
             }
             return;
         };
+        let since = crate::procs::clock();
         // What the terminals started is told by them, so it is looked for
         // before they go; all of /proc is read for it, off the UI thread.
         // The terminals are held here: the task may be dropped meanwhile.
         cx.spawn(async move |_, cx| {
             let (look_task, look_socket) = (task.clone(), socket.clone());
-            let seen = cx.background_spawn(async move { crate::procs::task_processes(Some(&look_task), &look_socket) }).await;
+            let seen = cx.background_spawn(async move { crate::procs::task_processes_since(Some(&look_task), &look_socket, since) }).await;
             let _ = cx.update(|cx| {
                 for view in &terminals {
                     TermView::end(view, cx);
                 }
             });
-            std::thread::spawn(move || crate::procs::end_task_strays(Some(&task), &socket, seen));
+            std::thread::spawn(move || crate::procs::end_task_strays(Some(&task), &socket, seen, since));
         })
         .detach();
     }

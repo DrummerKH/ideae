@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use super::thread::{AuthMethod, ConfigOption, Diff, Entry, Location, Op, OptionValue, Permission, PermissionOption, PlanItem, SlashCommand, Status, Thread, Tool, Usage};
+use super::thread::{AuthMethod, ConfigOption, Diff, Entry, Location, Op, OptionValue, Permission, PermissionOption, PlanItem, SlashCommand, Status, Thread, Tokens, Tool, Usage, acp_tokens};
 use super::wire::{self, HostSpec, ToHost, ToWindow};
 
 /// What tells the user of a question no window sees (the app's desktop
@@ -123,10 +123,15 @@ pub struct Host {
     asked_at: HashMap<u64, Instant>,
     /// npx's broken cache was cleared once this run: not again.
     npx_mended: bool,
-    /// The session's cost when this run began (USD), and whether its
-    /// budget is spent: then no prompt goes.
-    cost_base: f64,
+    /// The session's cost as the agent last told it (USD), None while what
+    /// it cost before is not known; what this run spent, and whether that
+    /// is its budget: then no prompt goes.
+    cost_seen: Option<f64>,
+    spent: f64,
     over_budget: bool,
+    /// A turn ended in this run; that its limit does not hold was said.
+    turned: bool,
+    limit_told: bool,
     /// When `initialize` was sent and is not answered yet.
     starting: Option<Instant>,
     /// When the agent was last started again after it ended mid-turn.
@@ -185,11 +190,15 @@ impl Host {
             otherwise: None,
             window_here: true,
             asked_at: HashMap::new(),
-            cost_base: 0.0,
+            cost_seen: None,
+            spent: 0.0,
+            turned: false,
+            limit_told: false,
             npx_mended: false,
             over_budget: false,
         };
-        host.cost_base = host.thread.usage.as_ref().and_then(|u| u.cost.as_deref()).and_then(super::usd).unwrap_or(0.0);
+        // A journal of before has it rounded: the exact one is not less, or it would be a count begun anew.
+        host.cost_seen = host.thread.usage.as_ref().and_then(|u| u.usd().map(|usd| if u.amount.is_none() { (usd - 0.005).max(0.0) } else { usd }));
         // Spent before it starts: nothing goes.
         host.over_budget = host.spec.budget.is_some_and(|b| b <= 0.0);
         host.reindex_tools();
@@ -359,6 +368,7 @@ impl Host {
             return self.emit(Op::Queued { prompts: queued });
         }
         let Some(session) = self.thread.session.clone() else { return };
+        self.limit_unheld(self.turned);
         let shown = match images.len() {
             0 => text.clone(),
             n => format!("{text}\n\n[{n} image{}]", if n == 1 { "" } else { "s" }).trim().to_string(),
@@ -637,6 +647,14 @@ impl Host {
             Call::Prompt => {
                 self.prompting = false;
                 self.flush();
+                self.turn_used(result.get("usage").and_then(acp_tokens));
+                let reason = result.get("stopReason").and_then(Value::as_str).unwrap_or_default();
+                if let Some(why) = stopped_short(reason) {
+                    self.notice(why);
+                }
+                // One cancelled may have used nothing to tell of.
+                self.turned |= reason != "cancelled";
+                self.limit_unheld(false);
                 if self.thread.status.live() && self.thread.status != Status::SignIn {
                     self.emit(Op::Status { status: Status::Done });
                 }
@@ -700,6 +718,9 @@ impl Host {
             Some(id) if self.load_session && (prompted || self.spec.resume.is_some()) => {
                 // Its replay is the journal's again, unless this window has none.
                 self.replaying = !self.thread.entries.is_empty();
+                if self.thread.session.as_ref() != Some(&id) {
+                    self.count_anew(None);
+                }
                 let servers = self.mcp_servers();
                 self.call(Call::LoadSession, "session/load", json!({ "sessionId": id, "cwd": self.spec.cwd, "mcpServers": servers }));
             }
@@ -707,7 +728,52 @@ impl Host {
         }
     }
 
+    /// Another session than the thread's: what that one used is not its
+    /// own. `cost`: what it cost so far, where that is known.
+    fn count_anew(&mut self, cost: Option<f64>) {
+        self.cost_seen = cost;
+        if self.thread.usage.as_ref().is_some_and(|u| *u != Usage::default()) {
+            self.emit(Op::Usage { usage: Usage::default() });
+        }
+    }
+
+    /// What the turn that ended used, where the agent says: added to its
+    /// session's, unless the agent keeps that total itself.
+    fn turn_used(&mut self, tokens: Option<Tokens>) {
+        let mut usage = self.thread.usage.clone().unwrap_or_default();
+        usage.turn = tokens;
+        if let Some(tokens) = tokens.filter(|_| !usage.total_told) {
+            usage.session.get_or_insert_default().add(&tokens);
+        }
+        self.used(usage);
+    }
+
+    fn used(&mut self, usage: Usage) {
+        if self.thread.usage.clone().unwrap_or_default() != usage {
+            self.emit(Op::Usage { usage });
+        }
+    }
+
+    /// A daily limit goes by the dollars the agent tells: one that cannot
+    /// hold is said, once a run. `quiet`: the agent had its time to tell.
+    fn limit_unheld(&mut self, quiet: bool) {
+        if self.spec.budget.is_none() || self.limit_told {
+            return;
+        }
+        // $0 after a turn that asked its model nothing (a command, one cancelled) tells nothing of the price.
+        let asked = self.thread.usage.as_ref().is_some_and(|u| u.turn.is_some() || (quiet && u.session.is_none() && u.used > 0));
+        let why = match self.thread.usage.as_ref().and_then(Usage::price) {
+            Some((_, currency)) if currency != "USD" => format!("it tells its cost in {currency}, not in dollars"),
+            Some((amount, _)) if amount <= 0.0 && asked => "it tells a cost of $0, so its model is free or its price is not known to it".into(),
+            None if quiet => "it does not tell what it costs".into(),
+            _ => return,
+        };
+        self.limit_told = true;
+        self.notice(format!("This agent's daily limit does not stop it: {why}."));
+    }
+
     fn new_session(&mut self) {
+        self.count_anew(Some(0.0));
         let servers = self.mcp_servers();
         self.call(Call::NewSession, "session/new", json!({ "cwd": self.spec.cwd, "mcpServers": servers }));
     }
@@ -1002,26 +1068,42 @@ impl Host {
                 }
             }
             "usage_update" => {
-                let cost = update.get("cost").and_then(|c| {
-                    let amount = c.get("amount")?.as_f64()?;
-                    let currency = c.get("currency").and_then(Value::as_str).unwrap_or("USD");
-                    Some(if currency == "USD" { format!("${amount:.2}") } else { format!("{amount:.2} {currency}") })
-                });
-                let usage = Usage {
-                    used: update.get("used").and_then(Value::as_u64).unwrap_or_default(),
-                    size: update.get("size").and_then(Value::as_u64).unwrap_or_default(),
-                    cost,
-                };
-                let spent = usage.cost.as_deref().and_then(super::usd).map(|c| c - self.cost_base);
-                if self.thread.usage.as_ref() != Some(&usage) {
-                    self.emit(Op::Usage { usage });
+                let n = |key: &str| update.get(key).and_then(Value::as_u64).unwrap_or_default();
+                let mut usage = Usage { used: n("used"), size: n("size"), ..self.thread.usage.clone().unwrap_or_default() };
+                if let Some((amount, currency)) = update.get("cost").and_then(told_cost) {
+                    if currency == "USD" {
+                        // Less than before: the agent began its count anew.
+                        let grown = match self.cost_seen {
+                            Some(seen) if amount >= seen => amount - seen,
+                            Some(_) => amount,
+                            // Told as the session opens: what it cost before. In a turn: that turn's too.
+                            None if self.prompting || self.turned => amount,
+                            None => 0.0,
+                        };
+                        self.cost_seen = Some(amount);
+                        usage.spent = Some(usage.dollars().unwrap_or(0.0) + grown);
+                        self.spent += grown;
+                    }
+                    usage.cost = Some(if currency == "USD" { format!("${amount:.2}") } else { format!("{amount:.2} {currency}") });
+                    usage.amount = Some(amount);
+                    usage.currency = Some(currency);
                 }
+                // The agent's own total of the session's tokens; `null`: it keeps none any more.
+                if let Some(total) = update.get("cumulativeUsage") {
+                    usage.session = acp_tokens(total);
+                    usage.total_told = usage.session.is_some();
+                }
+                self.used(usage);
                 // Its budget spent: the turn stops here.
-                if let (Some(spent), Some(budget), false) = (spent, self.spec.budget, self.over_budget) {
-                    if spent >= budget {
+                if let (Some(budget), false) = (self.spec.budget, self.over_budget) {
+                    if self.spent >= budget {
                         self.over_budget = true;
                         self.cancel();
-                        self.notice(format!("Stopped: this agent's daily limit is reached (${spent:.2} in this run, ${budget:.2} were left today). Raise it in its profile (Settings → Agents) and restart it to go on."));
+                        self.notice(format!(
+                            "Stopped: this agent's daily limit is reached ({} in this run, {} were left today). Raise it in its profile (Settings → Agents) and restart it to go on.",
+                            super::money(self.spent, "USD"),
+                            super::money(budget, "USD")
+                        ));
                     }
                 }
             }
@@ -1699,6 +1781,23 @@ fn write_snapshot(path: &Path, thread: &Thread) -> Option<(std::fs::File, u64)> 
     }
     let file = std::fs::OpenOptions::new().append(true).open(path).ok()?;
     Some((file, line.len() as u64))
+}
+
+/// An amount an agent tells, and its currency.
+pub(crate) fn told_cost(cost: &Value) -> Option<(f64, String)> {
+    let amount = cost.get("amount")?.as_f64().filter(|a| a.is_finite() && *a >= 0.0)?;
+    Some((amount, cost.get("currency").and_then(Value::as_str).unwrap_or("USD").to_uppercase()))
+}
+
+/// Why a turn ended before its work was done, where it did.
+fn stopped_short(reason: &str) -> Option<String> {
+    Some(match reason {
+        "" | "end_turn" | "cancelled" => return None,
+        "max_tokens" => "The turn was cut short: the model reached the most tokens it may write or hold. Ask it to go on, or sum the conversation up first (/compact, if it has it).".into(),
+        "max_turn_requests" => "The turn was cut short: the agent reached the most requests it makes to its model in one turn. Ask it to go on.".into(),
+        "refusal" => "The model refused to go on with this. The agent leaves this prompt out of what it sends next: put it in other words.".into(),
+        other => format!("The turn was cut short: {}.", other.replace('_', " ")),
+    })
 }
 
 fn auth_methods(init: &Value) -> Vec<AuthMethod> {

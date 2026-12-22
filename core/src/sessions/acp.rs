@@ -4,7 +4,7 @@
 //! final, with the permission it was asked for and how that was answered;
 //! a snapshot ([`Op::Reset`], the journal written anew) starts over.
 
-use crate::acp::thread::{Entry, Op, Tool};
+use crate::acp::thread::{Entry, Op, Tool, Usage};
 
 use super::{Call, Event, Reading, ToolCall, Tokens};
 
@@ -24,8 +24,8 @@ pub fn line(text: &str, reading: &mut Reading, out: &mut dyn FnMut(Event)) {
                 push(entry, reading, out);
             }
             said(reading, out);
-            if let Some(cost) = thread.usage.and_then(|u| u.cost).as_deref().and_then(dollars) {
-                out(Event::Usage { tokens: Tokens::default(), cost: Some(cost) });
+            if let Some(usage) = thread.usage {
+                used(&usage, reading, out);
             }
         }
         Op::Push { entry } => push(entry, reading, out),
@@ -39,11 +39,7 @@ pub fn line(text: &str, reading: &mut Reading, out: &mut dyn FnMut(Event)) {
         },
         Op::Set { ix, entry: Entry::Tool(tool) } => counted(ix, &tool, reading, out),
         Op::Session { id } => reading.session = id,
-        Op::Usage { usage } => {
-            if let Some(cost) = usage.cost.as_deref().and_then(dollars) {
-                out(Event::Usage { tokens: Tokens::default(), cost: Some(cost) });
-            }
-        }
+        Op::Usage { usage } => used(&usage, reading, out),
         Op::Status { .. } => said(reading, out),
         _ => {}
     }
@@ -125,16 +121,28 @@ fn counted(ix: usize, tool: &Tool, reading: &mut Reading, out: &mut dyn FnMut(Ev
     }
 }
 
-/// Dollars as an agent writes them: `$0.42`, `0.42 USD`.
-fn dollars(text: &str) -> Option<f64> {
-    let number: String = text.chars().filter(|c| c.is_ascii_digit() || *c == '.').collect();
-    number.parse().ok()
+/// What the session used since it last said: its journal tells the whole
+/// each time, less than before when that began anew. A cost of nothing is
+/// a price not known.
+fn used(usage: &Usage, reading: &mut Reading, out: &mut dyn FnMut(Event)) {
+    let now = usage.session.map_or_else(Tokens::default, |t| Tokens { input: t.input, output: t.output, cache_read: t.cache_read, cache_write: t.cache_write });
+    let before = std::mem::replace(&mut reading.totals, now);
+    let grown = now.input >= before.input && now.output >= before.output && now.cache_read >= before.cache_read && now.cache_write >= before.cache_write;
+    let tokens = if grown {
+        Tokens { input: now.input - before.input, output: now.output - before.output, cache_read: now.cache_read - before.cache_read, cache_write: now.cache_write - before.cache_write }
+    } else {
+        now
+    };
+    let cost = usage.dollars().filter(|usd| *usd > 0.);
+    if tokens != Tokens::default() || cost.is_some() {
+        out(Event::Usage { tokens, cost });
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::acp::thread::{Diff, Location, Thread, Usage};
+    use crate::acp::thread::{Diff, Location, Thread};
     use crate::sessions::{Digest, Kind, read_line};
 
     fn op(op: &Op) -> String {
@@ -158,7 +166,7 @@ mod tests {
             Op::Set { ix: 1, entry: Entry::Tool(Tool { status: "failed".into(), output: "again".into(), ..run.clone() }) },
             Op::Push { entry: Entry::Tool(edit.clone()) },
             Op::Push { entry: Entry::Tool(refused) },
-            Op::Usage { usage: Usage { used: 1, size: 2, cost: Some("$0.42".into()) } },
+            Op::Usage { usage: Usage { used: 1, size: 2, cost: Some("$0.42".into()), ..Usage::default() } },
         ];
         let mut reading = Reading { cwd: "/w/t".into(), ..Reading::default() };
         let mut events = Vec::new();
@@ -186,5 +194,19 @@ mod tests {
         read_line(Kind::Acp, &op(&Op::Reset { thread: Box::new(thread) }), &mut reading, &mut |e| digest.take(e));
         assert_eq!(digest.edits["src/a.rs"], 1);
         assert!(digest.commands.is_empty() && digest.cost.is_none());
+    }
+
+    /// Its tokens, told whole each time, are counted by what they grew;
+    /// a session begun anew after its count was cleared, whole.
+    #[test]
+    fn a_chat_s_tokens_are_counted_once() {
+        let told = |input, output, amount| Op::Usage { usage: Usage { session: Some(crate::acp::thread::Tokens { input, output, ..Default::default() }), amount: Some(amount), currency: Some("USD".into()), ..Usage::default() } };
+        let ops = [told(100, 10, 0.001), told(100, 10, 0.001), told(250, 30, 0.002), Op::Usage { usage: Usage::default() }, told(400, 40, 0.)];
+        let (mut reading, mut digest) = (Reading::default(), Digest::default());
+        for o in &ops {
+            read_line(Kind::Acp, &op(o), &mut reading, &mut |e| digest.take(e));
+        }
+        assert_eq!(digest.tokens, Tokens { input: 650, output: 70, ..Tokens::default() });
+        assert_eq!(digest.cost, Some(0.002));
     }
 }

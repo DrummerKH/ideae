@@ -1817,8 +1817,8 @@ fn profile_dialog(draft: Draft, at: Option<usize>, template: Option<crate::agent
                         })
                         // Priced as Anthropic's models: not what a GLM plan costs.
                         .when(as_chat && current != crate::agents::Kind::Glm, |this| {
-                            this.child(h_flex().gap_2().items_center().child(label("Daily limit, $")).child(div().w(px(120.)).child(Input::new(&limit))).child(div().text_xs().text_color(muted).child(if spent > 0.0 { format!("${spent:.2} today") } else { String::new() })))
-                                .child(div().text_xs().text_color(muted).child("Its turn is stopped once its sessions cost this much today (UTC), going by the cost the agent reports. Claude Code's adapter reports it; agents that report nothing are not limited."))
+                            this.child(h_flex().gap_2().items_center().child(label("Daily limit, $")).child(div().w(px(120.)).child(Input::new(&limit))).child(div().text_xs().text_color(muted).child(if spent > 0.0 { format!("{} today", ideae_core::acp::money(spent, "USD")) } else { String::new() })))
+                                .child(div().text_xs().text_color(muted).child("Its turn is stopped once its sessions cost this much today (UTC), going by the dollars the agent tells: one that tells them only as its turn ends is stopped after it. One that tells no cost, $0 for a model whose price it does not know, or another currency is not limited; its chat says so."))
                         })
                         .child(h_flex().gap_2().items_start().child(label("Environment")).child(div().flex_1().child(Textarea::new(&env))))
                         .child(div().text_xs().text_color(muted).child("For this agent only. A second account of the same agent is another profile with its own config folder set here. Keys and tokens (…_KEY, …_TOKEN) are kept sealed on this machine, not in the settings; $(pass show anthropic) takes one from a password manager when the agent starts.")),

@@ -416,6 +416,92 @@ fn an_acp_agent_goes_on_with_another_session() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// What an agent tells of its use: a cost under a cent whole, a turn's
+/// tokens added to the session's, its own total over that; a turn cut
+/// short said; a limit that cannot hold said once; another session's
+/// count begun anew.
+///
+/// `cargo test -- --ignored an_acp_agent` after changing how it is counted.
+#[test]
+#[ignore]
+fn an_acp_agent_tells_what_it_used() {
+    let dir = crate::testing::fresh("acp-used");
+    let journal = dir.join("j.jsonl");
+    let spec = HostSpec { command: super::fake::command(), cwd: dir.clone(), env: vec![(super::fake::ENV.into(), "1".into())], journal: Some(journal.clone()), ..Default::default() };
+    let notices = |t: &Thread, what: &str| t.entries.iter().filter(|e| matches!(e, Entry::Notice { text } if text.contains(what))).count();
+    let ended = |n: usize| move |t: &Thread, _: &[ToWindow]| t.status == Status::Done && t.entries.iter().filter(|e| matches!(e, Entry::Agent { text } if text == "Spent.")).count() == n;
+    let mut w = Window::open(spec.clone());
+    w.until("a session", |t, _| t.status == Status::Idle);
+    w.send(ToHost::prompt("spend"));
+    w.until("a turn", ended(1));
+    w.send(ToHost::prompt("spend, cut"));
+    w.until("two turns", ended(2));
+    let usage = w.thread.usage.clone().unwrap();
+    assert!((usage.usd().unwrap() - 0.0026).abs() < 1e-9 && (usage.spent.unwrap() - 0.0026).abs() < 1e-9, "not rounded: {usage:?}");
+    assert_eq!(usage.cost.as_deref(), Some("$0.00"), "as a build of before reads it");
+    let (turn, both) = (usage.turn.unwrap(), usage.session.unwrap());
+    assert_eq!((turn.input, turn.cache_read, turn.output), (100, 1000, 10));
+    assert_eq!((both.input, both.cache_read, both.output), (200, 2000, 20));
+    assert_eq!(notices(&w.thread, "cut short"), 1, "said of the turn cut, not of the other");
+    w.send(ToHost::prompt("spend, total"));
+    w.until("three turns", ended(3));
+    let usage = w.thread.usage.clone().unwrap();
+    let total = usage.session.unwrap();
+    assert!(usage.total_told && (total.input, total.cache_read, total.output) == (1000, 400, 100), "its own total, the turn not added: {total:?}");
+    w.send(ToHost::Stop);
+
+    // The journal is read back; the agent, started anew, counts from
+    // nothing: what it spends is still spent, and its limit holds.
+    let mut w = Window::open(HostSpec { budget: Some(0.002), ..spec.clone() });
+    w.until("the session loaded", |t, _| t.status == Status::Done);
+    w.send(ToHost::prompt("spend"));
+    w.until("four turns", ended(4));
+    assert!((w.thread.usage.as_ref().and_then(|u| u.spent).unwrap() - 0.0052).abs() < 1e-9, "added to what was: {:?}", w.thread.usage);
+    assert_eq!(notices(&w.thread, "limit is reached"), 0);
+    w.send(ToHost::prompt("spend"));
+    w.until("the limit", |t, _| notices(t, "limit is reached") == 1);
+    w.send(ToHost::Stop);
+
+    // A session that is gone, as one of the agent before: its cost and tokens are not the new one's.
+    let mut w = Window::open(HostSpec { budget: Some(0.001), resume: Some("gone".into()), ..spec.clone() });
+    w.until("a new session", |t, _| t.status == Status::Done && notices(t, "could not continue") == 1);
+    assert_eq!(w.thread.usage, Some(super::thread::Usage::default()));
+    w.send(ToHost::prompt("spend"));
+    w.until("its limit, not later", |t, _| notices(t, "limit is reached") == 2);
+    assert!((w.thread.usage.as_ref().and_then(|u| u.spent).unwrap() - 0.0013).abs() < 1e-9);
+    w.send(ToHost::Stop);
+
+    // A journal of a build before: its cost was rounded up, and is not counted again.
+    let old = dir.join("old.jsonl");
+    let ops = [r#"{"op":"Session","id":"fake-1"}"#, r#"{"op":"Push","entry":{"t":"User","text":"hi"}}"#, r#"{"op":"Usage","usage":{"used":1,"size":2,"cost":"$0.01"}}"#];
+    std::fs::write(&old, ops.join("\n") + "\n").unwrap();
+    let mut w = Window::open(HostSpec { journal: Some(old), budget: Some(0.0055), ..spec.clone() });
+    w.until("the old session", |t, _| t.status == Status::Done);
+    w.send(ToHost::prompt("spend, exact"));
+    w.until("its turn", ended(1));
+    assert_eq!(notices(&w.thread, "limit is reached"), 0, "{:?}", w.thread.usage);
+    w.send(ToHost::Stop);
+
+    // A session whose cost before is not known: its first turn here counts.
+    let mut w = Window::open(HostSpec { journal: None, resume: Some("from-terminal".into()), budget: Some(0.001), ..spec.clone() });
+    w.until("loaded", |t, _| t.status == Status::Done);
+    w.send(ToHost::prompt("spend"));
+    w.until("its limit", |t, _| notices(t, "limit is reached") == 1);
+    w.send(ToHost::Stop);
+
+    for (how, why) in [("free", "a cost of $0"), ("euro", "in EUR"), ("silent", "does not tell what it costs")] {
+        let mut w = Window::open(HostSpec { journal: None, budget: Some(5.0), ..spec.clone() });
+        w.until("a session", |t, _| t.status == Status::Idle);
+        for turn in 1..=3 {
+            w.send(ToHost::prompt(format!("spend, {how}")));
+            w.until("a turn", ended(turn));
+        }
+        assert_eq!(notices(&w.thread, why), 1, "{how}: said once: {:?}", w.thread.entries);
+        w.send(ToHost::Stop);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// An agent run by npx whose download an earlier start cut short: npm
 /// fails on it at every start; the host clears that copy and starts it
 /// again, once.

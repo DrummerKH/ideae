@@ -175,7 +175,7 @@ impl Workspace {
             }
             // Here, not on the tasks' threads: the app exits next.
             if let Some(socket) = self.hook_socket.clone() {
-                crate::procs::end_task_strays(None, &socket, seen);
+                crate::procs::end_task_strays(None, &socket, seen, crate::procs::clock());
             }
         }
         crate::procs::end_child_sessions();

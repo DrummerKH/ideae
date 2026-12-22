@@ -463,17 +463,7 @@ impl Workspace {
                             this.show_question(&open, n, window, cx)
                         }
                     }))
-                    .context_menu({
-                        let (title, answer, this, path) = (q.title.clone(), q.answer.clone(), cx.weak_entity(), t.path.clone());
-                        move |menu, _, _| {
-                            let (this, path) = (this.clone(), path.clone());
-                            menu.item(PopupMenuItem::new("Note…").icon(menu_icon("notepad-text")).on_click(move |_, window, cx| {
-                                let _ = this.update(cx, |w, cx| w.question_memo_dialog(&path, n, window, cx));
-                            }))
-                            .item(crate::copying::item("Copy title", title.clone()))
-                            .when(!answer.is_empty(), |menu| menu.item(crate::copying::item("Copy answer", answer.clone())))
-                        }
-                    }),
+                    .context_menu(self.question_menu(&t.path, q, cx)),
             );
             if !closed && matches!(rows, QuestionRows::All | QuestionRows::Asked) {
                 list = self.render_children(list, pi, ti, crate::task::Who::Question(n), cx);

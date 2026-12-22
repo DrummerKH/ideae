@@ -333,7 +333,7 @@ impl Render for InsightsView {
         if c.subscription {
             notes.push("Tokens on a subscription cost nothing more: they are not in the money.");
         }
-        notes.push("The bars are input, cache writes and output; reads of the cache, many times more at a tenth of the price, are in the numbers, not the bars. Chat agents' money is what they reported.");
+        notes.push("The bars are input, cache writes and output; reads of the cache, many times more at a tenth of the price, are in the numbers, not the bars. Chat agents' tokens and money are what they told, counted while ideae runs.");
         page.child(div().h(px(8.)))
             .child(chart("insights-tokens", tokens_title, &c.tokens, "No tokens in these days, as far as transcripts here tell.", cx))
             .child(chart("insights-money", money_title, &c.money, "No money in these days: agents on a subscription, or none that tells.", cx))

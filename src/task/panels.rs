@@ -329,11 +329,11 @@ impl TaskView {
                     let asleep = matches!(tab.kind, TabKind::Asleep);
                     let color = cx.theme().muted_foreground;
                     let status = tab.agent.and_then(|who| self.agent_of(who)).and_then(|a| status_glyph(&a.status, cx)).filter(|_| !asleep);
-                    let (root, who) = (self.root.clone(), tab.agent.and_then(|who| self.agent_of(who)).and_then(|a| a.session_ref()));
+                    let asked = self.usage_asked(tab.agent.unwrap_or(Who::Main));
                     Tab::new().child(wrap(
                         h_flex()
                             .id(("question-usage", tab.id))
-                            .tooltip(move |_, cx| cx.new(|cx| crate::usage::UsageTooltip::new(root.clone(), who.clone(), cx)).into())
+                            .tooltip(move |_, cx| cx.new(|cx| crate::usage::UsageTooltip::new(asked.clone(), cx)).into())
                             .gap_1p5()
                             .child(svg().path("side-icons/message-circle-question-mark.svg").size(px(14.)).flex_none().text_color(color))
                             .children(status.map(|(glyph, mark)| div().text_color(mark).child(glyph)))
@@ -486,13 +486,13 @@ impl TaskView {
 
     /// The main agent's tab: its name, dimmed while it is asleep, and what it spent in a tooltip.
     fn main_agent_face(&self, tab: &TabItem, label: SharedString, cx: &App) -> AnyElement {
-        let (root, who) = (self.root.clone(), self.agent.session_ref());
+        let asked = self.usage_asked(Who::Main);
         h_flex()
             .id("agent-usage")
             .gap_1p5()
             .when(matches!(tab.kind, TabKind::Asleep), |agent| agent.text_color(cx.theme().muted_foreground))
             .child(label)
-            .tooltip(move |_, cx| cx.new(|cx| crate::usage::UsageTooltip::new(root.clone(), who.clone(), cx)).into())
+            .tooltip(move |_, cx| cx.new(|cx| crate::usage::UsageTooltip::new(asked.clone(), cx)).into())
             .into_any_element()
     }
 

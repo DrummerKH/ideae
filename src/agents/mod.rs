@@ -402,6 +402,21 @@ pub fn profile_of(path: &std::path::Path, id: &str) -> Option<Profile> {
     profiles_for(path).0.into_iter().find(|p| p.id == id)
 }
 
+/// The profile an agent of `path` was started with, called and marked as
+/// its settings have it now: a name, letters or a color changed since show
+/// at once, what it runs with only from its next start.
+pub fn as_now_marked(path: &std::path::Path, started: Profile) -> Profile {
+    let marks = |p: &Profile| (p.name.clone(), p.mark.clone(), p.color);
+    let now = match crate::hosts::is_remote(path) {
+        true => profile_of(path, &started.id).as_ref().map(marks),
+        false => crate::state::with_settings(|s| s.agents.iter().find(|p| p.id == started.id).map(marks)),
+    };
+    match now {
+        Some((name, mark, color)) => Profile { name, mark, color, ..started },
+        None => started,
+    }
+}
+
 /// The agent of a task: the one it runs now (its last session's), else
 /// the one chosen when it was made, else its project's, else the default.
 /// A profile since removed counts as none.

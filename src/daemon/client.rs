@@ -34,6 +34,8 @@ enum Link {
 }
 
 struct Peer {
+    /// Which it is of those there were of its name: one let go of late takes none made since.
+    n: u64,
     link: Link,
     /// To open the session again on another daemon: how to start it, and
     /// the grid it last had.
@@ -51,6 +53,11 @@ struct Peer {
     epoch: u64,
     /// The daemon said it took the Open (`Opened`).
     acked: bool,
+}
+
+fn next_peer() -> u64 {
+    static MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 /// How long a terminal's size holds before it attaches to a session that
@@ -607,7 +614,8 @@ impl Daemon {
     ) -> TerminalState {
         let (source, peer) = StreamSource::new();
         let events = peer.clone();
-        self.peers.lock().unwrap().insert(id.clone(), Peer { link: Link::Term { peer, mute_until: None }, spec: spec.clone(), size: None, opened: false, sized: Instant::now(), again: false, epoch: self.epoch(), acked: false });
+        let n = next_peer();
+        self.peers.lock().unwrap().insert(id.clone(), Peer { n, link: Link::Term { peer, mute_until: None }, spec: spec.clone(), size: None, opened: false, sized: Instant::now(), again: false, epoch: self.epoch(), acked: false });
         let attach = self.running.lock().unwrap().remove(&id);
         let daemon = self.clone();
         cx.background_spawn(async move {
@@ -655,7 +663,11 @@ impl Daemon {
                     _ => {}
                 }
             }
-            daemon.peers.lock().unwrap().remove(&id);
+            // Its name may be another terminal's by now (another agent in its tab).
+            let mut peers = daemon.peers.lock().unwrap();
+            if peers.get(&id).is_some_and(|p| p.n == n) {
+                peers.remove(&id);
+            }
         })
         .detach();
         TerminalState::new(Engine::new(source, crate::task::terminal_engine()), config, window, cx)
@@ -699,7 +711,7 @@ impl Daemon {
         let (tx, rx) = async_channel::unbounded();
         // Pipes have no grid; the size only marks the session as opened.
         let size = Size { cols: 80, rows: 24, cell_w: 8, cell_h: 16 };
-        self.peers.lock().unwrap().insert(id.clone(), Peer { link: Link::Pipe(tx), spec: spec.clone(), size: Some(size), opened: true, sized: Instant::now(), again, epoch: self.epoch(), acked: false });
+        self.peers.lock().unwrap().insert(id.clone(), Peer { n: next_peer(), link: Link::Pipe(tx), spec: spec.clone(), size: Some(size), opened: true, sized: Instant::now(), again, epoch: self.epoch(), acked: false });
         self.send(proto::encode_msg(&Msg::Open { id, spec, size }));
         rx
     }

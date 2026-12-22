@@ -25,6 +25,8 @@ impl Who {
 /// What the task knows of one of its agents: what it was last reported
 /// doing, what it said, what waits to be sent to it.
 pub struct AgentState {
+    /// Which it is of all there were: what waits for one of before it does not take it for that one.
+    made: u64,
     pub status: crate::agent::AgentStatus,
     /// What it does now, at work: its latest tool call, in words.
     pub doing: Option<String>,
@@ -67,7 +69,9 @@ pub struct AgentState {
 
 impl AgentState {
     pub fn new(launch: Option<crate::agents::Launch>) -> Self {
+        static MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         Self {
+            made: MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             status: crate::agent::AgentStatus::Unknown,
             doing: None,
             said: None,
@@ -535,28 +539,33 @@ impl TaskView {
             .map(|q| q.id)
             .collect();
         for id in sleepy {
-            // Its tab stays where it is, holding its place.
-            let tab = match self.agent_ix(Who::Question(id)) {
-                Some(ix) => {
-                    let (tab_id, pane, title) = (self.tabs[ix].id, self.tabs[ix].pane, self.tabs[ix].title.clone());
-                    let asleep = TabItem { id: tab_id, pane, agent: Some(Who::Question(id)), ..TabItem::new(title, TabKind::Asleep) };
-                    Some(std::mem::replace(&mut self.tabs[ix], asleep))
-                }
-                None => self.questions.iter_mut().find(|q| q.id == id).and_then(|q| q.parked.take()),
-            };
-            match tab.map(|t| t.kind) {
-                Some(TabKind::Terminal(view)) => TermView::end(&view, cx),
-                Some(TabKind::Chat(chat)) => chat.update(cx, |c, _| c.end()),
-                // Not shown since a restart: it may run on in the daemon.
-                _ => end_sessions(&question_sessions(&self.root, id)),
-            }
-            if let Some(q) = self.questions.iter_mut().find(|q| q.id == id) {
-                q.asleep = true;
-                q.agent.status = crate::agent::AgentStatus::Unknown;
-                q.agent.watch = activity::Watch::default();
-                q.agent.launch = q.agent.launch.as_ref().map(|l| l.again());
-            }
+            self.stop_question(id, cx);
             cx.emit(TaskEvent::Changed);
+        }
+    }
+
+    /// A question's agent ends, its tab holding its place: started again
+    /// as its launch says when it is shown.
+    fn stop_question(&mut self, id: u32, cx: &mut Context<Self>) {
+        let tab = match self.agent_ix(Who::Question(id)) {
+            Some(ix) => {
+                let (tab_id, pane, title) = (self.tabs[ix].id, self.tabs[ix].pane, self.tabs[ix].title.clone());
+                let asleep = TabItem { id: tab_id, pane, agent: Some(Who::Question(id)), ..TabItem::new(title, TabKind::Asleep) };
+                Some(std::mem::replace(&mut self.tabs[ix], asleep))
+            }
+            None => self.questions.iter_mut().find(|q| q.id == id).and_then(|q| q.parked.take()),
+        };
+        match tab.map(|t| t.kind) {
+            Some(TabKind::Terminal(view)) => TermView::end(&view, cx),
+            Some(TabKind::Chat(chat)) => chat.update(cx, |c, _| c.end()),
+            // Not shown since a restart: it may run on in the daemon.
+            _ => end_sessions(&question_sessions(&self.root, id)),
+        }
+        if let Some(q) = self.questions.iter_mut().find(|q| q.id == id) {
+            q.asleep = true;
+            q.agent.status = crate::agent::AgentStatus::Unknown;
+            q.agent.watch = activity::Watch::default();
+            q.agent.launch = q.agent.launch.as_ref().map(|l| l.again());
         }
     }
 
@@ -726,9 +735,10 @@ impl TaskView {
             return None;
         }
         let agent = &self.agent;
-        let name = agent.launch.as_ref().map_or_else(|| "Agent".to_string(), |l| l.profile.name.clone());
+        let profile = agent.launch.as_ref().map(|l| crate::agents::as_now_marked(&self.root, l.profile.clone()));
+        let name = profile.as_ref().map_or_else(|| "Agent".to_string(), |p| p.name.clone());
         // Its profile's color, when it has one: two profiles told apart at a glance.
-        let color = agent.launch.as_ref().and_then(|l| crate::workspace::spaces::COLORS.get(usize::from(l.profile.color).wrapping_sub(1)).copied());
+        let color = profile.as_ref().and_then(|p| crate::workspace::spaces::COLORS.get(usize::from(p.color).wrapping_sub(1)).copied());
         // As the list calls the task; until the workspace has told it, as its terminal calls itself.
         let title: SharedString = match self.list_title.borrow().clone() {
             title if !title.is_empty() => title,
@@ -746,7 +756,6 @@ impl TaskView {
             Unknown => "starting".into(),
         };
         let fill = self.context_fill;
-        let (root, who) = (self.root.clone(), agent.session_ref());
         let ended = self.render_ended(ix, Who::Main, cx);
         let theme = cx.theme();
         let muted = theme.muted_foreground;
@@ -809,7 +818,7 @@ impl TaskView {
                         )
                     }
                 })
-                .children(context_readout("agent-head-context", fill, root, who, cx))
+                .children(context_readout("agent-head-context", fill, self.usage_asked(Who::Main), cx))
                 .into_any_element(),
         )
     }
@@ -845,7 +854,7 @@ impl TaskView {
         let (title, lost, fill) = (question.title.clone(), question.lost, question.context_fill);
         let ended = self.render_ended(ix, Who::Question(id), cx);
         // A question started from a long conversation is full from its first message.
-        let context = context_readout("question-head-context", fill, self.root.clone(), question.agent.session_ref(), cx);
+        let context = context_readout("question-head-context", fill, self.usage_asked(Who::Question(question.id)), cx);
         Some(
             head_line()
                 .group("question-head")
@@ -891,7 +900,7 @@ fn rename_button(id: &'static str, group: &'static str, tooltip: &'static str, o
 }
 
 /// How full an agent's context is, in its tab's head: a dial and the percent, what it used under the pointer.
-fn context_readout(id: &'static str, fill: f32, root: PathBuf, who: Option<crate::agents::SessionRef>, cx: &App) -> Option<AnyElement> {
+fn context_readout(id: &'static str, fill: f32, asked: crate::usage::Asked, cx: &App) -> Option<AnyElement> {
     (fill > 0.).then(|| {
         h_flex()
             .id(id)
@@ -901,7 +910,7 @@ fn context_readout(id: &'static str, fill: f32, root: PathBuf, who: Option<crate
             .text_color(cx.theme().muted_foreground)
             .child(crate::sidebar::context_dial(fill, px(12.), cx))
             .child(format!("{:.0}%", fill * 100.))
-            .tooltip(move |_, cx| cx.new(|cx| crate::usage::UsageTooltip::new(root.clone(), who.clone(), cx)).into())
+            .tooltip(move |_, cx| cx.new(|cx| crate::usage::UsageTooltip::new(asked.clone(), cx)).into())
             .into_any_element()
     })
 }
@@ -1009,19 +1018,31 @@ impl TaskView {
         cx.notify();
     }
 
-    /// Another agent in the agent's tab: the one running ends with its
+    /// Another agent in the tab of `who`: the one running ends with its
     /// terminal, the new one starts in a terminal of its own, with its
     /// own environment.
-    pub fn switch_agent(&mut self, launch: crate::agents::Launch, then: Then, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn switch_agent(&mut self, who: Who, launch: crate::agents::Launch, then: Then, window: &mut Window, cx: &mut Context<Self>) {
         let task_env = self.terminal_env();
         // The conversation before was another agent's: not the new one's to go on with.
-        if let Some(chat) = self.agent_chat(Who::Main) {
-            chat.update(cx, |c, _| c.end());
+        match who {
+            Who::Main => {
+                if let Some(chat) = self.agent_chat(who) {
+                    chat.update(cx, |c, _| c.end());
+                }
+            }
+            Who::Question(n) => {
+                self.stop_question(n, cx);
+                if let Some(q) = self.questions.iter_mut().find(|q| q.id == n) {
+                    q.agent = AgentState::new(Some(launch.clone()));
+                    (q.talked, q.lost, q.context_fill) = (false, false, 0.);
+                }
+                cx.emit(TaskEvent::Changed);
+            }
         }
         // A new conversation: the old one's journal, log and checkpoints go,
         // (a remote task's on its host) before the new agent starts: its host
         // would find the old journal, and its first checkpoint could go with the old ones.
-        let (old, threads) = crate::acp::journal_files(&self.root);
+        let (old, threads) = crate::acp::journal_files(&self.root, who.tag().as_deref());
         let root = self.root.clone();
         cx.spawn_in(window, async move |this, cx| {
             cx.background_spawn(async move {
@@ -1034,21 +1055,27 @@ impl TaskView {
             })
             .await;
             let _ = this.update_in(cx, |this, window, cx| {
-                this.put_agent(launch, task_env, window, cx);
+                match who {
+                    Who::Main => this.put_agent(launch, task_env, window, cx),
+                    Who::Question(n) => this.open_question(n, window, cx),
+                }
                 then(this, window, cx);
             });
         })
         .detach();
     }
 
-    /// The new agent of [`Self::switch_agent`] in the agent's tab.
+    /// The new agent of [`Self::switch_agent`] in the task's agent's tab.
     fn put_agent(&mut self, launch: crate::agents::Launch, task_env: Vec<(String, String)>, window: &mut Window, cx: &mut Context<Self>) {
+        // Its place while paused or asleep is its tab too.
+        let place = self.agent_ix(Who::Main).or_else(|| self.asleep_ix(Who::Main));
+        // Ended first: the new one's session in the daemon has the same name.
+        if let Some(TabKind::Terminal(old)) = place.map(|ix| &self.tabs[ix].kind) {
+            TermView::end(old, cx);
+        }
         let tab = self.agent_tab(Who::Main, &launch, task_env, window, cx);
-        let ix = match self.agent_ix(Who::Main) {
+        let ix = match place {
             Some(ix) => {
-                if let TabKind::Terminal(old) = &self.tabs[ix].kind {
-                    TermView::end(old, cx);
-                }
                 (self.tabs[ix].kind, self.tabs[ix].shown) = (tab.kind, tab.shown);
                 ix
             }
@@ -1057,6 +1084,7 @@ impl TaskView {
                 0
             }
         };
+        self.agent_slept = false;
         self.agent = AgentState::new(Some(launch));
         self.watch_activity(Who::Main, cx);
         self.activate(ix, window, cx);
@@ -1067,7 +1095,7 @@ impl TaskView {
     /// The agent's mark, when there are several to tell apart.
     pub fn agent_letter(&self) -> Option<String> {
         let launch = self.agent.launch.as_ref()?;
-        crate::state::with_settings(|s| s.several_agents()).then(|| launch.profile.letter())
+        crate::state::with_settings(|s| s.several_agents()).then(|| crate::agents::as_now_marked(&self.root, launch.profile.clone()).letter())
     }
 
     /// Puts `text` into the task's agent's prompt once it is up.
@@ -1112,9 +1140,9 @@ impl TaskView {
             chat.update(cx, |c, cx| c.put(text, send, window, cx));
             return;
         }
-        if let Some(agent) = self.agent_of_mut(who) {
-            agent.pending_prompt = Some((text, send));
-        }
+        let Some(agent) = self.agent_of_mut(who) else { return };
+        agent.pending_prompt = Some((text, send));
+        let made = agent.made;
         cx.spawn_in(window, async move |this, cx| {
             let started = std::time::Instant::now();
             let mut running_since: Option<std::time::Instant> = None;
@@ -1124,7 +1152,8 @@ impl TaskView {
             loop {
                 cx.background_executor().timer(Duration::from_millis(250)).await;
                 let ready = this.update(cx, |t, cx| {
-                    let agent = t.agent_of(who)?;
+                    // Another agent in its tab has a prompt and a wait of its own.
+                    let agent = t.agent_of(who).filter(|a| a.made == made)?;
                     agent.pending_prompt.as_ref()?;
                     let (hooked, patient) = (!matches!(agent.status, crate::agent::AgentStatus::Unknown), agent.reports());
                     let state = t.agent_terminal(who, cx)?;
@@ -1153,7 +1182,7 @@ impl TaskView {
                 }
             }
             let _ = this.update_in(cx, |t, window, cx| {
-                let Some(agent) = t.agent_of_mut(who) else { return };
+                let Some(agent) = t.agent_of_mut(who).filter(|a| a.made == made) else { return };
                 // Sent only to an agent that said it is up. One that did not
                 // may be asking something first (to trust the folder), and
                 // Enter would answer that.
@@ -1371,10 +1400,26 @@ impl TaskView {
 
     /// A chat agent asked to go on with a session: if it cannot, this is
     /// its first prompt.
-    pub fn otherwise_tell(&self, text: String, cx: &mut Context<Self>) {
-        if let Some(chat) = self.agent_chat(Who::Main) {
+    pub fn otherwise_tell(&self, who: Who, text: String, cx: &mut Context<Self>) {
+        if let Some(chat) = self.agent_chat(who) {
             chat.read(cx).send(crate::acp::wire::ToHost::Otherwise { prompt: text });
         }
+    }
+
+    /// Whose use its tooltip tells.
+    pub(super) fn usage_asked(&self, who: Who) -> crate::usage::Asked {
+        crate::usage::Asked {
+            root: self.root.clone(),
+            who: self.agent_of(who).and_then(|a| a.session_ref()),
+            tag: who.tag(),
+            chat: self.agent_chat(who).map(|chat| chat.downgrade()),
+        }
+    }
+
+    /// The same of the agent whose chat it is.
+    pub(super) fn usage_asked_of(&self, chat: &Entity<ChatView>) -> Option<crate::usage::Asked> {
+        let who = self.tabs.iter().find(|tab| matches!(&tab.kind, TabKind::Chat(c) if c == chat))?.agent?;
+        Some(self.usage_asked(who))
     }
 
     /// An agent's chat, when it speaks ACP.
@@ -1405,24 +1450,43 @@ impl TaskView {
         let thread = &chat.read(cx).thread;
         let Some(profile) = self.agent_of(who).map(|a| a.launch.as_ref().map(|l| l.profile.id.clone())) else { return };
         if let Some(usage) = &thread.usage {
-            if usage.size > 0 {
-                let fill = (usage.used as f32 / usage.size as f32).min(1.);
-                match who {
-                    Who::Main => self.context_fill = fill,
-                    Who::Question(n) => {
-                        if let Some(q) = self.questions.iter_mut().find(|q| q.id == n) {
-                            q.context_fill = fill;
-                        }
+            // Cleared by a session just begun: empty. No size told: left as known otherwise.
+            let fill = match usage.size {
+                0 if *usage == Default::default() => Some(0.),
+                0 => None,
+                size => Some((usage.used as f32 / size as f32).min(1.)),
+            };
+            match (who, fill) {
+                (_, None) => {}
+                (Who::Main, Some(fill)) => self.context_fill = fill,
+                (Who::Question(n), Some(fill)) => {
+                    if let Some(q) = self.questions.iter_mut().find(|q| q.id == n) {
+                        q.context_fill = fill;
                     }
                 }
             }
-            // What it cost, counted for its profile's day; a reviewer's with the task's reviews too.
-            if let (Some(cost), Some(session), Some(profile)) = (usage.cost.as_deref().and_then(crate::acp::spend::usd), &thread.session, &profile) {
-                crate::acp::spend::record(profile, session, cost, &self.root);
+            // What it used, counted for its profile's day; a reviewer's with the task's reviews too.
+            if let (Some(session), Some(profile)) = (&thread.session, &profile) {
+                let cost = usage.dollars();
+                if let Some(cost) = cost {
+                    crate::acp::spend::record(profile, session, cost, &self.root);
+                }
+                if let Some(tokens) = usage.session {
+                    let model = thread.option("model").map(|o| o.current.as_str()).filter(|m| *m != "default").unwrap_or_default();
+                    let own = || {
+                        let dir = crate::agents::claude::config_dir(&self.agent_of(who)?.launch.as_ref()?.profile)?;
+                        Some(dir.join("projects").join(crate::agents::claude::project_dir(&self.root)).join(format!("{session}.jsonl")))
+                    };
+                    crate::acp::spend::record_tokens(profile, session, model, tokens, &self.root, own);
+                }
                 if let Who::Question(n) = who {
-                    self.reviewer_used(n, None, Some(cost));
+                    self.reviewer_used(n, usage.session.map(|t| t.shown()), cost);
                 }
             }
+        }
+        // No total yet: one kept of the session under another journal is not what this one goes on from.
+        if let (Some(session), None) = (&thread.session, thread.usage.as_ref().and_then(|u| u.session)) {
+            crate::acp::spend::forget_tokens(session);
         }
         // Its subagents, told as Claude Code's hooks tell them: their rows are the workspace's.
         let children = thread.children.clone();

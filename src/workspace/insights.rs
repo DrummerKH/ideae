@@ -71,8 +71,12 @@ fn read(job: &Job) -> (Read, Vec<String>) {
         .into_iter()
         .map(|(day, id, usd)| (day, job.names.get(&id).cloned().unwrap_or(id), usd))
         .collect();
+    let used: Vec<(u32, String, ins::tokens::Tokens)> = crate::acp::spend::tokens_by_day(|r| of_project(&job.root, &job.folders, r))
+        .into_iter()
+        .map(|(day, id, model, tokens)| (day, if model.is_empty() { job.names.get(&id).cloned().unwrap_or(id) } else { model }, tokens))
+        .collect();
     let billing = |path: &Path| job.configs.iter().find(|(dir, _)| path.starts_with(dir)).map_or(Billing::Subscription, |(_, b)| *b);
-    let charts = ins::tokens::charts(&index, billing, &reported, (now / 86_400) as u32, CHART_DAYS);
+    let charts = ins::tokens::charts(&index, billing, &reported, &used, (now / 86_400) as u32, CHART_DAYS);
     let cards: Vec<ins::Card> = cards;
     (Read { lost: ins::lost(&cards), cards, sessions: sessions_read, charts, remote: job.remote }, keys)
 }

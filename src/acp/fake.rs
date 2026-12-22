@@ -2,7 +2,8 @@
 //! [`ENV`] set, speaks ACP on its standard streams. What it does goes by the
 //! prompt: "edit" asks to change `f.txt` and writes it through the client,
 //! "read" reads it through the client, "slow" works until cancelled;
-//! anything else is answered with a few words.
+//! "spend" uses tokens and tells what (its words say how: "free", "euro",
+//! "total", "cut", "silent"); anything else is answered with a few words.
 
 use std::io::{BufRead as _, Write as _};
 
@@ -78,6 +79,8 @@ pub fn serve() {
     // The client takes subagents as sessions of their own.
     let mut subagents = false;
     let mut waiting: Vec<Value> = Vec::new();
+    // What the session cost so far, as "spend" adds to it.
+    let mut spent = 0.0;
     loop {
         let msg = match waiting.pop() {
             Some(msg) => msg,
@@ -134,6 +137,22 @@ pub fn serve() {
                 let text = params.pointer("/prompt/0/text").and_then(Value::as_str).unwrap_or_default().to_string();
                 let cwd = std::env::current_dir().unwrap();
                 let file = cwd.join("f.txt");
+                if text.contains("spend") {
+                    io.update(&session, json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "Spent." } }));
+                    spent += 0.0013;
+                    let mut update = json!({ "sessionUpdate": "usage_update", "used": 9972, "size": 1_048_576 });
+                    if !text.contains("silent") {
+                        let (amount, currency) = if text.contains("free") { (0.0, "USD") } else if text.contains("euro") { (0.42, "EUR") } else if text.contains("exact") { (0.0096, "USD") } else { (spent, "USD") };
+                        update["cost"] = json!({ "amount": amount, "currency": currency });
+                    }
+                    if text.contains("total") {
+                        update["cumulativeUsage"] = json!({ "totalTokens": 1500, "inputTokens": 1400, "outputTokens": 100, "cachedReadTokens": 400 });
+                    }
+                    io.update(&session, update);
+                    let reason = if text.contains("cut") { "max_tokens" } else { "end_turn" };
+                    io.reply(&id, json!({ "stopReason": reason, "usage": { "inputTokens": 100, "outputTokens": 10, "totalTokens": 1110, "cachedReadTokens": 1000 } }));
+                    continue;
+                }
                 if text.contains("delegate") && subagents {
                     // A subagent: a session of its own, announced, then its own traffic.
                     io.update(&session, json!({ "sessionUpdate": "subagent_update", "sessionId": "fake-child", "title": "Explorer", "description": "Find the form", "state": { "state": "running" } }));

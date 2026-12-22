@@ -121,6 +121,12 @@ fn two_agents_in_two_variants_and_one_carried_on(cx: &mut gpui_kit::TestAppConte
         assert_eq!(w.snapshot(cx).projects[0].tasks.iter().find(|t| !t.main).unwrap().sessions.last().and_then(|s| s.id.as_deref()), Some("after-clear"), "kept in the state");
     });
 
+    // The end of the session before is none of this one's; a turn's end in it says the agent went back to it.
+    workspace.update(cx, |w, _| {
+        let of_before = |event: &str| HookEvent { task: a.clone(), agent: None, event: event.into(), message: None, kind: None, file: None, said: None, replayed: None, session: Some(id.clone()), guessed: false, sub: Default::default(), worktree: None, call: None, plan: None };
+        assert!(w.of_a_session_before(&of_before("SessionEnd")) && !w.of_a_session_before(&of_before("Stop")));
+    });
+
     // A's turn over, out of sight: its agent is stopped, its tab says so,
     // and coming into view it resumes the same session.
     let view_a = workspace.update(cx, |w, _| w.projects[0].work()[0].live.view.clone().unwrap());
@@ -202,8 +208,20 @@ fn two_agents_in_two_variants_and_one_carried_on(cx: &mut gpui_kit::TestAppConte
     })
     .unwrap();
 
+    // A's profile marked otherwise while it runs: its row has the new mark at once, it runs as it was started.
+    let started = workspace.update(cx, |w, cx| w.task_profile(&a, cx).unwrap());
+    crate::state::update_profile("claude", |p| {
+        (p.color, p.mark) = (3, "W".into());
+        p.command = "another".into();
+        true
+    });
+    workspace.update(cx, |w, cx| {
+        let now = w.task_profile(&a, cx).unwrap();
+        assert_eq!((now.color, now.letter().as_str(), now.command.as_str()), (3, "W", started.command.as_str()));
+    });
+
     // A carried on by the other agent: told the task and where to look.
-    step(cx, &mut |w, window, cx| w.continue_with(&a, "other", window, cx));
+    step(cx, &mut |w, window, cx| w.continue_with(&a, crate::task::Who::Main, "other", window, cx));
     workspace.update(cx, |w, _| {
         let t = &w.projects[0].work()[0];
         assert_eq!(t.sessions.iter().map(|s| s.profile.as_str()).collect::<Vec<_>>(), ["claude", "claude", "other"], "the earlier sessions stay recorded");

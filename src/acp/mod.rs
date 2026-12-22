@@ -48,17 +48,37 @@ pub fn journal_found(root: &std::path::Path, tag: Option<&str>) -> std::path::Pa
     if !is_file(&now) && is_file(&before) { before } else { now }
 }
 
-/// Every file a task's conversation may have (journal, logs and its subagents' folder, under
-/// either name), and its checkpoints' thread names: what goes with it.
-pub fn journal_files(root: &std::path::Path) -> (Vec<std::path::PathBuf>, Vec<String>) {
+/// Every file the conversation of one of a task's agents may have (journal, logs and its subagents'
+/// folder, under either name), and its checkpoints' thread names: what goes with it.
+pub fn journal_files(root: &std::path::Path, tag: Option<&str>) -> (Vec<std::path::PathBuf>, Vec<String>) {
     let mut files = Vec::new();
     let mut threads = Vec::new();
-    for journal in [journal_path(root), journal_before(root)] {
+    for journal in [journal_of(root, tag), journal_of_before(root, tag)] {
         let log = host::log_path(&journal);
         threads.push(checkpoint::thread_name(Some(&journal)));
         files.extend([log.with_extension("log.old"), log, ideae_core::acp::children_dir(&journal), journal]);
     }
     (files, threads)
+}
+
+/// A chat's conversation out of its journal, as text another agent reads: what was asked and
+/// answered, each tool call a line. None when nothing was said.
+pub fn told_as_text(journal: &str) -> Option<String> {
+    use thread::Entry;
+    let mut thread = thread::Thread::default();
+    for op in journal.lines().filter_map(|line| serde_json::from_str(line).ok()) {
+        thread.apply(op);
+    }
+    let mut text = String::new();
+    for entry in &thread.entries {
+        match entry {
+            Entry::User { text: said } => text.push_str(&format!("## Asked\n\n{}\n\n", said.trim())),
+            Entry::Agent { text: said } if !said.trim().is_empty() => text.push_str(&format!("## Answered\n\n{}\n\n", said.trim())),
+            Entry::Tool(tool) if !tool.title.is_empty() => text.push_str(&format!("- {} ({})\n\n", tool.title, tool.status)),
+            _ => {}
+        }
+    }
+    (!text.is_empty()).then_some(text)
 }
 
 /// Forgets a thread's checkpoints in `repo`, on its host for a remote one.

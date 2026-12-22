@@ -231,8 +231,8 @@ fn chart(series: Vec<Series>, first: u32, label: fn(f64) -> String) -> Chart {
 /// The last `days` days up to `today`: tokens by model from `index` (each
 /// transcript paid for as `billing` says), money by model estimated where
 /// billed by the token, and `reported`: what chat agents said they cost,
-/// by day and agent.
-pub fn charts(index: &Index, billing: impl Fn(&Path) -> Billing, reported: &[(u32, String, f64)], today: u32, days: u32) -> Charts {
+/// by day and agent; `used`: the tokens they said, by day and model.
+pub fn charts(index: &Index, billing: impl Fn(&Path) -> Billing, reported: &[(u32, String, f64)], used: &[(u32, String, Tokens)], today: u32, days: u32) -> Charts {
     let first = today + 1 - days.min(today + 1);
     let n = (today + 1 - first) as usize;
     let mut tokens: BTreeMap<String, Vec<f64>> = BTreeMap::new();
@@ -258,6 +258,12 @@ pub fn charts(index: &Index, billing: impl Fn(&Path) -> Billing, reported: &[(u3
                 }
             }
         }
+    }
+    for (day, model, t) in used.iter().filter(|(day, ..)| (first..=today).contains(day)) {
+        let d = (day - first) as usize;
+        tokens.entry(model.clone()).or_insert_with(|| vec![0.; n])[d] += t.shown() as f64;
+        kinds.entry(model.clone()).or_insert_with(|| vec![Tokens::default(); n])[d].add(t);
+        split.add(t);
     }
     for (day, agent, usd) in reported.iter().filter(|(day, ..)| (first..=today).contains(day)) {
         money.entry((agent.clone(), false)).or_insert_with(|| vec![0.; n])[(day - first) as usize] += usd;
@@ -315,19 +321,20 @@ mod tests {
         let index = update(&index_file, std::slice::from_ref(&file));
         assert_eq!(index.files[&file].days[&(day + 1)]["claude-opus-5-5"].shown(), 3300);
         let reported = vec![(day + 1, "Gemini".to_string(), 0.5), (day - 40, "Gemini".to_string(), 9.)];
-        let c = charts(&index, |_| Billing::Tokens, &reported, day + 1, 7);
+        let c = charts(&index, |_| Billing::Tokens, &reported, &[(day + 1, "glm-5".into(), Tokens { input: 40, output: 2, ..Tokens::default() })], day + 1, 7);
         assert_eq!(c.tokens.days.len(), 7);
-        assert_eq!(c.tokens.series.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["claude-opus-5-5", "claude-sonnet-4-6"]);
+        assert_eq!(c.tokens.series.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["claude-opus-5-5", "claude-sonnet-4-6", "glm-5"]);
         let (_, total, parts) = &c.tokens.days[6];
-        assert_eq!((*total, parts[0]), (3300., 1.0), "the highest day is full height");
+        assert_eq!(*total, 3342., "a chat agent's tokens with the others'");
+        assert!((parts.iter().sum::<f32>() - 1.0).abs() < 1e-6, "the highest day is full height");
         assert!(c.estimated && !c.subscription);
-        assert_eq!(c.split, Tokens { input: 3100, cache_read: 3000, output: 350, ..Tokens::default() }, "kinds kept apart");
+        assert_eq!(c.split, Tokens { input: 3140, cache_read: 3000, output: 352, ..Tokens::default() }, "kinds kept apart");
         assert!(c.tokens.tips[6].contains("claude-opus-5-5: in 3k · cache write 0 · cache read 2k · out 300"), "{}", c.tokens.tips[6]);
         let opus = estimate("claude-opus-5-5", &Tokens { input: 3000, cache_read: 2000, output: 300, ..Tokens::default() }).unwrap();
         assert!((c.money.days[6].1 - opus - 0.5).abs() < 1e-9, "the estimate and what the chat agent said: {:?}", c.money.days[6]);
         assert!(c.money.tips[6].contains("≈ claude-opus-5-5") && c.money.tips[6].contains("\nGemini: $0.50"), "{}", c.money.tips[6]);
         // On a subscription: tokens, no money.
-        let c = charts(&index, |_| Billing::Subscription, &[], day + 1, 7);
+        let c = charts(&index, |_| Billing::Subscription, &[], &[], day + 1, 7);
         assert!(c.subscription && c.money.series.is_empty() && c.money.total == 0.);
         let _ = std::fs::remove_dir_all(&dir);
     }

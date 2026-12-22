@@ -6,8 +6,10 @@
 //! task's folder and profile, for a project's Insights: the last days only.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 
+use ideae_core::acp::thread::Tokens;
 use serde::{Deserialize, Serialize};
 
 /// Sessions remembered, the last ones: their cost grows from there.
@@ -25,6 +27,18 @@ struct Book {
     seen: BTreeMap<String, (f64, u64)>,
     /// By day: by the task's folder and profile (`folder\nprofile`).
     days: BTreeMap<u64, BTreeMap<String, f64>>,
+    /// The same of tokens: a session's when last seen, and each day's by
+    /// folder, profile and model (`folder\nprofile\nmodel`).
+    seen_tokens: BTreeMap<String, (Tokens, u64)>,
+    token_days: BTreeMap<u64, BTreeMap<String, Tokens>>,
+}
+
+/// The sessions seen longest ago make room.
+fn keep_last<T>(seen: &mut BTreeMap<String, (T, u64)>) {
+    while seen.len() > SESSIONS_KEPT {
+        let Some(oldest) = seen.iter().min_by_key(|(_, (_, at))| *at).map(|(k, _)| k.clone()) else { return };
+        seen.remove(&oldest);
+    }
 }
 
 fn path() -> std::path::PathBuf {
@@ -50,9 +64,6 @@ pub fn preload() {
     });
 }
 
-/// A cost as the host shows it ("$0.42"), in USD; None for another currency.
-pub use ideae_core::acp::usd;
-
 /// A session of `profile` in the task at `root` now costs `cost` (USD,
 /// all of it so far): its growth is added to today's. Returns today's
 /// total for the profile.
@@ -67,12 +78,7 @@ pub fn record(profile: &str, session: &str, cost: f64, root: &std::path::Path) -
     // Less than before: the agent counts it anew (a new session of that id).
     let grown = if cost >= before { cost - before } else { cost };
     book.seen.insert(session.to_string(), (cost, day));
-    if book.seen.len() > SESSIONS_KEPT {
-        let oldest = book.seen.iter().min_by_key(|(_, (_, at))| *at).map(|(k, _)| k.clone());
-        if let Some(oldest) = oldest {
-            book.seen.remove(&oldest);
-        }
-    }
+    keep_last(&mut book.seen);
     if grown > 0.0 {
         *book.days.entry(day).or_default().entry(format!("{}\n{profile}", root.display())).or_default() += grown;
         let first = day.saturating_sub(DAYS_KEPT);
@@ -86,6 +92,65 @@ pub fn record(profile: &str, session: &str, cost: f64, root: &std::path::Path) -
         std::thread::spawn(move || write(&copy));
     }
     total
+}
+
+/// A session has used `tokens` so far, all told, of `model` now: their
+/// growth is counted for today. Not where the agent keeps a transcript of
+/// its own that is counted (`own`, Claude Code's under its ACP adapter).
+pub fn record_tokens(profile: &str, session: &str, model: &str, tokens: Tokens, root: &std::path::Path, own: impl FnOnce() -> Option<PathBuf>) {
+    let mut book = book().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let day = today();
+    let before = book.seen_tokens.get(session).map_or_else(Tokens::default, |(t, _)| *t);
+    if before == tokens {
+        return;
+    }
+    book.seen_tokens.insert(session.to_string(), (tokens, day));
+    keep_last(&mut book.seen_tokens);
+    drop(book);
+    let own = own();
+    let fell = tokens.input < before.input || tokens.output < before.output || tokens.cache_read < before.cache_read || tokens.cache_write < before.cache_write;
+    let mut grown = tokens;
+    if !fell {
+        grown.take_back(&before);
+    }
+    let key = format!("{}\n{profile}\n{model}", root.display());
+    let count = move || {
+        if own.is_some_and(|file| file.is_file()) {
+            return;
+        }
+        let mut book = self::book().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        book.token_days.entry(day).or_default().entry(key).or_default().add(&grown);
+        let first = day.saturating_sub(DAYS_KEPT);
+        book.token_days.retain(|d, _| *d >= first);
+        let copy = book.clone();
+        drop(book);
+        if !cfg!(test) {
+            write(&copy);
+        }
+    };
+    if cfg!(test) { count() } else { drop(std::thread::spawn(count)) }
+}
+
+/// The session's total begins anew: what comes next is counted whole.
+pub fn forget_tokens(session: &str) {
+    book().lock().unwrap_or_else(std::sync::PoisonError::into_inner).seen_tokens.remove(session);
+}
+
+/// Tokens chat agents of the tasks `mine` says are a project's used, by
+/// day, profile and model (empty where the agent does not say).
+pub fn tokens_by_day(mine: impl Fn(&std::path::Path) -> bool) -> Vec<(u32, String, String, Tokens)> {
+    let book = book().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut out = Vec::new();
+    for (day, by) in &book.token_days {
+        for (key, tokens) in by {
+            let mut parts = key.rsplitn(3, '\n');
+            let (Some(model), Some(profile), Some(root)) = (parts.next(), parts.next(), parts.next()) else { continue };
+            if mine(std::path::Path::new(root)) {
+                out.push((*day as u32, profile.to_string(), model.to_string(), *tokens));
+            }
+        }
+    }
+    out
 }
 
 /// What `profile` has cost today.
@@ -124,8 +189,6 @@ fn write(book: &Book) {
 mod tests {
     #[test]
     fn a_session_counts_what_it_grew() {
-        assert_eq!(super::usd("$0.42"), Some(0.42));
-        assert_eq!(super::usd("0.42 EUR"), None);
         let profile = format!("p{}", std::process::id());
         let start = super::spent_today(&profile);
         let root = std::path::Path::new("/w/spend-test");
@@ -139,5 +202,30 @@ mod tests {
         let mine: f64 = days.iter().filter(|(_, p, _)| *p == profile).map(|(_, _, usd)| usd).sum();
         assert!((mine - 0.30).abs() < 1e-9, "{days:?}");
         assert!(super::by_day(|r| r == std::path::Path::new("/elsewhere")).is_empty());
+    }
+
+    #[test]
+    fn a_session_s_tokens_are_counted_once() {
+        use super::{Tokens, record_tokens, tokens_by_day};
+        let root = std::path::Path::new("/w/spend-tokens");
+        let t = |input, output| Tokens { input, output, ..Tokens::default() };
+        record_tokens("p", "ts1", "small", t(100, 10), root, || None);
+        record_tokens("p", "ts1", "small", t(100, 10), root, || None);
+        record_tokens("p", "ts1", "big", t(150, 30), root, || None);
+        // Its count begun anew: all of it is new.
+        record_tokens("p", "ts1", "big", t(20, 2), root, || None);
+        // The same session under a new journal: whole, though it is more than before.
+        super::forget_tokens("ts1");
+        record_tokens("p", "ts1", "big", t(30, 8), root, || None);
+        // Kept by the agent's own transcript: counted from there.
+        record_tokens("p", "ts2", "big", t(900, 900), root, || std::env::current_exe().ok());
+        let days: Vec<_> = tokens_by_day(|r| r == root).into_iter().map(|(_, p, m, t)| (p, m, t)).collect();
+        assert_eq!(days, [("p".into(), "big".into(), t(100, 30)), ("p".into(), "small".into(), t(100, 10))]);
+    }
+
+    #[test]
+    fn a_book_of_before_is_read() {
+        let book: super::Book = serde_json::from_str(r#"{"day":20000,"by_profile":{"p":0.5},"seen":{"s":[0.5,20000]},"days":{"20000":{"/w\np":0.5}}}"#).unwrap();
+        assert_eq!((book.by_profile["p"], book.seen["s"].0, book.token_days.len()), (0.5, 0.5, 0));
     }
 }

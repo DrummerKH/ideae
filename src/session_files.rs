@@ -98,12 +98,17 @@ fn jsonl_in(dir: &Path) -> Vec<PathBuf> {
     std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "jsonl") && p.is_file()).collect()
 }
 
+/// Every one of these sessions has a transcript among those found.
+fn all_found(ids: &[Option<&String>], found: &BTreeMap<PathBuf, Transcript>) -> bool {
+    !ids.is_empty() && ids.iter().all(|id| id.is_some_and(|id| found.keys().any(|p| p.file_stem().is_some_and(|s| s.to_string_lossy().ends_with(id.as_str())))))
+}
+
 /// The project's transcripts of every agent, the latest [`MOST`].
 pub fn find(w: &Wanted) -> Vec<Transcript> {
     let mut found: BTreeMap<PathBuf, Transcript> = BTreeMap::new();
-    let mut add = |t: Transcript| {
+    fn add(found: &mut BTreeMap<PathBuf, Transcript>, t: Transcript) {
         found.entry(t.path.clone()).or_insert(t);
-    };
+    }
     let questions = w.question_ids();
     let of = |id: &str| if questions.contains(id) { Of::Question } else { Of::Main };
     // Claude Code: a folder by working directory, a subagent's under its session's.
@@ -118,9 +123,9 @@ pub fn find(w: &Wanted) -> Vec<Transcript> {
             for file in jsonl_in(&dir.path()) {
                 let stem = file.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
                 for sub in jsonl_in(&dir.path().join(&stem).join("subagents")) {
-                    add(Transcript::new(sub, Kind::Claude, Of::Subagent));
+                    add(&mut found, Transcript::new(sub, Kind::Claude, Of::Subagent));
                 }
-                add(Transcript::new(file, Kind::Claude, of(&stem)));
+                add(&mut found, Transcript::new(file, Kind::Claude, of(&stem)));
             }
         }
     }
@@ -133,7 +138,7 @@ pub fn find(w: &Wanted) -> Vec<Transcript> {
             }
             let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
             let question = questions.iter().any(|id| stem.ends_with(id.as_str()));
-            add(Transcript::new(path, Kind::Codex, if question { Of::Question } else { Of::Main }));
+            add(&mut found, Transcript::new(path, Kind::Codex, if question { Of::Question } else { Of::Main }));
         }
     }
     // Sessions the tasks know of, wherever their agent keeps them.
@@ -147,23 +152,28 @@ pub fn find(w: &Wanted) -> Vec<Transcript> {
             };
             let Some(id) = s.id.as_deref() else { continue };
             if let Some(path) = profile.adapter().transcript(profile, &t.path, Some(id)).filter(|p| p.file_stem().is_some_and(|s| s.to_string_lossy().ends_with(id))) {
-                add(Transcript::new(path, kind, Of::Main));
+                add(&mut found, Transcript::new(path, kind, Of::Main));
             }
         }
-        // Chats: the task's own, and each question's beside it.
+        // Chats: the task's own, and each question's beside it. Not one
+        // whose agent kept all of its sessions in transcripts read above
+        // (Claude Code, Codex behind an adapter): counted twice.
+        let kept = |ids: Vec<Option<&String>>| all_found(&ids, &found);
+        let own_kept = kept(t.sessions.iter().filter(|s| w.profile(&s.profile).is_some_and(|p| p.acp)).map(|s| s.id.as_ref()).collect());
+        let kept: Vec<bool> = t.questions.iter().map(|q| kept(q.session.iter().chain(&q.before).map(Some).collect())).collect();
         let chat = crate::acp::journal_found(&t.path, None);
-        if chat.is_file() {
-            add(Transcript { cwd: Some(t.path.clone()), ..Transcript::new(chat, Kind::Acp, Of::Main) });
+        if !own_kept && chat.is_file() {
+            add(&mut found, Transcript { cwd: Some(t.path.clone()), ..Transcript::new(chat, Kind::Acp, Of::Main) });
         }
-        for q in &t.questions {
+        for (q, _) in t.questions.iter().zip(kept).filter(|(_, kept)| !kept) {
             let chat = crate::acp::journal_found(&t.path, Some(&format!("q-{}", q.id)));
             if chat.is_file() {
-                add(Transcript { cwd: Some(t.path.clone()), ..Transcript::new(chat, Kind::Acp, Of::Question) });
+                add(&mut found, Transcript { cwd: Some(t.path.clone()), ..Transcript::new(chat, Kind::Acp, Of::Question) });
             }
         }
     }
-    for t in archived(w) {
-        add(t);
+    for t in archived(w, &found) {
+        add(&mut found, t);
     }
     let mut all: Vec<(u64, Transcript)> = found.into_values().map(|t| (mtime(&t.path), t)).collect();
     all.sort_by(|a, b| b.0.cmp(&a.0));
@@ -202,7 +212,7 @@ fn rollout_cwd(path: &Path) -> Option<String> {
 /// What the project's archived tasks keep of their sessions: the agent's
 /// own files where they still are, else taken out of the archive once
 /// (into `insights/archived/`, gone with the archive).
-fn archived(w: &Wanted) -> Vec<Transcript> {
+fn archived(w: &Wanted, found: &BTreeMap<PathBuf, Transcript>) -> Vec<Transcript> {
     // A folder per project: one project's read never clears another's.
     let cache = crate::state::state_dir().join("insights").join("archived").join(format!("{:016x}", sessions::hash(w.project.to_string_lossy().as_bytes())));
     let mut kept = BTreeSet::new();
@@ -242,7 +252,8 @@ fn archived(w: &Wanted) -> Vec<Transcript> {
         }
         out.extend(wanted.into_iter().map(|(t, _)| t).filter(|t| t.path.is_file()));
         let chat = if chat.is_file() { chat } else { chat_taken };
-        if chat.is_file() {
+        let chats: Vec<Option<&String>> = meta.sessions.iter().filter(|s| w.profile(&s.profile).is_some_and(|p| p.acp)).map(|s| s.id.as_ref()).collect();
+        if !all_found(&chats, found) && chat.is_file() {
             out.push(Transcript { cwd: Some(meta.worktree.clone()), ..Transcript::new(chat, Kind::Acp, Of::Main) });
         }
     }
