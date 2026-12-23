@@ -357,7 +357,7 @@ impl ChatView {
     }
 
     /// Yours, on the right, as wide as it needs up to most of the column;
-    /// beside it, in the room it leaves, what can be done with it.
+    /// under it, while the pointer is on its row, what can be done with it.
     pub(super) fn render_prompt(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let shown = self.text_of(ix);
         let Some(Entry::User { text }) = self.thread.entries.get(ix) else { return div().into_any_element() };
@@ -388,7 +388,8 @@ impl ChatView {
         let instead = (self.readonly.is_none() && self.can_instead()).then(|| {
             Button::new(("chat-instead", ix)).xsmall().ghost().label("Edit from here").tooltip("Changed and sent in its place: the agent forgets what came after it").on_click(cx.listener(move |this, _, window, cx| this.begin_instead(ix, window, cx)))
         });
-        let actions = h_flex().flex_none().gap_1().pt_1().opacity(0.).group_hover(group.clone(), |s| s.opacity(1.)).children(back).children(instead).children(change).child(self.copy_button(("chat-user-copy", ix), ix, cx));
+        // Under it, inside the row that keeps them shown: beside a long prompt they stood out of it.
+        let actions = h_flex().id(("chat-user-actions", ix)).test_support().max_w_full().flex_wrap().justify_end().gap_1().opacity(0.).group_hover(group.clone(), |s| s.opacity(1.)).children(back).children(instead).children(change).child(self.copy_button(("chat-user-copy", ix), ix, cx));
         let body = self.markdown(format!("chat-user-{ix}").into(), ix, 0, shown, cx);
         let theme = cx.theme();
         let more = (left > 0 || self.whole.contains(&ix)).then(|| {
@@ -415,7 +416,7 @@ impl ChatView {
         let bubble = v_flex().items_end().gap_1().max_w(relative(0.8)).children(pictures).when(!shown_empty(&self.thread, ix), |d| {
             d.child(div().px_3().py_2().rounded_lg().bg(theme.muted).text_size(px(TEXT)).line_height(px(TEXT_LINE)).child(body).children(more.map(|more| h_flex().child(more))))
         });
-        div().px_4().py_1p5().w_full().group(group).child(h_flex().w_full().justify_end().items_start().gap_2().child(actions).child(bubble)).into_any_element()
+        div().px_4().py_1p5().w_full().id(("chat-user-row", ix)).test_support().group(group).child(v_flex().w_full().items_end().gap_0p5().child(bubble).child(actions)).into_any_element()
     }
 }
 

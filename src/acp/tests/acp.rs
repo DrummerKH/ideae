@@ -343,6 +343,19 @@ fn an_acp_agent_answered_by_the_rules() {
     assert!(w.thread.entries.iter().any(|e| matches!(e, Entry::Tool(t) if t.decided.as_deref() == Some("Declined: no answer in 1 s"))));
     w.send(ToHost::Stop);
 
+    // Auto's short time to answer does not stay once it is not on Auto.
+    let mut w = Window::open(HostSpec { policy: "rules".into(), judge_secs: 5, auto_unanswered_secs: 120, unanswered_secs: 3600, ..spec.clone() });
+    w.until("a session", |t, _| matches!(t.status, Status::Idle | Status::Done));
+    w.send(ToHost::prompt("command git push"));
+    let left = |t: &Thread| {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+        t.asking().and_then(|t| t.permission.as_ref()?.until).map(|until| until.saturating_sub(now) / 1000)
+    };
+    w.until("asked, with Auto's time", |t, _| left(t).is_some_and(|s| s <= 120));
+    w.send(ToHost::Policy { policy: "ask".into() });
+    w.until("the time of any other", |t, _| left(t).is_some_and(|s| s > 3000));
+    w.send(ToHost::Stop);
+
     // A daily limit: the turn that spends it stops, the next is not sent.
     let mut w = Window::open(HostSpec { budget: Some(0.005), ..spec.clone() });
     w.until("a session", |t, _| matches!(t.status, Status::Idle | Status::Done));
@@ -758,37 +771,46 @@ fn an_acp_agent_judged_by_its_model() {
     w.send(ToHost::prompt("command python3 a.py"));
     w.until("the same again", |t, _| turns(t, 2));
     assert_eq!(judged(), 1, "not asked twice");
+    // One it wrote in the temporary folder is shown to it too.
+    let away = std::env::temp_dir().join(format!("ideae-judge-away-{}", std::process::id()));
+    std::fs::create_dir_all(&away).unwrap();
+    std::fs::write(away.join("dec.py"), "print('judge-away')\n").unwrap();
+    w.send(ToHost::prompt(format!("command cd {} && python3 dec.py", away.display())));
+    w.until("let through as well", |t, _| turns(t, 3));
+    let shown = std::fs::read_to_string(dir.join("judge.txt")).unwrap();
+    let _ = std::fs::remove_dir_all(&away);
+    assert!(shown.contains("print('judge-away')"), "{shown}");
     w.send(ToHost::prompt("command ./x judge-tool"));
     w.until("its own tools declined, and its answer not taken", |t, _| t.status == Status::Asking);
     let asked = last(&w.thread).permission.unwrap();
     assert_eq!(asked.why.as_deref(), Some("Not judged by the model: it tried to act instead of answering"));
     w.send(ToHost::Answer { request: asked.request, option: None });
-    w.until("over", |t, _| turns(t, 3));
+    w.until("over", |t, _| turns(t, 4));
     std::fs::write(dir.join("a.py"), "print('judge-no')\n").unwrap();
     w.send(ToHost::prompt("command python3 a.py"));
     w.until("its script changed", |t, _| t.status == Status::Asking);
-    assert_eq!(judged(), 3);
+    assert_eq!(judged(), 4);
     let asked = last(&w.thread).permission.unwrap();
     assert_eq!(asked.why.as_deref(), Some("The model asks you: it posts somewhere"));
     assert_eq!(asked.always, ["run python3 a.py"]);
     w.send(ToHost::Answer { request: asked.request, option: Some("yes".into()) });
-    w.until("your yes", |t, _| turns(t, 4));
+    w.until("your yes", |t, _| turns(t, 5));
     w.send(ToHost::prompt("command python3 a.py"));
-    w.until("your yes holds", |t, _| turns(t, 5));
-    assert_eq!((judged(), last(&w.thread).decided.as_deref()), (3, Some("Allowed: the same as you allowed before")));
+    w.until("your yes holds", |t, _| turns(t, 6));
+    assert_eq!((judged(), last(&w.thread).decided.as_deref()), (4, Some("Allowed: the same as you allowed before")));
 
     w.send(ToHost::prompt("command git push"));
     w.until("a push", |t, _| t.status == Status::Asking);
     let asked = last(&w.thread).permission.unwrap();
-    assert_eq!((judged(), asked.why.as_deref(), asked.always.len()), (3, Some("Always asked: it pushes"), 0));
+    assert_eq!((judged(), asked.why.as_deref(), asked.always.len()), (4, Some("Always asked: it pushes"), 0));
     w.send(ToHost::Answer { request: asked.request, option: None });
-    w.until("declined", |t, _| turns(t, 6));
+    w.until("declined", |t, _| turns(t, 7));
 
     // Asked with no turn at work (a subagent in the background): Esc answers that too.
     w.send(ToHost::prompt("ask later"));
-    w.until("asked after its turn", |t, _| turns_ended(t) == 7 && t.status == Status::Asking);
+    w.until("asked after its turn", |t, _| turns_ended(t) == 8 && t.status == Status::Asking);
     w.send(ToHost::Cancel);
-    w.until("answered", |t, _| turns(t, 7) && t.asking().is_none());
+    w.until("answered", |t, _| turns(t, 8) && t.asking().is_none());
     // More scripts than it is shown: yours, not judged by some of them.
     for n in 0..5 {
         std::fs::write(dir.join(format!("s{n}.py")), "").unwrap();
@@ -798,19 +820,19 @@ fn an_acp_agent_judged_by_its_model() {
     let asked = last(&w.thread).permission.unwrap();
     assert_eq!(asked.why.as_deref(), Some("Not judged by the model: there is too much of it to be shown whole"));
     w.send(ToHost::Answer { request: asked.request, option: None });
-    w.until("declined", |t, _| turns(t, 8));
+    w.until("declined", |t, _| turns(t, 9));
 
     // Stopped while it is judged: nothing is left asking.
     w.send(ToHost::prompt("command ./x judge-slow"));
     w.until("being judged", |t, _| t.entries.iter().any(|e| matches!(e, Entry::Tool(t) if t.judging)));
     w.send(ToHost::Cancel);
-    w.until("stopped", |t, _| turns(t, 9));
+    w.until("stopped", |t, _| turns(t, 10));
     assert!(!last(&w.thread).judging && last(&w.thread).permission.is_none());
 
     // "Always" is ideae's, and holds for a question that waits.
-    w.send(ToHost::Rules { always: vec!["run git fetch *".into()], judge_secs: 1 });
+    w.send(ToHost::Rules { always: vec!["run git fetch *".into()], judge_secs: 1, auto_unanswered_secs: 0 });
     w.send(ToHost::prompt("command git fetch origin"));
-    w.until("always allowed", |t, _| turns(t, 10));
+    w.until("always allowed", |t, _| turns(t, 11));
     assert_eq!(last(&w.thread).decided.as_deref(), Some("Allowed: always in this project (git fetch *)"));
     // No answer in time, twice: it is not asked any more, and that is said.
     for n in 0..2 {
@@ -821,9 +843,9 @@ fn an_acp_agent_judged_by_its_model() {
         if n == 0 {
             w.send(ToHost::Answer { request: asked.request, option: None });
         } else {
-            w.send(ToHost::Rules { always: asked.always, judge_secs: 1 });
+            w.send(ToHost::Rules { always: asked.always, judge_secs: 1, auto_unanswered_secs: 0 });
         }
-        w.until("over", |t, _| turns(t, 11 + n));
+        w.until("over", |t, _| turns(t, 12 + n));
     }
     assert!(w.thread.entries.iter().any(|e| matches!(e, Entry::Notice { text } if text.contains("by its rules alone"))));
     let before = judged();

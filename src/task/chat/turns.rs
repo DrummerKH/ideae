@@ -1,8 +1,9 @@
 //! A turn of a chat as it is shown: your prompt, a line that sums its steps
 //! up (thinking, reading, commands, edits), what its agent said and what it
 //! changed. The steps themselves are behind that line; while it works, the
-//! last few are under it. What needs you is never behind it: a question, an
-//! error, what failed.
+//! last few are under it. A step that failed is one of them: its agent mostly
+//! goes round it. What needs you is never behind it: a question, an error the
+//! turn ended with.
 
 use super::*;
 
@@ -10,8 +11,6 @@ use crate::acp::thread::Tool;
 
 /// While a turn runs, this many of its last steps are shown.
 const TAIL: usize = 3;
-/// Of the steps that failed in a turn folded, the last ones shown.
-const FAILED: usize = 3;
 /// The changed files listed under a turn before "and N more".
 const FILES: usize = 6;
 
@@ -77,6 +76,17 @@ fn is_step(entry: &Entry) -> bool {
     matches!(entry, Entry::Thought { .. } | Entry::Tool(_) | Entry::Plan { .. })
 }
 
+/// An agent the step started (ideae's `ask_agent`, `start_task`), by the id
+/// it was given; none for another step.
+fn started(tool: &Tool) -> Option<u32> {
+    let title = tool.title.replace('_', " ");
+    if !title.contains("ask agent") && !title.contains("start task") {
+        return None;
+    }
+    let (_, after) = tool.output.split_once("as id ")?;
+    after.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
+}
+
 /// The worktree's own path left out: it is where everything happens.
 pub(super) fn from_root(text: &str, root: &str) -> String {
     if root.len() < 2 || !text.contains(root) {
@@ -113,8 +123,11 @@ pub(super) fn line_of(tool: &Tool, root: &str) -> Line {
     let why = why.flatten();
     let file = matches!(tool.kind.as_str(), "read" | "edit" | "delete" | "move").then(|| tool.locations.first()).flatten().map(|at| format!("{}{}", at.path, at.line.map(|n| format!(":{n}")).unwrap_or_default()));
     let (verb, what, code) = match about {
+        // Named by itself, perhaps cut: once is enough.
+        Some(about) if tool.kind == "execute" && about.trim().starts_with(title.trim_end_matches(['…', '.', ' '])) => (None, first(&about), true),
         // A command named in words: the words, then the command.
         Some(about) if tool.kind == "execute" => ((!title.is_empty() && !matches!(title.as_str(), "bash" | "shell")).then(|| title.clone().into()), first(&about), true),
+        Some(about) if started(tool).is_some() => (Some("Asked an agent".into()), first(&about), false),
         // "read" of a file.
         Some(about) => (Some(word(if title.is_empty() { &tool.kind } else { &title })), first(&about), true),
         None if tool.kind == "execute" => (None, first(&title), true),
@@ -165,19 +178,16 @@ impl ChatView {
         let (running, open) = (self.is_running(&turn), self.is_open(turn.start));
         let entries = &self.thread.entries;
         let mut sum = Sum::default();
-        let (mut steps, mut failed) = (Vec::new(), Vec::new());
+        let mut steps = Vec::new();
         for ix in turn.clone().filter(|&ix| is_step(&entries[ix])) {
             sum.add(&entries[ix]);
             // The plan is over the prompt while it is followed.
             if !matches!(entries[ix], Entry::Plan { .. }) {
                 steps.push(ix);
             }
-            if matches!(&entries[ix], Entry::Tool(t) if t.status == "failed") {
-                failed.push(ix);
-            }
         }
         let tail = if running { steps.len().saturating_sub(TAIL) } else { steps.len() };
-        let shown: HashSet<usize> = steps[tail..].iter().chain(&failed[failed.len().saturating_sub(FAILED)..]).copied().collect();
+        let shown: HashSet<usize> = steps[tail..].iter().copied().collect();
         let row = |entry, part| Row { entry, part, gap: false, start: 0, end: 0, text: None };
         let prompt = matches!(entries.get(turn.start), Some(Entry::User { .. }));
         let mut rows = Vec::new();
@@ -205,7 +215,7 @@ impl ChatView {
                     rows.extend(self.blocks_of(ix, &kept));
                 }
                 entry if is_step(entry) => {
-                    let asks = matches!(entry, Entry::Tool(t) if t.permission.is_some() || t.judging);
+                    let asks = matches!(entry, Entry::Tool(t) if t.permission.is_some() || t.judging || started(t).is_some());
                     if open || asks || shown.contains(&ix) {
                         rows.push(row(ix, Part::Entry));
                     }
@@ -281,7 +291,7 @@ impl ChatView {
         }
     }
 
-    fn line(&mut self, ix: usize) -> Option<Line> {
+    pub(super) fn line(&mut self, ix: usize) -> Option<Line> {
         if let Some(line) = self.lines.get(&ix) {
             return Some(line.clone());
         }
@@ -354,7 +364,7 @@ impl ChatView {
                     .hover(|s| s.text_color(theme.foreground))
                     .child(if open { "▾" } else { "▸" })
                     .child(said)
-                    .when(sum.failed > 0, |d| d.child(div().text_color(theme.danger).child(format!("· {} failed", sum.failed))))
+                    .when(sum.failed > 0, |d| d.child(format!("· {} failed", sum.failed)))
                     .on_click(cx.listener(move |this, _, _, cx| this.fold(start, cx))),
             )
             .into_any_element()
@@ -374,7 +384,9 @@ impl ChatView {
         let signs = |added: u32, removed: u32| {
             h_flex().flex_none().gap_1().children((added > 0).then(|| div().text_color(theme.success).child(format!("+{added}")))).children((removed > 0).then(|| div().text_color(theme.danger).child(format!("−{removed}"))))
         };
-        let rows = changed.files.iter().take(FILES).enumerate().map(|(n, file)| {
+        let all = self.all_changed.contains(&start);
+        let shown = if all { changed.files.len() } else { FILES.min(changed.files.len()) };
+        let rows = changed.files.iter().take(shown).enumerate().map(|(n, file)| {
             let path = file.file.clone();
             h_flex()
                 .id(SharedString::from(format!("chat-changed-{start}-{n}")))
@@ -390,7 +402,27 @@ impl ChatView {
                 .child(signs(file.added, file.removed))
                 .on_click(cx.listener(move |this, _, window, cx| this.review(path.clone(), 0, window, cx)))
         });
-        let more = count.saturating_sub(FILES);
+        let more = count - shown;
+        let last = changed.files.last().map(|f| f.file.clone()).unwrap_or_default();
+        // Past those kept with the turn, the rest is in Changes alone.
+        let rest = (more > 0 || all).then(|| {
+            div()
+                .id(("chat-changed-more", start))
+                .test_support()
+                .pl(px(18.))
+                .text_color(muted)
+                .cursor_pointer()
+                .hover(|s| s.text_color(theme.foreground))
+                .child(match (all, more) {
+                    (false, _) => format!("and {more} more"),
+                    (true, 0) => "Show fewer".into(),
+                    (true, _) => format!("and {more} more, in Changes"),
+                })
+                .on_click(cx.listener(move |this, _, window, cx| match all && more > 0 {
+                    true => this.review(last.clone(), 0, window, cx),
+                    false => this.list_changed(start, ix, cx),
+                }))
+        });
         whole
             .text_color(theme.foreground)
             .pt_3()
@@ -405,10 +437,20 @@ impl ChatView {
                             .child(signs(added, removed)),
                     )
                     .children(rows)
-                    .when(more > 0, |d| d.child(div().pl(px(18.)).text_color(muted).child(format!("and {more} more")))),
+                    .children(rest),
             )
             .children(copy.map(|c| c.pt_1().text_color(muted)))
             .into_any_element()
+    }
+
+    /// Every file a turn changed listed under it, or the first few again.
+    fn list_changed(&mut self, start: usize, ix: usize, cx: &mut Context<Self>) {
+        self.list.pause_following_tail();
+        if !self.all_changed.remove(&start) {
+            self.all_changed.insert(start);
+        }
+        self.relaid(self.rows_of(ix));
+        cx.notify();
     }
 
     /// A file's change in the Changes tab, once this view is done with the click.
@@ -496,6 +538,15 @@ impl ChatView {
                         }),
                 ),
             )
+            .children(started(tool).map(|id| {
+                Button::new(("chat-started", ix)).xsmall().ghost().label("Open").tooltip("Show the agent it started").on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    let task = this.task.clone();
+                    window.defer(cx, move |_, cx| {
+                        let _ = task.update(cx, |_, cx| cx.emit(TaskEvent::ShowStarted(id)));
+                    });
+                }))
+            }))
             .when(!asks, |d| d.child(div().flex_none().text_color(muted).child(if open { "▾" } else { "▸" })));
         let mut body = v_flex().gap_1().text_xs().child(head);
         if let (Some(why), false) = (&line.why, open) {
@@ -539,6 +590,9 @@ impl ChatView {
             body = body.child(div().pl(px(20.)).text_color(muted).child("The agent's model checks whether it may run…"));
         }
         if let Some(permission) = &permission {
+            if permission.until.is_some() {
+                self.tick(cx);
+            }
             body = body.child(self.render_answers(ix, permission, cx));
         }
         let warning = cx.theme().warning;
@@ -605,6 +659,8 @@ mod tests {
         assert_eq!(said(&tool("Run the tests", "execute", Some("cargo test"))), (Some("Run the tests".into()), "cargo test".into(), true));
         assert_eq!(said(&tool("Reading form.ts", "read", None)), (None, "Reading form.ts".into(), false));
         assert_eq!(from_root("ls /w/task /w/task2 /w/task/x", root), "ls . /w/task2 x", "a folder beside it keeps its name");
+        let named = Tool { about: Some("cd x && curl a.b\npython3 b.py".into()), ..tool("cd x && curl…", "execute", None) };
+        assert_eq!((line_of(&named, root).verb, line_of(&named, root).what.as_ref()), (None, "cd x && curl a.b …"));
         let failed = Tool { status: "failed".into(), output: "one\nerror: no such file\nend\n".into(), ..tool("cargo test", "execute", None) };
         assert_eq!(line_of(&failed, root).why.as_deref(), Some("error: no such file"));
         assert_eq!((lasted(400), lasted(843_000), lasted(7_500_000)), ("1s".into(), "14m 3s".into(), "2h 5m".into()));

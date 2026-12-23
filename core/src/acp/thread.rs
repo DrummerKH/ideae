@@ -267,6 +267,9 @@ pub struct Permission {
     /// Why you are asked, where that is known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
+    /// When it is declined unanswered, in ms since the epoch; None: it waits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<u64>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -340,6 +343,9 @@ pub struct Usage {
     /// Dollars the session cost since ideae has it: what the agent's own
     /// count grew by, one it began anew added to what was.
     pub spent: Option<f64>,
+    /// Dollars Auto's checks of commands cost, beside the session's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checks: Option<f64>,
     /// Tokens of the last turn, and of the session: the agent's running
     /// total where it keeps one (`total_told`), else its turns' added up.
     pub turn: Option<Tokens>,
@@ -362,10 +368,12 @@ impl Usage {
         }
     }
 
-    /// The price in words; None for none, or for nothing: a model that is
+    /// The price in words, Auto's checks in it; None for none, or for nothing: a model that is
     /// free and one whose price the agent does not know are told alike.
     pub fn priced(&self) -> Option<String> {
-        self.price().filter(|(amount, _)| *amount > 0.).map(|(amount, currency)| super::money(amount, currency))
+        let checks = self.checks.unwrap_or(0.);
+        let (amount, currency) = self.price().map(|(amount, currency)| (if currency == "USD" { amount + checks } else { amount }, currency))?;
+        (amount > 0.).then(|| super::money(amount, currency))
     }
 
     pub fn usd(&self) -> Option<f64> {
@@ -616,6 +624,8 @@ mod tests {
         assert_eq!((euro.usd(), euro.priced().as_deref()), (None, Some("0.42 EUR")));
         let small = Usage { cost: Some("$0.00".into()), amount: Some(0.0013), currency: Some("USD".into()), ..Usage::default() };
         assert_eq!((small.usd(), small.priced().as_deref()), (Some(0.0013), Some("<$0.01")));
+        let checked = |amount, currency: &str| Usage { amount: Some(amount), currency: Some(currency.into()), checks: Some(0.05), ..Usage::default() }.priced();
+        assert_eq!((checked(0.42, "USD").as_deref(), checked(0.42, "EUR").as_deref()), (Some("$0.47"), Some("0.42 EUR")));
         assert_eq!(Usage { cost: Some("$0.00".into()), ..Usage::default() }.priced(), None);
     }
 }

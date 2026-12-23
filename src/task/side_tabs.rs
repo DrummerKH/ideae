@@ -64,8 +64,7 @@ impl TaskView {
             _ => {
                 // The rest of the kinds have theirs from tab_icon.
                 let path = match tab.agent {
-                    Some(Who::Question(_)) => "side-icons/message-circle-question-mark.svg",
-                    Some(_) => "side-icons/bot.svg",
+                    Some(who) => self.question_icon(who),
                     None => "side-icons/square-terminal.svg",
                 };
                 (drawn(path), StyledText::new(label))

@@ -232,6 +232,10 @@ with_defaults! {
         /// not know, before you.
         #[serde(default = "yes")]
         pub judge_commands: bool = true,
+        /// Minutes a question of a chat on Auto waits, while that model looks
+        /// at commands, before it is declined with its reason; 0: as others do.
+        #[serde(default = "auto_unanswered")]
+        pub auto_unanswered_minutes: u32 = 3,
         /// What you always allow chat agents, by project ([`ideae_core::acp::policy::always_for`]).
         #[serde(default)]
         pub always_allowed: std::collections::BTreeMap<String, Vec<String>> = Default::default(),
@@ -461,6 +465,10 @@ with_defaults! {
         #[serde(skip)]
         pub chosen: std::collections::BTreeSet<String> = Default::default(),
     }
+}
+
+fn auto_unanswered() -> u32 {
+    3
 }
 
 fn yes() -> bool {

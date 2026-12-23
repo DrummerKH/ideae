@@ -265,6 +265,15 @@ impl Workspace {
         }
     }
 
+    /// A prompt of yours put rows away: their tabs go with them.
+    pub(super) fn put_away_child_tabs(&mut self, task: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        // A subagent's own worktree has its transcript for what it is.
+        let Some(entry) = self.entry(task).filter(|e| e.live.side.is_none()) else { return };
+        let Some(view) = entry.live.view.clone() else { return };
+        let rows: Vec<String> = entry.live.children.iter().map(|r| r.child.id.clone()).collect();
+        view.update(cx, |t, cx| t.put_away_children(&rows, window, cx));
+    }
+
     /// A subagent's worktree, opened: its transcript in front, as its
     /// agent's task knows it, else as its files tell.
     pub(super) fn show_side_child(&mut self, path: &Path, view: &Entity<TaskView>, window: &mut Window, cx: &mut Context<Self>) {

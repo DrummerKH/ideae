@@ -11,7 +11,7 @@ use super::thread::{Op, Picture, Thread};
 
 /// Bumped when the messages change: a window meeting a host of another
 /// version starts a new one, which takes the session over.
-pub const VERSION: u32 = 6;
+pub const VERSION: u32 = 7;
 
 /// What the host is to run.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -44,6 +44,10 @@ pub struct HostSpec {
     pub mcp: Option<(String, Vec<String>, Vec<(String, String)>)>,
     /// A question left unanswered this many seconds is declined; 0: it waits.
     pub unanswered_secs: u64,
+    /// The same of a question on Auto while its judge looks at commands; 0:
+    /// as `unanswered_secs`.
+    #[serde(default)]
+    pub auto_unanswered_secs: u64,
     /// The agent's name, for a desktop notification while no window is
     /// there to ask in; None: none (tests, notifications off).
     pub notify_as: Option<String>,
@@ -91,6 +95,8 @@ pub enum ToHost {
     Cancel,
     /// An answer to a permission question; None declines it.
     Answer { request: u64, option: Option<String> },
+    /// A permission question waits for you, however long.
+    Wait { request: u64 },
     Choose { id: String, value: String },
     /// Sign in by a method the agent runs itself.
     Authenticate { method: String },
@@ -132,8 +138,14 @@ pub enum ToHost {
     Restore { ix: usize },
     /// Who answers permission questions from now on.
     Policy { policy: String },
-    /// What you always allow, and whether the judge is asked, from now on.
-    Rules { always: Vec<String>, judge_secs: u64 },
+    /// What you always allow, whether the judge is asked and how long a
+    /// question on Auto waits, from now on.
+    Rules {
+        always: Vec<String>,
+        judge_secs: u64,
+        #[serde(default)]
+        auto_unanswered_secs: u64,
+    },
     /// End the agent and the host.
     Stop,
 }

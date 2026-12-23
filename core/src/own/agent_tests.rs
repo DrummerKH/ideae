@@ -415,13 +415,42 @@ fn a_command_is_judged_where_it_runs() {
     let mut chat = Chat::open("where", &api, "rules");
     std::fs::write(chat.file("other"), "here").unwrap();
     chat.spec.judge_secs = 0;
-    chat.send(ToHost::Rules { always: Default::default(), judge_secs: 0 });
+    chat.send(ToHost::Rules { always: Default::default(), judge_secs: 0, auto_unanswered_secs: 0 });
     chat.send(ToHost::prompt("go"));
     chat.until("it asks", |t| t.asking().is_some());
     let request = chat.thread.asking().unwrap().permission.clone().unwrap().request;
     chat.send(ToHost::Answer { request, option: None });
     chat.until("it ends", |t| t.status == Status::Done && t.last_said() == Some("ok"));
     assert!(result(&api.bodies()[1]).contains("declined") && result(&api.bodies()[2]) == "here");
+    chat.end();
+}
+
+/// On Auto it goes on when nobody answers, told why it was asked; not for
+/// ever, and not when you say you will answer.
+#[test]
+fn a_question_nobody_answers_is_declined_with_its_reason() {
+    let api = api(|asked, n| if last(&asked.body).contains("did not answer") && n > 4 { Reply::says("ok") } else { Reply::calls(&[("shell", json!({ "command": format!("git push origin b{n}") }))]) });
+    let mut chat = Chat::open("unanswered", &api, "rules");
+    chat.send(ToHost::Rules { always: Default::default(), judge_secs: 5, auto_unanswered_secs: 1 });
+    chat.send(ToHost::prompt("go"));
+    chat.until("it is asked with a deadline", |t| t.asking().and_then(|a| a.permission.as_ref()).is_some_and(|p| p.until.is_some()));
+    chat.until("the fourth waits", |t| t.asking().and_then(|a| a.permission.as_ref()).is_some_and(|p| p.until.is_none()));
+    let decided: Vec<String> = chat.thread.entries.iter().filter_map(|e| match e { Entry::Tool(t) => t.decided.clone(), _ => None }).collect();
+    assert_eq!(decided, vec!["Declined: no answer in 1 s. Always asked: it pushes"; 3]);
+    let told = result(&api.bodies()[1]);
+    assert!(told.contains("did not answer in 1 s") && told.contains("Why it was asked: Always asked: it pushes."), "{told}");
+    // Yours resets the count: the next has its time again, until you say wait.
+    let request = |chat: &Chat| chat.thread.asking().unwrap().permission.clone().unwrap().request;
+    chat.send(ToHost::Answer { request: request(&chat), option: None });
+    chat.until("timed again", |t| t.asking().and_then(|a| a.permission.as_ref()).is_some_and(|p| p.until.is_some()));
+    chat.send(ToHost::Wait { request: request(&chat) });
+    chat.until("it waits", |t| t.asking().and_then(|a| a.permission.as_ref()).is_some_and(|p| p.until.is_none()));
+    let asked = request(&chat);
+    std::thread::sleep(std::time::Duration::from_millis(1300));
+    assert_eq!(request(&chat), asked);
+    chat.send(ToHost::Policy { policy: "ask".into() });
+    chat.send(ToHost::Cancel);
+    chat.until("it ends", |t| t.asking().is_none());
     chat.end();
 }
 

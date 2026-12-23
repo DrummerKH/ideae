@@ -97,7 +97,7 @@ impl Workspace {
         if old.diff_ignore_whitespace != new.diff_ignore_whitespace {
             cx.set_global(crate::task::DiffWhitespace);
         }
-        if old.judge_commands != new.judge_commands || old.always_allowed != new.always_allowed {
+        if old.judge_commands != new.judge_commands || old.always_allowed != new.always_allowed || old.auto_unanswered_minutes != new.auto_unanswered_minutes {
             cx.set_global(crate::task::ChatRules);
         }
         if old.diff_expand_lines != new.diff_expand_lines {

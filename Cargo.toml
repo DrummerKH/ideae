@@ -256,6 +256,8 @@ gpui-cn = { path = "vendor/gpui-cn" }
 #   refresh-in-draw: a refresh asked during a draw deferred to the next frame.
 #   streamed-text: a streamed text's selection and marks cut with str::get (text/node.rs).
 #   data-urls: a data: image decoded also when a resolver is set (text/node.rs).
+#   link-buttons: a link follows the left and the middle button alone, not a Back or a right
+#     button let go over it (text/text_view.rs, inline.rs, inline_object.rs).
 #   scroll-sync: scroll_to_source / source_at_top for a preview beside its editor (text/state.rs).
 gpui-base = { path = "vendor/gpui-base" }
 # gpui-fast-linux 0.1.22

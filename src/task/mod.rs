@@ -151,6 +151,7 @@ use outline::outline;
 pub use term::*;
 pub use chat::{ChatEvent, ChatView, allow::ChatRules};
 pub use file::*;
+pub use nav::back_is_done_when_pressed;
 pub use changes::*;
 pub use session::*;
 pub use annotate::ToggleBlame;
@@ -418,6 +419,8 @@ pub enum TaskEvent {
     KeepSnippet { layer: crate::layers::Layer, snippet: crate::layers::Snippet },
     /// A chat taken into a project (workspace/chats.rs).
     ToProject,
+    /// One its agent started (workspace/crew.rs), by its id: to be shown.
+    ShowStarted(u32),
     /// Push asked for a review of the branch first (reviewer.rs).
     ReviewBeforePush,
     /// A review of a step or a turn: its reviewer asked aside, `prompt` told.

@@ -253,7 +253,10 @@ impl ChatUsage {
             (used, size) => Some(format!("{} of {} tokens", tokens(used), tokens(size))),
         };
         let cost = match u.priced() {
-            Some(cost) => Some(format!("{cost}, as {agent} estimates it")),
+            Some(cost) => {
+                let checks = u.checks.filter(|c| *c > 0. && u.usd().is_some()).map(|c| format!(", {} of it Auto's checks of commands", ideae_core::acp::money(c, "USD")));
+                Some(format!("{cost}, as {agent} estimates it{}", checks.unwrap_or_default()))
+            }
             None => u.price().map(|_| format!("none told by {agent}: a free model, or a price it does not know")),
         };
         let used = [("In context", context), ("Last turn", u.turn.as_ref().map(kinds)), ("Session", u.session.as_ref().map(kinds)), ("Cost", cost)];

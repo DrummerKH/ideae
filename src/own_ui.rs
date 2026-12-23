@@ -15,6 +15,7 @@ use ideae_core::own::{Connection, api::Wire, ask, catalogue, http::Stop, provide
 
 use crate::acp::thread::{ConfigOption, OptionValue};
 use crate::agents::{Kind, Profile, new_profile_id, own};
+use crate::workspace::spaces;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Choosing {
@@ -36,6 +37,9 @@ struct Connect {
     model: Entity<InputState>,
     name: Entity<InputState>,
     limit: Entity<InputState>,
+    /// Its mark on the tasks: letters of its own, a color by number (0: none).
+    mark: Entity<InputState>,
+    color: u8,
     models: Vec<(String, catalogue::Model)>,
     /// What it was before; its key goes on for the same provider alone.
     editing: Option<Profile>,
@@ -115,8 +119,9 @@ impl Connect {
         // A command that prints the key is no secret, and is changed by hand.
         let command = ideae_core::env::command_value(&conn.key).is_some();
         let key = field("Paste a key, or $(pass show …)", if command { conn.key.clone() } else { String::new() });
-        let model = field("The model's id", conn.model.clone());
+        let model = field("Choose one, or type its name", conn.model.clone());
         let name = field("Its name in the lists", editing.as_ref().map(|p| p.name.clone()).unwrap_or_default());
+        let mark = field("Its letter", editing.as_ref().map(|p| p.mark.clone()).unwrap_or_default());
         let limit = field("No limit", editing.as_ref().and_then(|p| p.daily_limit).map(|l| format!("{l}")).unwrap_or_default());
         let list = cx.new(|cx| CommandState::new(window, cx));
         key.update(cx, |i, cx| i.set_masked(!command, window, cx));
@@ -135,6 +140,8 @@ impl Connect {
             model,
             name,
             limit,
+            mark,
+            color: editing.as_ref().map_or(0, |p| p.color),
             models: Vec::new(),
             kept_for,
             command: command.then(|| conn.key.clone()),
@@ -337,6 +344,8 @@ impl Connect {
         if profile.id.is_empty() {
             profile.id = new_profile_id(&profile.name, &self.taken);
         }
+        profile.mark = Self::typed(&self.mark, cx).chars().take(3).collect();
+        profile.color = self.color;
         profile.daily_limit = Self::typed(&self.limit, cx).trim_start_matches('$').parse::<f64>().ok().filter(|l| *l > 0.0);
         let before = profile.env.get(own::PROVIDER).cloned();
         if before.as_ref() != Some(&conn.provider) {
@@ -405,12 +414,22 @@ impl Connect {
             }
             Choosing::Model => {
                 let now = Self::typed(&self.model, cx);
-                let items: Vec<_> = self.models.iter().map(|(id, m)| row(if m.name.is_empty() { id.clone() } else { m.name.clone() }, about(m), *id == now, vec![id.clone()])).collect();
-                list.placeholder("Search models…")
+                let mut items: Vec<_> = self.models.iter().map(|(id, m)| row(if m.name.is_empty() { id.clone() } else { m.name.clone() }, about(m), *id == now, vec![id.clone()])).collect();
+                // Not every server lists all it has (Ollama's cloud): what is typed can be taken too.
+                let typed = self.list.read(cx).query(cx).trim().to_string();
+                if !typed.is_empty() && !self.models.iter().any(|(id, _)| *id == typed) {
+                    items.push(row(format!("Use “{typed}”"), "not in the list, as you typed it".into(), false, vec![typed.clone()]));
+                }
+                let again = me.clone();
+                list.placeholder("Search, or type any model's name…")
                     .items(items)
+                    .on_query(move |_, _, cx| {
+                        let _ = again.update(cx, |_, cx| cx.notify());
+                    })
                     .on_confirm(move |at, window, cx| {
                         let _ = me.update(cx, |this, cx| {
-                            if let Some((id, _)) = this.models.get(at.row).cloned() {
+                            let taken = this.models.get(at.row).map(|(id, _)| id.clone()).or_else(|| Some(typed.clone()).filter(|t| !t.is_empty()));
+                            if let Some(id) = taken {
                                 this.model.update(cx, |i, cx| i.set_value(id, window, cx));
                             }
                             this.choosing = Choosing::Nothing;
@@ -492,8 +511,34 @@ impl Render for Connect {
                         ),
                     )
                     .children(of_model)
-                    .when(self.provider == "ollama", |this| this.child(hint("One of Ollama's cloud may not be in the list: type its name, with :cloud at its end.".into())))
+                    .when(self.choosing == Choosing::Model || self.provider == "ollama", |this| {
+                        this.child(hint(match (self.choosing == Choosing::Model, self.provider == "ollama") {
+                            (true, true) => "Not in the list? Type its full name in the search and choose the last row, Use. Ollama's cloud models may be missing there: theirs end with :cloud.",
+                            (true, false) => "Not in the list? Type its full name in the search and choose the last row, Use.",
+                            _ => "A model of Ollama's cloud can be typed here too: its name ends with :cloud.",
+                        }.into()))
+                    })
                     .child(line("Name").child(div().flex_1().child(Input::new(&self.name))))
+                    .child({
+                        let shown = Profile { kind: Kind::Own, name: Self::typed(&self.name, cx), mark: Self::typed(&self.mark, cx), ..Default::default() }.letter();
+                        line("Mark")
+                            .child(
+                                div()
+                                    .id("own-mark-color")
+                                    .w(px(36.))
+                                    .flex()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .child(spaces::agent_chip(&shown, self.color, cx.theme().border, muted))
+                                    .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Click for another color").build(window, cx))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.color = (this.color + 1) % (spaces::COLORS.len() as u8 + 1);
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(div().w(px(90.)).flex_none().child(Input::new(&self.mark)))
+                            .child(div().flex_1().min_w_0().text_xs().text_color(muted).child("A letter or a few and a color (click the mark), shown on its tasks."))
+                    })
                     .child(line("Daily limit, $").child(div().w(px(120.)).child(Input::new(&self.limit))))
                     .child(hint("Counted from the model's price where it is known. The model and how hard it thinks can be changed in its chat, between turns.".into()))
             })

@@ -359,7 +359,7 @@ impl Own {
         let judge = params.pointer("/_meta/ideae/judge").and_then(Value::as_bool) == Some(true);
         let (id, history) = match (method, word(params, "sessionId")) {
             ("session/load", id) if !id.is_empty() => {
-                let history = History::open(History::file(&self.start.dir, id));
+                let history = History::open_priced(History::file(&self.start.dir, id), Self::past_price);
                 if history.is_empty() {
                     return Err(rpc("its history is not on this machine"));
                 }
@@ -429,7 +429,13 @@ impl Own {
 
     fn info(&self, model: &str) -> Model {
         let listed = lock(&self.models).as_ref().and_then(|l| l.iter().find(|(id, _)| id == model)).map(|(_, m)| m.clone());
-        listed.or_else(|| super::catalogue::get().find(&self.start.conn.provider, model)).unwrap_or_default()
+        let info = listed.or_else(|| super::catalogue::get().find(&self.start.conn.provider, model)).unwrap_or_default();
+        super::catalogue::now(&self.start.conn.provider, model, info)
+    }
+
+    /// An answer kept with no cost (its price was not known then), at the price listed now.
+    fn past_price(provider: &str, model: &str) -> Option<Model> {
+        super::catalogue::get().find(provider, model).filter(|m| m.price.is_some())
     }
 
     /// How much of a conversation the model holds here; 0: nobody says.
@@ -467,7 +473,7 @@ impl Own {
         let (model, effort) = lock(&session.chosen).clone();
         let link = lock(&self.link).clone();
         let listed = lock(&self.models).clone();
-        let mut models: Vec<Value> = listed.iter().flat_map(|l| l.iter()).map(|(id, m)| json!({ "value": id, "name": if m.name.is_empty() { id } else { &m.name }, "description": about(m) })).collect();
+        let mut models: Vec<Value> = listed.iter().flat_map(|l| l.iter()).map(|(id, m)| json!({ "value": id, "name": if m.name.is_empty() { id } else { &m.name }, "description": about(&super::catalogue::now(&self.start.conn.provider, id, m.clone())) })).collect();
         if !listed.is_some_and(|l| l.iter().any(|(id, _)| *id == model)) {
             let info = self.info(&model);
             models.insert(0, json!({ "value": model, "name": if info.name.is_empty() { &model } else { &info.name }, "description": about(&info) }));
@@ -1130,6 +1136,7 @@ impl At<'_> {
         match answer.pointer("/outcome/optionId").and_then(Value::as_str) {
             Some("yes") => Ok(()),
             _ if self.stop.stopped() => Err(STOPPED.into()),
+            _ if answer.pointer("/_meta/ideae/unanswered").is_some_and(Value::is_string) => Err(answer["_meta"]["ideae"]["unanswered"].as_str().unwrap_or_default().to_string()),
             _ => Err("The user declined this. Do not try it another way: go on without it, or say why it is needed and ask.".into()),
         }
     }

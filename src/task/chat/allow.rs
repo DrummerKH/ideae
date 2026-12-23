@@ -21,6 +21,10 @@ pub fn judge_secs() -> u64 {
     if crate::state::with_settings(|s| s.judge_commands) { JUDGE_SECS } else { 0 }
 }
 
+pub fn auto_unanswered_secs() -> u64 {
+    crate::state::with_settings(|s| u64::from(s.auto_unanswered_minutes) * 60)
+}
+
 fn key_of(root: &std::path::Path) -> String {
     crate::project_config::project_of(root).display().to_string()
 }
@@ -97,7 +101,7 @@ impl ChatView {
     pub(super) fn send_rules(&self) {
         // A host not there yet, or a conversation only read, has none to tell.
         if self.readonly.is_none() && self.thread.status.live() {
-            self.send(ToHost::Rules { always: always_in(&self.spec.cwd), judge_secs: judge_secs() });
+            self.send(ToHost::Rules { always: always_in(&self.spec.cwd), judge_secs: judge_secs(), auto_unanswered_secs: auto_unanswered_secs() });
         }
     }
 
@@ -141,7 +145,23 @@ impl ChatView {
         v_flex()
             .gap_1()
             .children(permission.why.clone().map(|why| div().min_w_0().text_color(muted).child(why)))
-            .child(h_flex().gap_2().pt_1().flex_wrap().children(buttons))
+            .child(h_flex().gap_2().pt_1().flex_wrap().items_center().children(buttons).children(permission.until.map(|until| {
+                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+                let left = until.saturating_sub(now).div_ceil(1000);
+                h_flex()
+                    .gap_1()
+                    .items_center()
+                    .text_color(muted)
+                    .child(format!("Declined in {}:{:02}", left / 60, left % 60))
+                    .child(
+                        Button::new(("chat-answer-wait", ix))
+                            .xsmall()
+                            .ghost()
+                            .label("Wait for me")
+                            .tooltip("No time limit on this question. With one, the agent is told why it was asked and goes on without it; Settings → Agents sets how long.")
+                            .on_click(cx.listener(move |this, _, _, _| this.send(ToHost::Wait { request }))),
+                    )
+            })))
             .into_any_element()
     }
 }

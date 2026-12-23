@@ -335,7 +335,7 @@ impl TaskView {
                             .id(("question-usage", tab.id))
                             .tooltip(move |_, cx| cx.new(|cx| crate::usage::UsageTooltip::new(asked.clone(), cx)).into())
                             .gap_1p5()
-                            .child(svg().path("side-icons/message-circle-question-mark.svg").size(px(14.)).flex_none().text_color(color))
+                            .child(svg().path(self.question_icon(tab.agent.unwrap_or(Who::Main))).size(px(14.)).flex_none().text_color(color))
                             .children(status.map(|(glyph, mark)| div().text_color(mark).child(glyph)))
                             .child(div().when(asleep, |d| d.text_color(color)).child(name))
                             .into_any_element(),

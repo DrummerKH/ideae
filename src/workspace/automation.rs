@@ -406,6 +406,10 @@ impl Workspace {
             let root = view.read(cx).root.clone();
             return self.start_reviewer(&root, prompt.clone(), title.clone(), true, window, cx);
         }
+        if let TaskEvent::ShowStarted(id) = event {
+            let root = view.read(cx).root.clone();
+            return self.show_started(&root, *id, window, cx);
+        }
         if let TaskEvent::ToProject = event {
             let root = view.read(cx).root.clone();
             return self.to_project_dialog(&root, window, cx);

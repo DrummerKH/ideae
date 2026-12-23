@@ -54,6 +54,7 @@ fn a_question_is_answered_by_its_key(cx: &mut TestAppContext) {
             options: vec![PermissionOption { id: "yes".into(), name: "Allow".into(), kind: "allow_once".into() }, PermissionOption { id: "no".into(), name: "Reject".into(), kind: "reject_once".into() }],
             always: vec!["run git fetch *".into()],
             why: Some("The model asks you: it is a test".into()),
+            until: None,
         }),
         ..Default::default()
     };
@@ -188,6 +189,49 @@ fn pages_turn_from_the_prompt(cx: &mut TestAppContext) {
     assert!(at(cx).2);
 }
 
+/// So do they once the conversation was clicked, in its text or beside it;
+/// a letter goes to the prompt.
+#[gpui_kit::test]
+fn pages_turn_from_the_conversation(cx: &mut TestAppContext) {
+    let (handle, view) = chat(cx);
+    hello(cx, &view, long_thread(Status::Working));
+    // Where the keyboard goes is told an active window alone.
+    cx.update_window(handle, |_, window, _| window.activate_window()).unwrap();
+    cx.run_until_parked();
+    draw(cx, handle);
+    for x in [3., 450.] {
+        view.update(cx, |v, cx| v.to_end(cx));
+        focus_prompt(cx, handle, &view);
+        draw(cx, handle);
+        let position = Point { x: px(x), y: px(200.) };
+        cx.update_window(handle, |_, window, cx| {
+            window.dispatch_event(gpui_kit::PlatformInput::MouseDown(gpui_kit::MouseDownEvent { button: gpui_kit::MouseButton::Left, position, click_count: 1, ..Default::default() }), cx);
+            window.dispatch_event(gpui_kit::PlatformInput::MouseUp(gpui_kit::MouseUpEvent { button: gpui_kit::MouseButton::Left, position, click_count: 1, ..Default::default() }), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        draw(cx, handle);
+        assert!(!cx.update_window(handle, |_, window, cx| view.read(cx).focus_handle(cx).is_focused(window)).unwrap(), "{x}");
+        let top = |cx: &mut TestAppContext| view.read_with(cx, |v, _| v.list.logical_scroll_top().item_ix);
+        let end = top(cx);
+        press(cx, handle, "pageup");
+        draw(cx, handle);
+        press(cx, handle, "pageup");
+        draw(cx, handle);
+        assert!(top(cx) < end, "{x}: {} of {end}", top(cx));
+        // By the wheel, the text clicked out of view: the keys are there still.
+        view.update(cx, |v, cx| v.to_end(cx));
+        draw(cx, handle);
+        view.update(cx, |v, _| v.list.scroll_by(px(-3000.)));
+        draw(cx, handle);
+        press(cx, handle, "home");
+        draw(cx, handle);
+        assert_eq!(top(cx), 0, "{x}");
+    }
+    press(cx, handle, "a");
+    assert_eq!(view.read_with(cx, |v, cx| v.input.read(cx).text().to_string()), "a");
+}
+
 /// What waits is listed over the prompt: sent now, taken back with its
 /// text, dropped; a turn that failed can be asked again.
 #[gpui_kit::test]
@@ -243,7 +287,8 @@ fn step(id: &str, kind: &str, title: &str, status: &str) -> Entry {
 }
 
 /// A turn's steps are behind one line; while it works its last few are under
-/// it; what failed, asks or is said to you is never behind it.
+/// it. One that failed is behind it as the others are; what asks or is said
+/// to you never is.
 #[gpui_kit::test]
 fn a_turn_s_steps_are_a_line(cx: &mut TestAppContext) {
     use super::Part;
@@ -256,15 +301,15 @@ fn a_turn_s_steps_are_a_line(cx: &mut TestAppContext) {
     hello(cx, &view, t);
     let rows = |cx: &mut TestAppContext| view.read_with(cx, |v, _| (v.rows.iter().map(|r| (r.entry, r.part)).collect::<Vec<_>>(), v.list.item_count()));
     let told = |cx: &mut TestAppContext, op: Op| view.update(cx, |v, cx| v.hear(vec![ToWindow::Op { op }], cx));
-    let base = vec![(0, Part::Entry), (0, Part::Head), (2, Part::Block), (3, Part::Entry)];
+    let base = vec![(0, Part::Entry), (0, Part::Head), (2, Part::Block)];
     let with = |more: &[(usize, Part)]| [base.clone(), more.to_vec()].concat();
-    assert_eq!(rows(cx), (with(&[(6, Part::Entry), (7, Part::Entry), (8, Part::Entry)]), 7), "what failed, and the last three");
+    assert_eq!(rows(cx), (with(&[(6, Part::Entry), (7, Part::Entry), (8, Part::Entry)]), 6), "the last three, not what failed before them");
     told(cx, Op::Push { entry: step("t6", "edit", "a.rs", "in_progress") });
-    assert_eq!(rows(cx), (with(&[(7, Part::Entry), (8, Part::Entry), (9, Part::Entry)]), 7));
+    assert_eq!(rows(cx), (with(&[(7, Part::Entry), (8, Part::Entry), (9, Part::Entry)]), 6));
     told(cx, Op::Push { entry: Entry::Agent { text: "Done.".into() } });
     told(cx, Op::Turn { ix: 0, turn: Turn { started: 1_000, ended: Some(844_000), changed: Some(Changed { files: vec![FileChange { status: 'M', file: "a.rs".into(), added: 2, removed: 1 }], more: 0 }), ..Default::default() } });
     told(cx, Op::Status { status: Status::Done });
-    assert_eq!(rows(cx), (with(&[(10, Part::Block), (10, Part::Foot)]), 6), "over: what was said and what changed");
+    assert_eq!(rows(cx), (with(&[(10, Part::Block), (10, Part::Foot)]), 5), "over: what was said and what changed");
     let sum = view.read_with(cx, |v, _| v.sums[&0].clone());
     assert_eq!((sum.commands, sum.edits, sum.failed), (6, 1, 1));
     // Opened by its line, folded again.
@@ -279,15 +324,45 @@ fn a_turn_s_steps_are_a_line(cx: &mut TestAppContext) {
     click(cx);
     assert_eq!(rows(cx).0.len(), 13, "every step: {:?}", rows(cx));
     click(cx);
-    assert_eq!(rows(cx).0.len(), 6);
+    assert_eq!(rows(cx).0.len(), 5);
     // A question is shown whatever is folded, and one found by the search comes out.
-    let asks = Entry::Tool(Tool { id: "q".into(), title: "rm x".into(), permission: Some(Permission { request: 1, options: Vec::new(), always: Vec::new(), why: None }), ..Default::default() });
+    let asks = Entry::Tool(Tool { id: "q".into(), title: "rm x".into(), permission: Some(Permission { request: 1, options: Vec::new(), always: Vec::new(), why: None, until: None }), ..Default::default() });
     told(cx, Op::Push { entry: Entry::User { text: "and this".into() } });
     told(cx, Op::Push { entry: asks });
     assert_eq!(rows(cx).0.last(), Some(&(12, Part::Entry)));
     view.update(cx, |v, _| v.reveal(5));
     assert!(rows(cx).0.contains(&(5, Part::Entry)));
     assert_eq!(rows(cx).1, rows(cx).0.len());
+}
+
+/// A question with a deadline can be told to wait; a turn cut off in its
+/// midst goes on, one that did nothing is only sent again.
+#[gpui_kit::test]
+fn a_question_waits_and_a_cut_turn_goes_on(cx: &mut TestAppContext) {
+    use crate::acp::thread::Turn;
+    let (handle, view) = chat(cx);
+    let sent = |cx: &mut TestAppContext| view.read_with(cx, |v, _| v.sent.borrow().clone());
+    let until = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64 + 150_000;
+    let permission = Permission { request: 9, options: Vec::new(), always: Vec::new(), why: None, until: Some(until) };
+    let asks = Entry::Tool(Tool { id: "q".into(), kind: "execute".into(), title: "rm x".into(), permission: Some(permission), ..Default::default() });
+    hello(cx, &view, thread(Status::Asking, vec![Entry::User { text: "go".into() }, asks]));
+    let click = |cx: &mut TestAppContext, id: gpui_kit::ElementId| {
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.click(id, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    };
+    click(cx, ("chat-answer-wait", 1usize).into());
+    assert!(sent(cx).iter().any(|m| matches!(m, ToHost::Wait { request: 9 })));
+    for (more, id, text) in [(vec![step("t", "execute", "ls", "failed")], "chat-continue", super::GO_ON), (Vec::new(), "chat-retry", "go")] {
+        let mut t = thread(Status::Done, [vec![Entry::User { text: "go".into() }], more].concat());
+        t.turns.insert(0, Turn { started: 1, ended: Some(2), failed: true, ..Default::default() });
+        hello(cx, &view, t);
+        click(cx, id.into());
+        assert!(sent(cx).iter().any(|m| matches!(m, ToHost::Prompt { text: t, .. } if t == text)), "{id}: {:?}", sent(cx));
+    }
 }
 
 /// A long output: its end, then all of it when asked.
@@ -423,6 +498,89 @@ fn found_words_are_shown(cx: &mut TestAppContext) {
     });
 }
 
+/// Space presses a button of the conversation that has the keyboard; it scrolls only from its text.
+#[gpui_kit::test]
+fn space_is_a_focused_button_s(cx: &mut TestAppContext) {
+    let (handle, view) = chat(cx);
+    hello(cx, &view, long_thread(Status::Done));
+    draw(cx, handle);
+    let top = |cx: &mut TestAppContext| view.update(cx, |v, _| (v.list.logical_scroll_top().item_ix, v.list.logical_scroll_top().offset_in_item));
+    cx.update_window(handle, |_, window, cx| {
+        window.activate_window();
+        let body = view.read(cx).body.clone();
+        body.focus(window, cx);
+    })
+    .unwrap();
+    press(cx, handle, "home");
+    draw(cx, handle);
+    let start = top(cx);
+    // Past the body itself: the first thing in it Tab goes to.
+    press(cx, handle, "tab");
+    draw(cx, handle);
+    let inside = cx.update_window(handle, |_, window, cx| { let v = view.read(cx); v.body.contains_focused(window, cx) && !v.body.is_focused(window) }).unwrap();
+    assert!(inside, "a button of it");
+    press(cx, handle, "space");
+    draw(cx, handle);
+    assert_eq!(top(cx), start, "left to the button");
+    cx.update_window(handle, |_, window, cx| { let body = view.read(cx).body.clone(); body.focus(window, cx) }).unwrap();
+    draw(cx, handle);
+    press(cx, handle, "space");
+    draw(cx, handle);
+    assert_ne!(top(cx), start, "a page on");
+}
+
+/// What can be done with a prompt is inside its row, whose hover shows it, however long the prompt.
+#[gpui_kit::test]
+fn a_prompt_s_buttons_are_in_its_row(cx: &mut TestAppContext) {
+    let (handle, view) = chat(cx);
+    let mut t = thread(Status::Done, vec![Entry::User { text: "words of a long prompt ".repeat(20) }, Entry::Agent { text: "Done.".into() }]);
+    t.checkpoints.insert(0, "abc".into());
+    hello(cx, &view, t);
+    view.update(cx, |v, _| v.undo.insert(0, Some(11)));
+    draw(cx, handle);
+    let (row, buttons) = cx.update_window(handle, |_, window, _| (window.find(("chat-user-row", 0usize)).bounds(), window.find(("chat-user-actions", 0usize)).bounds())).unwrap();
+    assert!(buttons.size.width > px(0.) && buttons.left() >= row.left() && buttons.right() <= row.right() && buttons.bottom() <= row.bottom(), "{buttons:?} in {row:?}");
+}
+
+/// An agent the step started is told in a turn folded to a line, a way to it.
+#[gpui_kit::test]
+fn an_agent_asked_is_seen(cx: &mut TestAppContext) {
+    let (handle, view) = chat(cx);
+    let tool = |id: &str, title: &str, output: &str| Entry::Tool(Tool { id: id.into(), title: title.into(), about: Some("Review the change".into()), kind: "other".into(), status: "completed".into(), output: output.into(), ..Default::default() });
+    let entries = vec![Entry::User { text: "q".into() }, tool("a", "ask agent", "Asked, as id 10. wait_for with id 10 gives its answer."), tool("b", "wait for", "Nothing wrong, as id 3 says."), tool("c", "mcp__ideae__ask_agent", "No question given."), Entry::Agent { text: "Done.".into() }];
+    hello(cx, &view, thread(Status::Done, entries));
+    draw(cx, handle);
+    view.update(cx, |v, _| {
+        let shown: Vec<usize> = v.rows.iter().filter(|r| r.part == super::Part::Entry && r.entry > 0).map(|r| r.entry).collect();
+        assert_eq!(shown, [1], "the others are folded");
+        let line = v.line(1).unwrap();
+        assert_eq!((line.verb.as_deref(), line.what.as_ref()), (Some("Asked an agent"), "Review the change"));
+    });
+}
+
+/// Of many files changed the first are listed, all of them on a click.
+#[gpui_kit::test]
+fn all_the_files_a_turn_changed_are_listed(cx: &mut TestAppContext) {
+    use crate::acp::thread::{Changed, FileChange, Turn};
+    let (handle, view) = chat(cx);
+    let files = (0..10).map(|n| FileChange { status: 'M', file: format!("f{n}.rs"), added: 1, removed: 0 }).collect();
+    let mut t = thread(Status::Done, vec![Entry::User { text: "q".into() }, Entry::Agent { text: "Done.".into() }]);
+    t.turns = [(0, Turn { started: 1, ended: Some(2), changed: Some(Changed { files, more: 0 }), ..Default::default() })].into();
+    hello(cx, &view, t);
+    draw(cx, handle);
+    let place = |cx: &mut TestAppContext| cx.update_window(handle, |_, window, _| window.find(("chat-changed-more", 0usize)).bounds().origin.y).unwrap();
+    let click = |cx: &mut TestAppContext| {
+        cx.update_window(handle, |_, window, cx| window.click(("chat-changed-more", 0usize), cx)).unwrap();
+        cx.run_until_parked();
+        draw(cx, handle);
+    };
+    let few = place(cx);
+    click(cx);
+    assert!(view.read_with(cx, |v, _| v.all_changed.contains(&0)) && place(cx) > few + px(40.), "four more lines over it");
+    click(cx);
+    assert_eq!(place(cx), few);
+}
+
 /// "↺" is offered where something differs from before the prompt.
 #[gpui_kit::test]
 fn files_go_back_only_where_some_changed(cx: &mut TestAppContext) {
@@ -444,7 +602,7 @@ fn always_is_kept_for_the_project(cx: &mut TestAppContext) {
     let (handle, view) = chat(cx);
     let option = |id: &str, kind: &str| PermissionOption { id: id.into(), name: id.into(), kind: kind.into() };
     let options = vec![option("yes", "allow_once"), option("forever", "allow_always"), option("no", "reject_once")];
-    let permission = Permission { request: 7, options, always: vec!["run git fetch *".into()], why: Some("The model asks you: it reaches the network".into()) };
+    let permission = Permission { request: 7, options, always: vec!["run git fetch *".into()], why: Some("The model asks you: it reaches the network".into()), until: None };
     let tool = Tool { id: "t1".into(), title: "git fetch".into(), kind: "execute".into(), status: "pending".into(), permission: Some(permission), ..Default::default() };
     view.update(cx, |v, cx| v.hear(vec![ToWindow::Hello { version: crate::acp::wire::VERSION, thread: Box::new(thread(Status::Asking, vec![Entry::User { text: "fix it".into() }, Entry::Tool(tool)])) }], cx));
     cx.update_window(handle, |_, window, cx| {

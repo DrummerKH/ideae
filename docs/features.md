@@ -521,12 +521,16 @@ it was left at, not on its agent's place.
 With Settings → Agents → "Agents may start agents" on (it is on at first; a
 question starts at once and spends your subscription's limit or tokens like
 any agent's turn; a change reaches agents started after), a task's agent can, through ideae's MCP server
-(Claude Code gets it with the hooks), start other agents of the same project
+(Claude Code gets it with the hooks), start other agents
 and wait for what they say; off, it is not shown those tools at all:
 
-- `ask_agent`: a question beside the main thread, as Ctrl+I asks one, from
-  nothing or from a copy of the asking agent's conversation. It can only read,
-  so it starts at once; its row and tab are where yours are.
+- `ask_agent`: a subagent beside it, in the task's own worktree (what is not
+  committed is there to be read), the same agent on the model its chat is on,
+  from nothing or from a copy of the asking agent's conversation. It can only
+  read, so it starts at once. It is a row under the task, "subagent", which
+  goes once it has answered and you send the task's agent your next prompt; its
+  chat stays among the closed questions. The step in the asking agent's chat is
+  shown in a folded turn too, **Open** on it brings the subagent up.
 - `start_task`: a task of its own, with a title and a prompt. You are asked
   first (Start / Decline), in Needs you and in a card over the asking agent's
   tab: that tab alone is held (its keys too, nothing typed goes to the agent),
@@ -599,7 +603,8 @@ worktree is merged or removed.
 A click opens its tab: its transcript as a chat that cannot be written to,
 read as it grows; its model, how long it ran, what it cost, and the files its
 edits changed, each a link (a command it ran may have changed others). The
-tab comes back after a restart. Its worktree's row opens with that tab, not
+tab goes with its row at your next prompt; one you are looking at, when you
+leave it. It comes back after a restart. Its worktree's row opens with that tab, not
 an agent of its own. The transcripts stay where the agent wrote them; a
 remote task's are read through its host, only what each grew by. A chat
 agent's go into an archive with its conversation and come back with it.

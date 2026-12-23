@@ -60,6 +60,18 @@ fn a_model_is_connected(cx: &mut TestAppContext) {
     });
     wait(cx);
     assert!(view.read_with(cx, |v, _| v.models.len() == 2 && v.choosing == Choosing::Model), "several: one is asked for");
+    // One the server does not list is taken as it is typed where they are looked for.
+    step(cx, &|v, window, cx| v.list.update(cx, |list, cx| list.set_query("big:cloud", window, cx)));
+    cx.run_until_parked();
+    step(cx, &|v, window, cx| v.look(window, cx));
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(view.read_with(cx, |v, cx| (v.model.read(cx).value().to_string(), v.choosing == Choosing::Nothing)), ("big:cloud".to_string(), true));
     step(cx, &|v, window, cx| {
         v.choosing = Choosing::Nothing;
         v.model.update(cx, |i, cx| i.set_value("small", window, cx));
@@ -87,6 +99,8 @@ fn a_model_is_connected(cx: &mut TestAppContext) {
             v.set_provider("alibaba".into(), window, cx);
             assert_eq!(v.name.read(cx).value(), "ideae · Alibaba Cloud (Qwen)", "the usual name goes with its provider");
             v.name.update(cx, |i, cx| i.set_value("Mine", window, cx));
+            v.mark.update(cx, |i, cx| i.set_value("Q9", window, cx));
+            v.color = 2;
             v.set_provider("deepseek".into(), window, cx);
             assert_eq!((v.connection(cx).key.as_str(), v.connection(cx).base.as_str()), ("", ""));
             v.model.update(cx, |i, cx| i.set_value("deepseek-chat", window, cx));
@@ -96,6 +110,7 @@ fn a_model_is_connected(cx: &mut TestAppContext) {
     .unwrap();
     let mut profile = made.borrow_mut().take().expect("changed");
     assert_eq!(profile.name, "Mine", "a name of yours stays");
+    assert_eq!((profile.letter().as_str(), profile.color), ("Q9", 2));
     assert!(profile.secrets.is_empty() && profile.offered.is_empty() && own::connection(&profile).key.is_empty());
 
     // A command that prints a key is given for an address as a key is.

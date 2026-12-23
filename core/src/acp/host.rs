@@ -57,6 +57,8 @@ const RESTART_EVERY: Duration = Duration::from_secs(60);
 
 mod judge;
 
+use judge::Deadline;
+
 pub enum Event {
     /// Made on another thread for the window: sent as it is.
     Tell(ToWindow),
@@ -148,8 +150,8 @@ pub struct Host {
     changing: Option<(usize, Prompt, bool)>,
     /// A window is there to ask in (the daemon says when the last goes).
     window_here: bool,
-    /// When each question waiting was asked.
-    asked_at: HashMap<u64, Instant>,
+    /// The questions that wait for you, each with when it is declined.
+    asked_at: HashMap<u64, Option<Deadline>>,
     /// npx's broken cache was cleared once this run: not again.
     npx_mended: bool,
     /// The session's cost as the agent last told it (USD), None while what
@@ -339,7 +341,7 @@ impl Host {
             || self.judge.busy()
             || self.changing.is_some()
             || !self.reads.is_empty()
-            || (self.spec.unanswered_secs > 0 && !self.asked_at.is_empty())
+            || self.asked_at.values().any(Option::is_some)
             || self.terminals.iter().any(|(id, term)| self.shown_at.contains_key(id) && term.shown != usize::MAX)
     }
 
@@ -383,11 +385,17 @@ impl Host {
                 (self.out)(ToWindow::Hello { version: wire::VERSION, thread });
             }
             ToHost::Prompt { text, files, images } => {
+                self.judge.unanswered = 0;
                 let images = images.into_iter().filter_map(|i| self.keep_image(i)).collect();
                 self.prompt(Prompt { text, files, images })
             }
             ToHost::Cancel => self.cancel(),
+            ToHost::Wait { request } => {
+                self.judge.unanswered = 0;
+                self.wait_for_you(request);
+            }
             ToHost::Answer { request, option } => {
+                self.judge.unanswered = 0;
                 self.you_answered(request, option.as_deref());
                 self.answer(request, option, None)
             }
@@ -437,9 +445,10 @@ impl Host {
                 self.emit(Op::Policy { policy });
                 self.policy_changed();
             }
-            ToHost::Rules { always, judge_secs } => {
+            ToHost::Rules { always, judge_secs, auto_unanswered_secs } => {
                 self.spec.always = always;
                 self.spec.judge_secs = judge_secs;
+                self.spec.auto_unanswered_secs = auto_unanswered_secs;
                 self.rules_changed();
             }
             ToHost::Otherwise { prompt } => self.otherwise = Some(prompt),
@@ -787,26 +796,6 @@ impl Host {
         }
     }
 
-    /// Questions nobody answered in the time set: declined with the
-    /// agent's own "reject", so it goes on with something else.
-    fn decline_unanswered(&mut self) {
-        let secs = self.spec.unanswered_secs;
-        if secs == 0 || self.asked_at.is_empty() {
-            return;
-        }
-        let limit = Duration::from_secs(secs);
-        let waited = if secs % 60 == 0 { format!("{} minutes", secs / 60) } else { format!("{secs} s") };
-        let late: Vec<u64> = self.asked_at.iter().filter(|(_, at)| at.elapsed() >= limit).map(|(r, _)| *r).collect();
-        for request in late {
-            self.asked_at.remove(&request);
-            let reject = self.thread.entries.iter().find_map(|e| match e {
-                Entry::Tool(t) => t.permission.as_ref().filter(|p| p.request == request).and_then(|p| p.options.iter().find(|o| o.kind == "reject_once").or_else(|| p.options.iter().find(|o| !o.allows())).map(|o| o.id.clone())),
-                _ => None,
-            });
-            self.answer(request, reject, Some(format!("Declined: no answer in {waited}")));
-        }
-    }
-
     fn checkpoint_name(&self) -> String {
         super::checkpoint::thread_name(self.spec.journal.as_deref())
     }
@@ -892,6 +881,11 @@ impl Host {
 
     /// `option` None declines: with the agent's own "reject", else as cancelled.
     fn answer(&mut self, request: u64, option: Option<String>, why: Option<String>) {
+        self.answer_with(request, option, why, None);
+    }
+
+    /// `told`: what ideae's own agent hears of it besides.
+    fn answer_with(&mut self, request: u64, option: Option<String>, why: Option<String>, told: Option<String>) {
         self.asked_at.remove(&request);
         let Some(rpc) = self.asks.remove(&request) else { return };
         let Some(judge::Case { ix, options, .. }) = self.case_over(request) else { return };
@@ -903,10 +897,13 @@ impl Host {
             None if why.is_none() => options.iter().find(|o| o.kind == "reject_once").or_else(|| options.iter().find(|o| !o.allows())),
             None => None,
         };
-        let outcome = match picked {
+        let mut outcome = match picked {
             Some(o) => json!({ "outcome": { "outcome": "selected", "optionId": o.id } }),
             None => json!({ "outcome": { "outcome": "cancelled" } }),
         };
+        if let Some(told) = told {
+            outcome["_meta"] = json!({ "ideae": { "unanswered": told } });
+        }
         tool.decided = Some(why.unwrap_or_else(|| picked.map_or("Declined".into(), |o| o.name.clone())));
         self.respond(rpc, outcome);
         self.emit(Op::Set { ix, entry: Entry::Tool(tool) });
@@ -1714,6 +1711,7 @@ impl Host {
         for request in asked {
             self.asks.remove(&request);
         }
+        self.asked_at.clear();
         self.judge.gone();
         self.raw_inputs.clear();
         if matches!(self.thread.status, Status::Working | Status::Asking) || self.prompting {
@@ -2448,7 +2446,7 @@ fn about(cwd: &Path, raw: &Value) -> Option<String> {
         return Some(command.to_string());
     }
     let path = text(&["filePath", "file_path", "path", "notebook_path", "directory"]).map(inside);
-    match (text(&["pattern", "query", "regex", "url"]), path) {
+    match (text(&["pattern", "query", "regex", "url", "question"]), path) {
         (Some(what), Some(path)) => Some(format!("{what} in {path}")),
         (Some(what), None) => Some(what.to_string()),
         (None, path) => path,

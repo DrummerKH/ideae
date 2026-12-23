@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use super::api::{CallResult, Msg, Picture, Said, Spec, Used};
+use super::catalogue::Model;
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(tag = "r", rename_all = "snake_case")]
@@ -75,8 +76,23 @@ impl History {
     }
 
     pub fn open(file: PathBuf) -> History {
+        History::open_priced(file, |_, _| None)
+    }
+
+    /// `price`: of a provider's model, for what is kept with no cost.
+    pub fn open_priced(file: PathBuf, price: impl Fn(&str, &str) -> Option<Model>) -> History {
         let mut history = History::scratch();
-        for record in crate::jsonl::read::<Record>(&file) {
+        let mut asked = None;
+        for mut record in crate::jsonl::read::<Record>(&file) {
+            match &mut record {
+                Record::Model { provider, model, .. } => asked = price(provider, model),
+                Record::Said(Said { used, .. }) | Record::Summary { used, .. } | Record::Spent { used } if used.cost.is_none() => {
+                    if let Some(model) = &asked {
+                        *used = used.priced(model);
+                    }
+                }
+                _ => {}
+            }
             history.take(record);
         }
         // A last line cut short by a crash: the next is not written onto it.
@@ -314,6 +330,14 @@ mod tests {
         let again = History::open(file);
         assert_eq!(texts(&again), ["one", "1", "two again"]);
         assert_eq!((again.cost, again.held()), (Some(2.5), Some(15)));
+        // An answer kept with no price, of a model that has one now.
+        let file = dir.join("unpriced.jsonl");
+        for record in [Record::Model { provider: "p".into(), model: "m".into(), effort: String::new() }, said("1", None), Record::Spent { used: Used { input: 1_000_000, ..Default::default() } }] {
+            crate::jsonl::append(&file, &record).unwrap();
+        }
+        let known = History::open_priced(file.clone(), |provider, model| (provider == "p" && model == "m").then(|| Model { price: Some([2.0; 4]), ..Default::default() }));
+        assert_eq!((known.cost, known.priced), (Some(2.5), true));
+        assert!(!History::open(file).priced);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

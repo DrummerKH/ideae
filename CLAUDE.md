@@ -29,7 +29,7 @@ src/workspace/side.rs      worktrees an agent made for itself: told apart, folde
 src/workspace/automation.rs  a project's setup, teardown and check, the trust its .ideae.toml needs, hints, Project settings…
 src/workspace/agents_ui.rs choosing agents: the picker, a project's agent, Continue with another agent
 src/workspace/db_ui.rs     an agent's database tools through the MCP server: the connections open to agents, a query checked and handed to its task, the user told
-src/workspace/crew.rs      agents a task's agent starts through the MCP server: a question beside the main thread, a task the user allows (asked over its agent's tab too); waiting for what they say
+src/workspace/crew.rs      agents a task's agent starts through the MCP server: a subagent beside it in its worktree on its model (a linked project's question beside that one's main thread), a task the user allows (asked over its agent's tab too); waiting for what they say
 src/workspace/linked.rs    projects linked for their agents (by name both ways, or all of a space): asked of the user when an agent first asks (`projects`) or names one, kept in each project's layer; another project's tasks under their asker
 src/workspace/children.rs  subagents of a task's agents (Claude Code's `Agent` tool): heard by their hooks, read from their files, a row under their agent while they work or until its next prompt; an agent's turn that ends with some in the background is not over
 src/workspace/questions.rs questions asked aside: an agent of their own beside the main thread's (`Who::Question`), their rows, closing and asking again

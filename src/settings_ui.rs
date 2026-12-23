@@ -1367,14 +1367,14 @@ fn agents_page(draft: &Draft, layers: &LayersDraft, lsp_switch: SettingItem, off
                     })
                     .own(draft, "agent_unanswered_minutes")
                 })
-                .description("Minutes; 0 means never. A chat agent keeps working after the window closes; its questions come as desktop notifications and wait for you. With a limit, a question is declined after this long and the agent moves on."),
+                .description("Minutes; 0 means never. A chat agent keeps working after the window closes; its questions come as desktop notifications and wait for you. With a limit, a question is declined after this long and the agent moves on. On Auto the limit under What agents may do comes first."),
             ),
         )
         .group(SettingGroup::new().title("What agents may do").item(switch(
             draft,
             "agents_start_agents",
             "Agents may start agents",
-            "A task's agent can ask other agents of its project a question, which starts at once, can only read and spends your subscription's limit or tokens as any agent does, and propose tasks of their own, which you start or decline in Needs you. For agents started after a change.",
+            "A task's agent can ask a subagent beside it, on its own model, a question or a review: it starts at once, can only read and spends your subscription's limit or tokens as any agent does, and propose tasks of their own, which you start or decline in Needs you. For agents started after a change.",
             |s| s.agents_start_agents,
             |s, v| s.agents_start_agents = v,
         )).item(switch(
@@ -1384,7 +1384,14 @@ fn agents_page(draft: &Draft, layers: &LayersDraft, lsp_switch: SettingItem, off
             "For a chat agent whose permissions are on Auto. What the rules do not know is asked of the agent's own model, in a session apart from the conversation: it sees your prompts, the command and the scripts it runs, and either lets it through or has you asked, with its reason. It takes a few seconds and some tokens a command, counted with the chat's. Pushing, deleting outside the worktree, sudo and running what was just downloaded are asked of you in any case. Off, everything the rules do not know is asked of you.",
             |s| s.judge_commands,
             |s, v| s.judge_commands = v,
-        )).item(crate::layers_ui::all_links(layers)).item(offer_rules))
+        )).item(
+            SettingItem::new("Auto: go on without my answer after", {
+                let (read, write) = (draft.clone(), draft.clone());
+                SettingField::number_input(NumberFieldOptions { min: 0., max: 24. * 60., step: 1. }, move |_| f64::from(read.borrow().auto_unanswered_minutes), move |value, _| write.borrow_mut().auto_unanswered_minutes = value as u32)
+                    .own(draft, "auto_unanswered_minutes")
+            })
+            .description("Minutes; 0 means it waits for you. While the agent's model looks at commands, a question on Auto that nobody answers in this time is declined, never allowed: the time left is on the question, with Wait for me to stop it. ideae's own agent is told why it was asked and looks for a safe way or goes on without it. After three in a row the next one waits for you. A plan to agree to always waits."),
+        ).item(crate::layers_ui::all_links(layers)).item(offer_rules))
         .group(crate::layers_ui::snippets_group(draft, layers, crate::layers_ui::Scope::Global))
         .group(SettingGroup::new().title("Claude Code").item(lsp_switch))
         .group(

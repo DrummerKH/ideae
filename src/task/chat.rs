@@ -3,6 +3,7 @@ use super::*;
 use crate::acp::link::Link;
 use crate::acp::thread::{ConfigOption, Entry, Op, Status, Thread};
 use crate::acp::wire::{HostSpec, ToHost, ToWindow};
+use gpui_kit::component::Icon;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::ImageFormat;
 
@@ -78,6 +79,8 @@ pub struct ChatView {
     /// `steps_open` has it; whether steps are shown unless told otherwise.
     sums: HashMap<usize, Sum>,
     unfolded: HashSet<usize>,
+    /// Turns, by their prompt, with every file they changed listed.
+    all_changed: HashSet<usize>,
     steps_open: bool,
     /// Tool calls as a line, made when first shown; the lines of an output
     /// left out over it; those shown whole.
@@ -136,6 +139,10 @@ pub struct ChatView {
     _reading: Task<()>,
     /// A conversation only read (a subagent's transcript): no prompt, no host.
     readonly: Option<FocusHandle>,
+    /// The conversation over the prompt: clicked, the keys that scroll are its.
+    body: FocusHandle,
+    /// It had the keyboard, itself or a row of it.
+    body_held: bool,
 }
 
 /// A row of the chat's list: an entry, or `start..end` of an agent's
@@ -224,6 +231,8 @@ struct DiffLines {
 /// How long typing pauses before what is written is looked at, and how
 /// many words it needs to be: fewer is no instruction said again.
 const DRAFT_PAUSE: std::time::Duration = std::time::Duration::from_millis(500);
+/// What Continue sends: a prompt of yours like any other.
+const GO_ON: &str = "Continue from where you were cut off.";
 const DRAFT_WORDS: usize = 8;
 
 pub enum ChatEvent {
@@ -309,6 +318,16 @@ impl ChatView {
             });
         });
         cx.observe(&input, |_, _, cx| cx.notify()).detach();
+        let body = cx.focus_handle();
+        cx.on_focus_in(&body, window, |this: &mut Self, _, _| this.body_held = true).detach();
+        cx.on_focus_out(&body, window, |this, _, window, cx| this.body_held &= window.focused(cx).is_none()).detach();
+        // The text clicked went out of view with its row, the keyboard with it.
+        cx.on_focus_lost(window, |this, window, cx| {
+            if std::mem::take(&mut this.body_held) {
+                this.body.focus(window, cx);
+            }
+        })
+        .detach();
         cx.observe_global::<allow::ChatRules>(|this: &mut Self, _| this.send_rules()).detach();
         let this = Self {
             id,
@@ -337,6 +356,7 @@ impl ChatView {
             prompt_seen: None,
             sums: HashMap::new(),
             unfolded: HashSet::new(),
+            all_changed: HashSet::new(),
             steps_open: crate::state::with_settings(|s| s.chat_steps),
             lines: HashMap::new(),
             left: HashMap::new(),
@@ -365,6 +385,8 @@ impl ChatView {
             option_values: HashMap::new(),
             _reading: Task::ready(()),
             readonly: None,
+            body,
+            body_held: false,
             #[cfg(test)]
             sent: Rc::default(),
         };
@@ -374,7 +396,7 @@ impl ChatView {
     /// A conversation only to read: what `ops` (see [`Self::read`]) make of it.
     pub(super) fn reader(id: String, cwd: PathBuf, task: WeakEntity<TaskView>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut this = Self::unlinked(id, HostSpec { cwd, ..Default::default() }, task, window, cx);
-        this.readonly = Some(cx.focus_handle());
+        this.readonly = Some(this.body.clone());
         this.thread.status = Status::Done;
         this
     }
@@ -627,6 +649,7 @@ impl ChatView {
         }
         spec.always = allow::always_in(&spec.cwd);
         spec.judge_secs = allow::judge_secs();
+        spec.auto_unanswered_secs = allow::auto_unanswered_secs();
         if !self.thread.policy.is_empty() {
             spec.policy = self.thread.policy.clone();
         }
@@ -750,14 +773,20 @@ impl ChatView {
     }
 
     /// Keys that move through the conversation: PgUp and PgDn from the
-    /// prompt too; in a transcript only read, also Home, End, ↑, ↓ and Space.
+    /// prompt too; with the conversation clicked, or only read, also Home, End,
+    /// ↑, ↓ and Space.
     fn scroll_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let (key, m) = (event.keystroke.key.as_str(), &event.keystroke.modifiers);
         if m.control || m.alt || m.platform || m.function {
             return;
         }
-        // Read only, the keys with it or with text selected in it (not its search's field).
-        let reading = self.readonly.as_ref().is_some_and(|focus| focus.is_focused(window) || (self.search.is_none() && focus.contains_focused(window, cx)));
+        // The keys with it or with text selected in it (not its search's field).
+        let reading = {
+            let focus = self.readonly.as_ref().unwrap_or(&self.body);
+            focus.is_focused(window) || (self.search.is_none() && focus.contains_focused(window, cx))
+        };
+        // Space presses a button that has the keyboard: it scrolls from the text alone.
+        let pages = || reading && (self.readonly.as_ref().unwrap_or(&self.body).is_focused(window) || window.context_stack().last().is_some_and(|c| c.contains("TextView")));
         let page = self.list.viewport_bounds().size.height * 0.9;
         let line = px(40.);
         let by = match (key, m.shift) {
@@ -765,8 +794,8 @@ impl ChatView {
             ("pagedown", _) => page,
             ("up", false) if reading => -line,
             ("down", false) if reading => line,
-            ("space", false) if reading => page,
-            ("space", true) if reading => -page,
+            ("space", false) if pages() => page,
+            ("space", true) if pages() => -page,
             ("home", false) if reading => {
                 self.list.pause_following_tail();
                 self.list.scroll_to(ListOffset::default());
@@ -963,13 +992,14 @@ impl ChatView {
     fn render_more(&self, cx: &mut Context<Self>) -> AnyElement {
         use gpui_kit::component::menu::PopupMenuItem;
         let (view, open, root) = (cx.weak_entity(), self.steps_open, self.spec.cwd.clone());
+        let working = self.working();
         Button::new("chat-more")
             .xsmall()
             .ghost()
             .label("⋯")
             .tooltip("More of this chat")
             .dropdown_menu(move |menu, _, _| {
-                let (steps, log) = (view.clone(), view.clone());
+                let (steps, log, again) = (view.clone(), view.clone(), view.clone());
                 let always = root.clone();
                 menu.item(PopupMenuItem::new("Show every step").checked(open).on_click(move |_, _, cx| {
                     let mut settings = crate::state::settings();
@@ -981,6 +1011,13 @@ impl ChatView {
                 .separator()
                 .item(PopupMenuItem::new("The agent's log").on_click(move |_, window, cx| {
                     let _ = log.update(cx, |this, cx| this.open_log(window, cx));
+                }))
+                // An update of ideae reaches an agent at work only so.
+                .item(PopupMenuItem::new("Restart the agent").disabled(working).on_click(move |_, _, cx| {
+                    let _ = again.update(cx, |this, cx| {
+                        this.stale_host = false;
+                        this.restart(cx);
+                    });
                 }))
             })
             .into_any_element()
@@ -1263,8 +1300,9 @@ impl ChatView {
             Button::new("chat-policy")
                 .xsmall()
                 .ghost()
-                .label(format!("Permissions: {} ▾", current.label()))
-                .tooltip(current.description())
+                .icon(Icon::empty().path("side-icons/shield.svg"))
+                .label(format!("{} ▾", current.label()))
+                .tooltip(format!("Permissions: {}. {}", current.label(), current.description()))
                 .dropdown_menu(move |mut menu, _, _| {
                     for policy in Policy::ALL {
                         let view = view.clone();
@@ -1307,15 +1345,24 @@ impl ChatView {
                     Some((provider, name)) => (Some(provider.to_string()), name.to_string()),
                     None => (None, option.current_name().to_string()),
                 };
-                let label = match option.category.as_str() {
-                    "model" | "mode" => short,
-                    _ => format!("{}: {short}", option.name),
-                };
+                let thinking = option.category == "thought_level";
                 let tip = match provider {
-                    Some(provider) => format!("{} ({provider}): new tasks of this agent start with what you choose", option.name),
-                    None => format!("{}: new tasks of this agent start with what you choose", option.name),
+                    Some(provider) => format!("{} ({provider})", option.name),
+                    None if thinking => format!("{}: {short}", option.name),
+                    None => option.name.clone(),
                 };
-                let button = Button::new(("chat-option", n)).xsmall().ghost().label(format!("{label} ▾")).tooltip(tip);
+                // Told by its mark: left as it is, it takes no more room than that.
+                let label = match option.category.as_str() {
+                    "thought_level" if short.eq_ignore_ascii_case("default") => "▾".to_string(),
+                    "model" | "mode" | "thought_level" => format!("{short} ▾"),
+                    _ => format!("{}: {short} ▾", option.name),
+                };
+                let button = Button::new(("chat-option", n))
+                    .xsmall()
+                    .ghost()
+                    .when(thinking, |b| b.icon(Icon::empty().path("side-icons/lightbulb.svg")))
+                    .label(label)
+                    .tooltip(format!("{tip}. New tasks of this agent start with what you choose"));
                 if values.len() > 10 {
                     let option = option.clone();
                     return button.on_click(cx.listener(move |this, _, window, cx| this.pick(option.clone(), window, cx))).into_any_element();
@@ -1423,7 +1470,11 @@ impl ChatView {
     fn render_banner(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let theme = cx.theme();
         let retry = self.to_retry().map(|ix| {
-            Button::new("chat-retry").xsmall().primary().label("Retry").tooltip("Send your last prompt again, with what went with it").on_click(cx.listener(move |this, _, _, cx| this.again(ix, cx)))
+            // It has done some of it: from there, not all over again.
+            let begun = self.thread.session.is_some() && self.thread.entries[ix + 1..].iter().any(|e| matches!(e, Entry::Tool(_) | Entry::Agent { .. }));
+            let go_on = begun.then(|| Button::new("chat-continue").xsmall().primary().label("Continue").tooltip("Its conversation is kept: it goes on from where it was cut off").on_click(cx.listener(|this, _, _, cx| this.dispatch(ToHost::prompt(GO_ON), cx))));
+            let button = Button::new("chat-retry").xsmall().label("Retry").tooltip("Send your last prompt again, with what went with it").on_click(cx.listener(move |this, _, _, cx| this.again(ix, cx)));
+            h_flex().gap_2().flex_none().children(go_on).child(if begun { button.ghost() } else { button.primary() })
         });
         let bar = |content: Div| div().flex_none().py_1().text_xs().bg(theme.muted).border_t_1().border_color(theme.border).child(column(content)).into_any_element();
         let line = || h_flex().gap_2();
@@ -1590,6 +1641,16 @@ impl ChatView {
     }
 }
 
+/// Not over what a row focused itself (text selected in it).
+fn focus_on_click(focus: &FocusHandle) -> impl Fn(&gpui_kit::MouseDownEvent, &mut Window, &mut App) + 'static {
+    let focus = focus.clone();
+    move |_, window, cx| {
+        if !focus.contains_focused(window, cx) {
+            focus.focus(window, cx)
+        }
+    }
+}
+
 impl Render for ChatView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
@@ -1599,8 +1660,8 @@ impl Render for ChatView {
         let usage = used.line();
         let status = match &self.thread.status {
             Status::Starting => Some("Starting…"),
-            Status::Working => Some("Working…"),
             Status::Asking => Some("Waiting for your answer"),
+            // At work, Stop is there, and what it does is over the chat.
             _ => None,
         };
         let queued = self.render_queued(cx);
@@ -1621,15 +1682,7 @@ impl Render for ChatView {
                 .track_focus(focus)
                 .on_key_down(cx.listener(Self::scroll_key))
                 // A click in it gives it the keys that scroll it.
-                .on_mouse_down(MouseButton::Left, {
-                    let focus = focus.clone();
-                    // Not over what a row focused itself (text selected in it).
-                    move |_, window, cx| {
-                        if !focus.contains_focused(window, cx) {
-                            focus.focus(window, cx)
-                        }
-                    }
-                })
+                .on_mouse_down(MouseButton::Left, focus_on_click(focus))
                 .capture_action(cx.listener(Self::escape))
                 .capture_action(cx.listener(Self::search_action))
                 .children(search)
@@ -1656,7 +1709,9 @@ impl Render for ChatView {
             .capture_action(cx.listener(Self::search_action))
             .children(search)
             .when(self.thread.entries.is_empty(), |this| this.child(self.render_empty(cx)))
-            .when(!self.thread.entries.is_empty(), |this| this.child(self.render_list(entries, cx)))
+            .when(!self.thread.entries.is_empty(), |this| {
+                this.child(v_flex().flex_1().min_h_0().track_focus(&self.body).on_mouse_down(MouseButton::Left, focus_on_click(&self.body)).child(self.render_list(entries, cx)))
+            })
             .children(plan)
             .children(self.render_banner(cx))
             .children(self.render_restore(cx))
@@ -1693,9 +1748,9 @@ impl Render for ChatView {
                                 Button::new("chat-follow")
                                     .xsmall()
                                     .ghost()
-                                    .label("Follow")
+                                    .icon(Icon::empty().path("side-icons/eye.svg"))
                                     .selected(self.follow)
-                                    .tooltip("Open the files the agent reads or changes beside the chat, as it goes")
+                                    .tooltip("Follow: open the files the agent reads or changes beside the chat, as it goes")
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.follow = !this.follow;
                                         this.followed = None;

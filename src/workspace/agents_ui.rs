@@ -350,10 +350,15 @@ impl Workspace {
         q.profile = launch.profile.id.clone();
         ideae_core::store::records::set_question_session(q, session);
         (q.asleep, q.unread, q.opened) = (false, false, state::now());
-        let title = q.title.clone();
+        let (title, subagent) = (q.title.clone(), q.asked_by.as_deref() == Some(root));
         self.asides.question_usage.remove(&(root.to_path_buf(), n));
         // Not there when its agent's profile was removed.
-        view.update(cx, |t, _| t.add_question(n, title.into(), launch.clone()));
+        view.update(cx, |t, _| {
+            t.add_question(n, title.into(), launch.clone());
+            if subagent {
+                t.mark_subagent(n);
+            }
+        });
         Some(view)
     }
 }

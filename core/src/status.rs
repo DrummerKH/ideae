@@ -51,7 +51,8 @@ pub struct Sub {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub waiting: Vec<Waiting>,
     /// Of a UserPromptSubmit: sent by the agent's own harness (what a
-    /// subagent in the background reported back), not by you.
+    /// subagent in the background reported back), not by you; or its turn
+    /// going on after your answer to a question.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub automatic: bool,
 }

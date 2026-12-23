@@ -92,48 +92,92 @@ fn agents_start_agents(cx: &mut gpui_kit::TestAppContext) {
     let asked = call(cx, &parent, None, "ask_agent", serde_json::json!({ "question": "Where is the login form?" }));
     assert!(!asked.error, "{}", asked.text);
     let q = id_in(&asked);
-    wait(cx, "the question's agent", &mut |_| repo.join(".told-q-1").exists());
-    up(cx, &repo, Some("q-1"));
-    wait(cx, "the question's agent told", &mut |_| std::fs::read_to_string(repo.join(".told-q-1")).is_ok_and(|t| t.contains("Where is the login form?")));
+    wait(cx, "the question's agent", &mut |_| parent.join(".told-q-1").exists());
+    up(cx, &parent, Some("q-1"));
+    wait(cx, "the question's agent told", &mut |_| std::fs::read_to_string(parent.join(".told-q-1")).is_ok_and(|t| t.contains("Where is the login form?")));
     assert_eq!(workspace.update(cx, |w, _| w.active.clone()), Some(parent.clone()), "what you look at stays");
+    assert!(workspace.update(cx, |w, cx| w.view_of(&parent).unwrap().read(cx).questions_in_front().is_empty()), "its tab behind");
     let early = call(cx, &parent, None, "wait_for", serde_json::json!({ "id": q, "timeout_seconds": 1 }));
     assert!(early.text.starts_with("Still at it"), "{}", early.text);
-    let said = HookEvent { task: repo.clone(), agent: Some("q-1".into()), event: "Stop".into(), message: None, kind: None, file: None, said: Some("In src/login.rs.".into()), replayed: None, session: None, guessed: false, sub: Default::default(), worktree: None, call: None, plan: None };
+    let begun = HookEvent { task: parent.clone(), agent: Some("q-1".into()), event: "UserPromptSubmit".into(), message: None, kind: None, file: None, said: None, replayed: None, session: None, guessed: false, sub: Default::default(), worktree: None, call: None, plan: None };
+    step(cx, &mut |w, window, cx| w.on_hook(begun.clone(), window, cx));
+    let said = HookEvent { task: parent.clone(), agent: Some("q-1".into()), event: "Stop".into(), message: None, kind: None, file: None, said: Some("In src/login.rs.".into()), replayed: None, session: None, guessed: false, sub: Default::default(), worktree: None, call: None, plan: None };
     step(cx, &mut |w, window, cx| w.on_hook(said.clone(), window, cx));
     let answer = call(cx, &parent, None, "wait_for", serde_json::json!({ "id": q }));
     assert_eq!(answer.text, "In src/login.rs.");
     workspace.update(cx, |w, _| {
-        let asked = w.projects[0].tasks.iter().find(|t| t.main).and_then(|t| t.questions.iter().find(|q| q.id == 1)).unwrap();
+        let asked = w.projects[0].tasks.iter().find(|t| t.path == parent).and_then(|t| t.questions.iter().find(|q| q.id == 1)).unwrap();
         assert!(asked.asked_by.as_deref() == Some(parent.as_path()) && !asked.unread, "the agent's to read, not yours");
     });
     // As after a restart: the ids from the state, its answer the one kept.
     workspace.update(cx, |w, _| w.crew = super::Crew::from_records(&w.crew.records()));
     assert_eq!(call(cx, &parent, None, "wait_for", serde_json::json!({ "id": q, "timeout_seconds": 1 })).text, "In src/login.rs.");
-    // A question's agent shares the main thread's folder: what another started is not its.
-    let theirs = call(cx, &repo, Some("q-1"), "wait_for", serde_json::json!({ "id": q }));
+    // A question's agent shares its asker's folder: what another started is not its.
+    let theirs = call(cx, &parent, Some("q-1"), "wait_for", serde_json::json!({ "id": q }));
     assert!(theirs.error, "{}", theirs.text);
-    let refused = call(cx, &repo, Some("q-1"), "ask_agent", serde_json::json!({ "question": "x" }));
+    let refused = call(cx, &parent, Some("q-1"), "ask_agent", serde_json::json!({ "question": "x" }));
     assert!(refused.error && refused.text.contains("question's agent"), "{}", refused.text);
     let foreign = call(cx, &repo, None, "wait_for", serde_json::json!({ "id": q }));
     assert!(foreign.error, "an id of another task's agent: {}", foreign.text);
     // A question an agent asked proposes no task.
     let task = serde_json::json!({ "title": "Tune the server", "prompt": "Add the endpoint." });
-    let refused = call(cx, &repo, Some("q-1"), "start_task", task.clone());
+    let refused = call(cx, &parent, Some("q-1"), "start_task", task.clone());
     assert!(refused.error && refused.text.contains("started by another agent"), "{}", refused.text);
     // One the user asked does, under its task: it reaches it, the task's own agent does not.
-    workspace.update(cx, |w, _| w.projects[0].tasks.iter_mut().filter(|t| t.main).flat_map(|t| t.questions.iter_mut()).for_each(|q| q.asked_by = None));
-    let proposed = call(cx, &repo, Some("q-1"), "start_task", task);
+    workspace.update(cx, |w, _| w.projects[0].tasks.iter_mut().filter(|t| t.path == parent).flat_map(|t| t.questions.iter_mut()).for_each(|q| q.asked_by = None));
+    let proposed = call(cx, &parent, Some("q-1"), "start_task", task);
     assert!(!proposed.error, "{}", proposed.text);
     let by_question = id_in(&proposed);
-    let waits = call(cx, &repo, Some("q-1"), "wait_for", serde_json::json!({ "id": by_question, "timeout_seconds": 1 }));
+    let waits = call(cx, &parent, Some("q-1"), "wait_for", serde_json::json!({ "id": by_question, "timeout_seconds": 1 }));
     assert!(waits.text.starts_with("Still at it: waiting for the user"), "{}", waits.text);
-    assert!(call(cx, &repo, None, "wait_for", serde_json::json!({ "id": by_question })).error, "not the main thread's");
+    assert!(call(cx, &parent, None, "wait_for", serde_json::json!({ "id": by_question })).error, "not the task's own agent's");
     workspace.update(cx, |w, _| {
         let kept = super::Crew::from_records(&w.crew.records());
         assert!(kept.started.get(&(by_question as u32)).is_some_and(|s| s.by.as_deref() == Some("q-1")), "whose, kept in the state");
     });
     step(cx, &mut |w, window, cx| w.answer_proposal(by_question as u32, false, window, cx));
-    assert_eq!(call(cx, &repo, Some("q-1"), "wait_for", serde_json::json!({ "id": by_question })).text, "The user declined it.");
+    assert_eq!(call(cx, &parent, Some("q-1"), "wait_for", serde_json::json!({ "id": by_question })).text, "The user declined it.");
+
+    // The user goes on with the task: answered, the subagent's row goes; its answer can be had still.
+    assert!(!repo.join(".told-q-1").exists(), "in its asker's worktree, not beside the main thread");
+    workspace.update(cx, |w, _| w.projects[0].tasks.iter_mut().filter(|t| t.path == parent).flat_map(|t| t.questions.iter_mut()).for_each(|q| q.asked_by = Some(parent.clone())));
+    workspace.update(cx, |w, cx| {
+        let (pi, ti) = w.find(&parent).unwrap();
+        let q = w.projects[pi].tasks[ti].questions[0].clone();
+        assert_eq!(w.question_facts(pi, ti, &q, cx).state.as_deref(), Some("subagent"));
+    });
+    let next = HookEvent { task: parent.clone(), agent: None, event: "UserPromptSubmit".into(), message: None, kind: None, file: None, said: None, replayed: None, session: None, guessed: false, sub: Default::default(), worktree: None, call: None, plan: None };
+    step(cx, &mut |w, window, cx| w.on_hook(next.clone(), window, cx));
+    assert!(workspace.update(cx, |w, _| w.entry(&parent).unwrap().questions[0].closed > 0));
+    assert_eq!(call(cx, &parent, None, "wait_for", serde_json::json!({ "id": q, "timeout_seconds": 1 })).text, "In src/login.rs.");
+    assert!(call(cx, &parent, None, "tell_agent", serde_json::json!({ "id": q, "message": "And the tests?" })).text.contains("ask anew"));
+
+    // Closed as you went on, what it said is there; closed by you at a later message, nothing is.
+    for (tag, more) in [("q-2", false), ("q-3", true)] {
+        let asked = call(cx, &parent, None, "ask_agent", serde_json::json!({ "question": "Review it." }));
+        let id = id_in(&asked);
+        wait(cx, "the next one's agent", &mut |_| parent.join(format!(".told-{tag}")).exists());
+        up(cx, &parent, Some(tag));
+        wait(cx, "it told", &mut |_| std::fs::read_to_string(parent.join(format!(".told-{tag}"))).is_ok_and(|t| t.contains("Review it.")));
+        let long = "A finding. ".repeat(600);
+        step(cx, &mut |w, window, cx| w.on_hook(HookEvent { agent: Some(tag.into()), ..begun.clone() }, window, cx));
+        step(cx, &mut |w, window, cx| w.on_hook(HookEvent { agent: Some(tag.into()), said: Some(long.clone()), ..said.clone() }, window, cx));
+        if more {
+            let told = call(cx, &parent, None, "tell_agent", serde_json::json!({ "id": id, "message": "And the tests?" }));
+            assert!(!told.error, "{}", told.text);
+            step(cx, &mut |w, window, cx| w.close_question(&parent, 3, window, cx));
+        } else {
+            // Its turn going on after your answer to a question is no prompt.
+            let answered = HookEvent { sub: ideae_core::status::Sub { automatic: true, ..Default::default() }, ..next.clone() };
+            step(cx, &mut |w, window, cx| w.on_hook(answered.clone(), window, cx));
+            assert!(workspace.update(cx, |w, _| w.entry(&parent).unwrap().questions.iter().any(|q| q.id == 2 && q.closed == 0)), "not in the midst of a turn");
+            step(cx, &mut |w, window, cx| w.on_hook(next.clone(), window, cx));
+        }
+        assert!(workspace.update(cx, |w, _| w.entry(&parent).unwrap().questions.iter().all(|q| q.closed > 0)));
+        let answer = call(cx, &parent, None, "wait_for", serde_json::json!({ "id": id, "timeout_seconds": 1 })).text;
+        // No transcript of it here: its start, said to be that.
+        assert!(if more { answer == "The user closed this question." } else { answer.starts_with("A finding. A finding.") && answer.contains("only the start of this answer") }, "{answer}");
+    }
 
     // A task: the user is asked; declined, it is said.
     let proposed = call(cx, &parent, None, "start_task", serde_json::json!({ "title": "Try another way", "prompt": "Do it with a form." }));
@@ -178,7 +222,7 @@ fn agents_start_agents(cx: &mut gpui_kit::TestAppContext) {
     workspace.update(cx, |w, _| {
         let again = super::Crew::from_records(&w.crew.records());
         assert_eq!(again.records(), w.crew.records());
-        assert_eq!(again.records().len(), 4, "the question, the question's declined, these two");
+        assert_eq!(again.records().len(), 6, "the three questions, the question's declined, these two");
     });
     let more = call(cx, &child, None, "start_task", serde_json::json!({ "title": "More", "prompt": "x" }));
     assert!(more.error && more.text.contains("started by another agent"), "{}", more.text);
@@ -418,4 +462,17 @@ fn agents_work_across_projects(cx: &mut gpui_kit::TestAppContext) {
         assert!(!w.projects[app_pi].settings.linked.as_ref().is_some_and(|l| l.contains(&server.display().to_string())));
     });
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An agent is given all of an answer, not the start a row shows.
+#[test]
+fn an_answer_is_given_whole() {
+    let long = format!("## Findings\n\n- **One** is `wrong`.\n\n```\ncode\n```\n{}", "And more. ".repeat(300));
+    let shown = crate::said::Said::new(&crate::said::plain(&long)).unwrap().whole.to_string();
+    assert!(shown.ends_with('…'));
+    assert_eq!(super::whole_answer(shown.clone(), Some(long.clone())), long);
+    // As a chat's is kept, not made plain.
+    assert_eq!(super::whole_answer(crate::said::cap(&long, 800), Some(long.clone())), long);
+    assert!(super::whole_answer(shown.clone(), Some("Another answer.".into())).contains("only the start"), "one of before");
+    assert_eq!(super::whole_answer("Short.".into(), None), "Short.");
 }

@@ -107,17 +107,18 @@ A profile can run as a **chat** instead of a terminal (the profile editor's
 `opencode acp`, `gemini --acp`, `kimi acp`, `agy acp`, `qwen --acp`, or an adapter such
 as `npx -y @agentclientprotocol/codex-acp`. The agent tab then shows the
 conversation: its messages (markdown), what it did on the way, its plan
-while it is followed, and a prompt (Enter sends, Shift+Enter a new line). PgUp and PgDn turn its pages from the prompt; **↓ Latest** goes
+while it is followed, and a prompt (Enter sends, Shift+Enter a new line). PgUp and PgDn turn its pages, from the prompt too (a click in the conversation gives it Home, End, ↑, ↓ and Space besides; a letter typed goes to the prompt); **↓ Latest** goes
 back to its end, which is followed as it grows only from there.
 
 **Steps.** What an agent does between what it says (thinking, reading,
 commands, edits) is one line under your prompt: how long it worked, how many
 of each, how many failed. A click on it shows them all, a line each; a click
 on one, its whole command, its diff, its output and who allowed it. While it
-works the last three are there anyway, and those that failed stay with the
-error they gave (the last three). A question is never folded. Under a turn
+works the last three are there anyway. A step that failed is folded as the
+others are, with the error it gave on its line; a question and an error that
+ended the turn never are. Under a turn
 that changed files is what it changed, by whatever means, each a way to its
-change in Changes. **⋯ → Show every step** has the steps of every chat
+change in Changes; of more than six the rest come on a click. **⋯ → Show every step** has the steps of every chat
 shown, turn by turn folded instead.
 
 **What waits.** Prompts sent while it works are listed over the input and
@@ -127,7 +128,8 @@ dropped. Esc stops the turn and keeps them: they then wait for you, as they
 do after a turn that failed or a restart. A prompt the agent cannot take
 (it has ended, its daily limit is spent) waits there too; one written to an
 agent that has ended starts it again. A turn that did not finish has
-**Retry**. What is written and not sent is kept through a restart of the app.
+**Retry**, which sends your prompt again, and, once it had begun to work,
+**Continue**: its conversation is kept, and it goes on from there. What is written and not sent is kept through a restart of the app.
 
 **Adding one.** Settings → Agents → **Browse ACP agents…** lists the
 agents of the ACP registry by how they would run here: installed already,
@@ -171,7 +173,7 @@ One without gets **Permissions** under the chat:
 What the rules do not know, Auto asks the **agent's model** about, in a
 session of its own beside the conversation (deleted afterwards where the
 agent can). It is shown your last prompts, the command, its folder and the
-scripts it runs, not what the agent said, on the chat's model and in the
+scripts it runs (in the worktree or the temporary folder), not what the agent said, on the chat's model and in the
 agent's read-only mode where it has one (*plan*). Its tools are declined, and
 an answer after it tried one is not taken; nothing of it comes into the chat
 but its cost. It lets the command through or has
@@ -183,9 +185,19 @@ names are the same: `python3 a.py` is looked at again once `a.py` changed.
 Settings → Agents → "Auto: the agent's model looks at unknown commands"
 turns it off; then you are asked.
 
+**Nobody answers.** While the model looks at commands, a question on Auto is
+declined after 3 minutes (Settings → Agents → "Auto: go on without my answer
+after"; 0: it waits), never allowed. The card counts the time down, **Wait for
+me** stops it. ideae's own agent is told why it was asked, and to find a way
+that needs no permission or to go on without it and say so at the end; another
+hears its own "reject". After three in a row the next waits for you, whatever
+you send or answer starts the count again. A plan to agree to always waits,
+and so does all once the model could not be asked. Elsewhere questions wait,
+unless "Decline an unanswered question after" is set.
+
 **Always asked** on Auto, whatever the model would say: pushing and
 publishing, deleting or writing files outside the worktree (a redirect, `cp`,
-`mv`, `tee`… to a path there; the temporary folder is not), deleting all of the
+`mv`, `tee`… to a path there; writing in the temporary folder is not, the model looks at it), deleting all of the
 worktree, `sudo`, running
 what was just downloaded (`curl … | sh`), files of keys and passwords
 (`.env`, `.npmrc`, `.ssh`, `.git-credentials`…, by the name given, by one a
@@ -221,13 +233,14 @@ goes to the agent as a link to it. `/` offers the agent's own commands the
 same way. ↑ in an empty prompt goes back through your prompts, ↓ forward.
 What is typed while a text or a button of the chat has the keyboard goes
 into the prompt. **Follow** opens the files the agent read or changed
-beside the chat, at their line; when it changes files by a command of its
+beside the chat, at their line (the eye under the prompt); when it changes files by a command of its
 own that names none (a script), the file of the task written last while
 the command ran. A picture pasted (Ctrl+V), files dropped on the chat or
 chosen by the paperclip go with the next prompt: pictures in it, for agents
 that take them, the rest written into the worktree's `.ideae/in/` and named
 in the prompt. The plan of the turn stays above the prompt until the turn
-is done.
+is done. Under the prompt the bulb is how hard
+it thinks, the shield who answers its permission questions.
 
 A file the agent names (`src/main.rs:2`, a path in its text, on a step, over
 a diff) opens at its line. A code block has a copy of it alone, and **Run**
@@ -321,13 +334,14 @@ you, or is declined after a time set (Settings → Agents → Chat agents).
 Its **Log** (under the prompt) is what it wrote on its error stream. A
 context nearly full shows in the warning's color. An agent left running
 through an update of the app may not answer what came with it: the chat
-says so, with a Restart.
+says so, with a Restart; **⋯** → Restart the agent does it at any time.
 
 **What it used.** Under the chat: the tokens in its context, how many fit,
 and what the session cost (`10k / 1M · $0.03`; under a cent it is
 `<$0.01`). The pointer over it, or over the agent's tab, tells the rest: the
 model, the last turn's and the session's tokens, those of the cache apart,
-the cost as the agent estimates it. What an agent does not tell is not
+the cost as the agent estimates it, with what Auto's checks of commands cost.
+What an agent does not tell is not
 there; a cost of $0 is a free model or a price the agent does not know, so
 no price is shown. A turn cut short (the model's limit of tokens or of
 requests, a refusal) says so in the chat. Insights counts chat agents'
@@ -407,7 +421,10 @@ then on.
 - What each model holds and costs comes from the provider where it says, else
   from models.dev's list: one comes with the app, and a newer is fetched, once
   a day at most, when a model is connected or a chat of this agent starts.
-  Nothing of yours is sent for it.
+  Nothing of yours is sent for it. A model of Ollama's cloud used through your
+  own Ollama (`…:cloud`) is counted at the cloud's prices, twice as much for
+  DeepSeek's at its peak (weekdays, 12:00 to 18:00 UTC); what is taken from
+  your plan's balance is that. One that runs on your machine has no price.
 
 **What it does.** Four tools: read, edit, write and shell, and
 [ideae's own](#chat-agents-acp) (the language servers, the check, the

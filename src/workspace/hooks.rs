@@ -95,6 +95,12 @@ impl Workspace {
                 let _ = this.update(cx, |this, cx| this.watch_children(cx));
             })
             .detach();
+            if !event.sub.automatic && event.replayed.is_none() {
+                self.put_away_child_tabs(&event.task, window, cx);
+                if event.agent.is_none() {
+                    self.close_answered_subagents(&event.task, window, cx);
+                }
+            }
         }
         if let crate::task::Who::Question(n) = crate::task::Who::of_tag(event.agent.as_deref()) {
             return self.question_heard(n, event, window, cx);

@@ -186,6 +186,7 @@ impl Render for Workspace {
                                 taps.borrow_mut().forget();
                             }
                         });
+                        task::back_is_done_when_pressed(window);
                     },
                 )
                 .absolute()

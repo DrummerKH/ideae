@@ -566,7 +566,7 @@ impl Workspace {
                     .cursor_pointer()
                     .when(in_hand, |s| s.bg(cx.theme().accent))
                     .hover(|s| s.text_color(cx.theme().foreground))
-                    .child(svg().path("side-icons/message-circle-question-mark.svg").size(self.rail_px(11., 12., cx)).flex_none().text_color(icon))
+                    .child(svg().path(if q.asked_by.as_deref() == Some(t.path.as_path()) { Kind::Subagent } else { Kind::Question }.icon()).size(self.rail_px(11., 12., cx)).flex_none().text_color(icon))
                     .children(glyph.map(|(glyph, mark)| div().flex_none().text_color(mark).child(glyph)))
                     .child(div().flex_1().min_w_0().truncate().child(q.title.clone()))
                     .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(told.clone()).build(window, cx))

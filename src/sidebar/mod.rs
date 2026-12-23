@@ -342,14 +342,14 @@ enum QuestionRows {
 }
 
 /// What a question's row tells, the list's and the rail's (`question_facts`).
-struct QuestionFacts {
+pub(crate) struct QuestionFacts {
     asks: bool,
     works: bool,
     /// Its agent's status mark; none while it is asleep.
     glyph: Option<(&'static str, Hsla)>,
     /// What its second line, or the rail's tooltip, says: answered, whose,
     /// asleep, what it does or asks.
-    state: Option<String>,
+    pub(crate) state: Option<String>,
 }
 
 impl Workspace {
