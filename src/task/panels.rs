@@ -496,19 +496,13 @@ impl TaskView {
             .into_any_element()
     }
 
-    /// What a tab is called in its row: the agent's status and letter and a word (the rest is said in its head),
+    /// What a tab is called in its row: the agent's status and a word (the rest is said in its head),
     /// what a terminal or a page shows, a file's unsaved edits, a pin.
     pub(super) fn tab_label(&self, tab: &TabItem) -> SharedString {
         let main = tab.agent == Some(Who::Main);
         let mut label = if main { SharedString::from("Agent") } else { tab.title.clone() };
         if matches!(tab.kind, TabKind::Terminal(_)) && !tab.shown.is_empty() && !main {
             label = format!("{}: {}", tab.title, short_title(title_text(&tab.shown))).into();
-        }
-        if tab.agent == Some(Who::Main) {
-            // Which agent, when there are several.
-            if let Some(letter) = self.agent_letter() {
-                label = format!("[{letter}] {label}").into();
-            }
         }
         if let Some(glyph) = tab.agent.and_then(|who| self.agent_of(who)).and_then(|a| status_sign(&a.status)) {
             label = format!("{glyph} {label}").into();

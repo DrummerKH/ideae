@@ -1099,9 +1099,10 @@ impl Workspace {
         let compact = cards && density() != Density::Comfortable;
         // A question opened in a paused task does not make its own agent run.
         let running = t.live.view.as_ref().is_some_and(|v| v.read(cx).runs_own_agent());
-        // With more than one agent: which one it runs, as a letter.
+        // With more than one agent: which one it runs, in its tooltip, and as a letter where that says something.
         let several = crate::state::with_settings(|s| s.several_agents());
-        let agent_mark = if several && t.live.side.is_none() { self.task_profile_at(pi, ti, cx) } else { None };
+        let profile = if several && t.live.side.is_none() { self.task_profile_at(pi, ti, cx) } else { None };
+        let agent_mark = profile.as_ref().filter(|p| self.marks_agent(pi, ti, &p.id, cx));
         let guessed = t.live.view.as_ref().is_some_and(|v| v.read(cx).agent.guessed);
 
         let ((glyph, changes, unseen, needs), unpushed) = match &t.live.view {
@@ -1375,10 +1376,10 @@ impl Workspace {
                             .child(label.clone()),
                     )
                     .when(t.starred, |s| s.child(div().flex_none().text_xs().text_color(STAR).child("★")))
-                    .when_some(agent_mark.as_ref(), |s, profile| {
+                    .when_some(agent_mark, |s, profile| {
                         let name = profile.name.clone();
                         s.child(
-                            crate::workspace::spaces::agent_chip(&profile.letter(), profile.color, cx.theme().border, muted)
+                            crate::workspace::spaces::agent_chip(&profile.letter(), profile.color, muted)
                                 .id(SharedString::from(format!("agent-mark-{}", path.display())))
                                 .test_support()
                                 .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(format!("Runs {name}")).build(window, cx)),
@@ -1657,7 +1658,7 @@ impl Workspace {
                 }
             }
         }
-        if let Some(profile) = &agent_mark {
+        if let Some(profile) = &profile {
             told.push_str(&format!("\nAgent: {}", profile.name));
         }
         if guessed {

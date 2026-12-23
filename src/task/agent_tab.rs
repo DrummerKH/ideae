@@ -238,6 +238,13 @@ impl Question {
     }
 }
 
+/// Profiles by id, empty where there is one agent alone (`TaskView::usual_agents`).
+#[derive(Default)]
+pub struct UsualAgents {
+    pub project: String,
+    pub task: String,
+}
+
 /// A question's agent's names in the daemon: as a terminal, as a chat.
 fn question_sessions(root: &std::path::Path, id: u32) -> [String; 2] {
     [format!("{}#q-{id}", root.display()), format!("{}#acp-q-{id}", root.display())]
@@ -751,8 +758,21 @@ impl TaskView {
         cx.notify();
     }
 
-    /// The head of the main agent's tab: its mark (its name in the mark's tooltip), the task's name as the list
-    /// calls it, what it does in the color of its status, how full its context is.
+    /// The name of `who`'s agent for its head, when it is not the one taken for granted there: the project's usual
+    /// one for the task, the task's own for a question.
+    fn agent_named(&self, who: Who) -> Option<SharedString> {
+        let profile = &self.agent_of(who)?.launch.as_ref()?.profile;
+        let usual = self.usual_agents.borrow();
+        let expected = match who {
+            Who::Main => &usual.project,
+            Who::Question(_) => &usual.task,
+        };
+        (!expected.is_empty() && *expected != profile.id).then(|| crate::agents::as_now_marked(&self.root, profile.clone()).name.into())
+    }
+
+    /// The head of the main agent's tab: its mark (its name in the mark's tooltip, beside it when it is not the
+    /// project's usual agent), the task's name as the list calls it, what it does in the color of its status, how
+    /// full its context is.
     pub(super) fn render_agent_head(&self, ix: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
         let tab = self.tabs.get(ix)?;
         if tab.agent != Some(Who::Main) {
@@ -781,6 +801,9 @@ impl TaskView {
         };
         let fill = self.context_fill;
         let ended = self.render_ended(ix, Who::Main, cx);
+        let named = self.agent_named(Who::Main);
+        // Room for what it does beside its name, which is cut first.
+        let doing_room = px(if named.is_some() { 90. } else { 0. });
         let theme = cx.theme();
         let muted = theme.muted_foreground;
         // As its mark on the tab and in the list: working, waiting for you, done; ready says nothing more.
@@ -798,6 +821,7 @@ impl TaskView {
                         .child(svg().path("side-icons/bot.svg").size(px(15.)).text_color(color.unwrap_or(muted)))
                         .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(name.clone()).build(window, cx)),
                 )
+                .children(named.map(|name| agent_name("agent-head-name", name, muted)))
                 // The task's name, as in the list: the head's words now the agent's name is a mark.
                 .group("agent-head")
                 // Renamed here as in the list: a double click on its name, or the pencil beside it.
@@ -833,7 +857,7 @@ impl TaskView {
                             div()
                                 .id("agent-head-doing")
                                 .flex_1()
-                                .min_w_0()
+                                .min_w(doing_room)
                                 .truncate()
                                 .text_color(tint)
                                 .text_right()
@@ -883,6 +907,7 @@ impl TaskView {
             head_line()
                 .group("question-head")
                 .child(svg().path(self.question_icon(Who::Question(id))).size(px(14.)).flex_none().text_color(cx.theme().muted_foreground))
+                .children(self.agent_named(Who::Question(id)).map(|name| agent_name("question-head-agent", name, cx.theme().muted_foreground)))
                 .child(div().flex_shrink_1().min_w_0().truncate().text_color(cx.theme().muted_foreground).child(crate::copying::text("question-title", title)))
                 // Its name is text to select: renamed by the pencil beside it.
                 .child(rename_button("question-rename", "question-head", "Rename the question", cx.listener(move |_, _, _, cx| cx.emit(TaskEvent::Asked(Asked::Renamed(id)))), cx))
@@ -909,6 +934,13 @@ impl TaskView {
                 .into_any_element(),
         )
     }
+}
+
+/// An agent's name in a tab's head, before what the head is of: cut before that is, whole under the pointer.
+fn agent_name(id: &'static str, name: SharedString, muted: Hsla) -> impl IntoElement {
+    let mut line = div().min_w_0().max_w(px(160.)).mr(px(-4.)).truncate().text_color(muted).child(format!("{name} ·"));
+    line.style().flex_shrink = Some(1000.);
+    line.id(id).test_support().tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(name.clone()).build(window, cx))
 }
 
 /// A pencil beside a name in a tab's head, seen while the pointer is over the head.
@@ -1114,12 +1146,6 @@ impl TaskView {
         self.activate(ix, window, cx);
         cx.emit(TaskEvent::Changed);
         cx.notify();
-    }
-
-    /// The agent's mark, when there are several to tell apart.
-    pub fn agent_letter(&self) -> Option<String> {
-        let launch = self.agent.launch.as_ref()?;
-        crate::state::with_settings(|s| s.several_agents()).then(|| crate::agents::as_now_marked(&self.root, launch.profile.clone()).letter())
     }
 
     /// Puts `text` into the task's agent's prompt once it is up.

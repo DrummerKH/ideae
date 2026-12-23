@@ -156,6 +156,12 @@ impl Render for Workspace {
                 if view.list_title.borrow().as_ref() != title.as_str() {
                     view.list_title.replace(title.into());
                 }
+                let usual = if shown.several_agents() {
+                    task::UsualAgents { project: self.usual_agent(pi), task: self.task_profile_at(pi, ti, cx).map(|p| p.id).unwrap_or_default() }
+                } else {
+                    Default::default()
+                };
+                view.usual_agents.replace(usual);
             }
         }
         let pending = if self.active_group.is_none() { self.render_pending(cx) } else { None };

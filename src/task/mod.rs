@@ -168,7 +168,7 @@ pub use bookmarks::{NextBookmark, PrevBookmark, ShowBookmarks, ToggleBookmark};
 use change_tree::*;
 use pr::*;
 pub use auto::AutoAsk;
-pub use agent_tab::{AgentState, Asked, Question, Who};
+pub use agent_tab::{AgentState, Asked, Question, UsualAgents, Who};
 
 // ---------------------------------------------------------------- task
 
@@ -626,6 +626,9 @@ pub struct TaskView {
     /// What the task is called in the list, told by the workspace as it draws the task: the agent's head says
     /// that, not what the agent's terminal calls itself.
     pub list_title: std::cell::RefCell<SharedString>,
+    /// The profiles its agents' heads are told against, told with `list_title`: the project's usual one and the
+    /// task's own (which may not run while a question does). Another one is named in the head.
+    pub usual_agents: std::cell::RefCell<UsualAgents>,
     /// A query its agent asks to have run, waiting for the user (`db_ask.rs`).
     db_ask: Option<DbAsk>,
     /// The queries it runs for its agents, each stopped where it is by its flag (the task ends), and whether it is
@@ -867,6 +870,7 @@ impl TaskView {
             commit_input,
             context_fill: 0.,
             list_title: Default::default(),
+            usual_agents: Default::default(),
             db_ask: None,
             db_stops: Vec::new(),
             db_unlock: None,

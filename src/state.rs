@@ -345,6 +345,9 @@ with_defaults! {
         /// How much room a row of the sidebar takes: "compact" (one line a
         /// task), "default", "comfortable" (a title on two lines).
         pub sidebar_density: String = "default".into(),
+        /// Whose tasks have their agent's mark in the list, with several agents: "other" (those not on their
+        /// project's usual one), "always", "never".
+        pub agent_marks: String = "other".into(),
         /// A project's rows under heads: its tasks, its reviews, and the questions of the tasks not listed (the
         /// paused ones'). Unset, as the style has it: on in Air.
         pub sidebar_groups: Option<bool> = None,
