@@ -223,7 +223,11 @@ owns its prefix, the one of its latest session first): **Task** (New task
 with its key, as `ideae ticket KEY`), **Question** (beside the project's
 main thread, named after the ticket) or **Review…** (its pull request,
 found by its key). A task's ticket mark tells the status your lists read,
-and a click shows the ticket in Tickets.
+and a click shows the ticket in Tickets. A task Tickets puts under a ticket
+by its title or branch alone (a review, a task named otherwise) has that
+ticket's mark in Sessions too, as one with its link (Air: a ticket's key
+in the theme's cyan); nothing is kept in the task, whose links stay as
+they were.
 
 The lists are read off the window's thread with your token: a few seconds
 after the start, as Tickets opens, every five minutes while it is open, and

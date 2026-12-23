@@ -62,6 +62,8 @@ pub(crate) enum Asked {
 #[derive(Default)]
 pub(crate) struct Index {
     pub sessions: HashMap<String, Vec<Session>>,
+    /// Each task's keys, those it is found by.
+    pub keys: HashMap<PathBuf, Vec<String>>,
 }
 
 #[derive(Default)]
@@ -174,9 +176,11 @@ fn index_of(projects: &[super::Project]) -> Index {
     for t in projects.iter().flat_map(|p| &p.tasks) {
         // An agent's own worktree is its task's; a task being made is not one yet.
         if t.live.side.is_none() && !t.main {
-            for key in keys_of(&t.links, &t.title, &t.branch) {
-                index.sessions.entry(key).or_default().push(Session::Task(t.path.clone()));
+            let keys = keys_of(&t.links, &t.title, &t.branch);
+            for key in &keys {
+                index.sessions.entry(key.clone()).or_default().push(Session::Task(t.path.clone()));
             }
+            index.keys.insert(t.path.clone(), keys);
         }
         for q in t.questions.iter().filter(|q| q.closed == 0) {
             if let Some(key) = crate::integrations::tickets::key_at_start(&q.title) {
@@ -673,6 +677,18 @@ impl Workspace {
     /// Whether Tickets holds a ticket: your lists, Starred or With sessions read it (and Tickets is offered).
     pub(crate) fn in_tickets(&self, key: &str) -> bool {
         self.tickets_offered() && self.tickets.ticket(&upper(key)).is_some()
+    }
+
+    /// The ticket Tickets puts a task under when the task keeps no link of its own (a key its title starts with, one
+    /// in its branch): its mark in Sessions, so the two say the same. Nothing is kept: its links stay as they are.
+    pub(crate) fn found_ticket(&self, task: &super::TaskEntry) -> Option<(crate::state::TaskLink, String)> {
+        if task.ticket().is_some() || !self.tickets_offered() {
+            return None;
+        }
+        let index = self.ticket_sessions();
+        let (key, (listed, integration)) = index.keys.get(&task.path)?.iter().find_map(|key| self.tickets.ticket(key).map(|t| (key, t)))?;
+        let link = crate::state::TaskLink { what: "ticket".into(), key: key.clone(), integration: integration.to_string(), title: listed.title.clone(), status: listed.status.clone(), ..Default::default() };
+        Some((link, key.clone()))
     }
 
     /// A ticket's title as your lists, Starred or With sessions last read it.

@@ -528,3 +528,76 @@ fn tickets_can_be_left_out_of_the_sidebar(cx: &mut gpui_kit::TestAppContext) {
     cx.quit();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A task Tickets puts under a ticket by its title or branch, no link of its own, has that ticket's mark in Sessions
+/// too; one whose ticket Tickets does not hold has none; nothing is kept in the task.
+#[gpui_kit::test]
+fn a_session_under_a_ticket_has_its_mark_in_sessions(cx: &mut gpui_kit::TestAppContext) {
+    use crate::integrations::search::Listed;
+    use crate::state::{State, TicketList};
+    use crate::workspace::Workspace;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{AppContext as _, Bounds, Point, SharedString, WindowBounds, WindowOptions, px, size};
+    let _one = crate::workspace::variants::tests::ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = std::env::temp_dir().join(format!("ideae-found-ticket-test-{}", std::process::id()));
+    // SAFETY: set before anything of the app reads them, one window at a time.
+    unsafe {
+        std::env::set_var("IDEAE_STATE", dir.join("state.json"));
+        std::env::set_var("IDEAE_NO_DAEMON", "1");
+    }
+    let (repo, review, other) = (dir.join("repo"), dir.join("repo-review"), dir.join("repo-other"));
+    for path in [&repo, &review, &other] {
+        std::fs::create_dir_all(path).unwrap();
+    }
+    let saved: State = serde_json::from_value(serde_json::json!({"projects": [{"path": repo, "tasks": [
+        {"path": repo, "title": "", "main": true},
+        {"path": review, "title": "Review DEV-5", "branch": "DEV-5-fix", "review": true, "links": [{"what": "pr", "key": "#4", "url": "https://example.invalid/pull/4"}]},
+        {"path": other, "title": "Other work", "branch": "DEV-7-other"}]}]}))
+    .unwrap();
+    std::fs::write(dir.join("state.json"), serde_json::to_string(&saved).unwrap()).unwrap();
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        gpui_cn::init(cx);
+        crate::theme::init(cx);
+    });
+    let (handle, workspace) = crate::testing::open_window(cx, |cx| {
+        let bounds = Bounds { origin: Point::default(), size: size(px(1000.), px(700.)) };
+        let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
+        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(Vec::new(), Some(None), None, window, cx)))
+    });
+    let mark = |path: &std::path::Path| SharedString::from(format!("ticket-{}", path.display()));
+    let row = |path: &std::path::Path| SharedString::from(format!("task-{}", path.display()));
+    let paused = SharedString::from(format!("paused-{}", repo.display()));
+    for style in ["air", ""] {
+        let (review_marked, other_marked, links) = cx
+            .update_window(handle.into(), |_, window, cx| {
+                let mut settings = crate::state::settings();
+                settings.style = style.into();
+                settings.tickets = true;
+                settings.tickets_view = true;
+                settings.default_ticket_list = false;
+                settings.ticket_lists = vec![TicketList { name: "Mine".into(), integration: "acme".into(), query: "assignee = currentUser()".into(), ..Default::default() }];
+                crate::state::set_settings(settings);
+                workspace.update(cx, |w, _| {
+                    w.tickets.shown = false;
+                    let read = Listed { key: "DEV-5".into(), title: "Fix the login".into(), status: "In review".into(), ..Default::default() };
+                    w.tickets.keyed.insert("DEV-5".into(), (read, "acme".into()));
+                });
+                window.render_frame(cx);
+                // Paused, they wait folded: the line opened once.
+                if window.try_find(row(&review)).is_none() {
+                    window.click(paused.clone(), cx);
+                    window.render_frame(cx);
+                }
+                let links = workspace.read(cx).entry(&review).map(|t| t.links.len());
+                assert!(window.try_find(row(&review)).is_some() && window.try_find(row(&other)).is_some(), "{style}: both rows shown");
+                (window.try_find(mark(&review)).is_some(), window.try_find(mark(&other)).is_some(), links)
+            })
+            .unwrap();
+        assert!(review_marked, "{style}: the review has its ticket's mark, its branch the key");
+        assert!(!other_marked, "{style}: a key Tickets does not hold is no mark");
+        assert_eq!(links, Some(1), "{style}: its links as they were");
+    }
+    cx.quit();
+    let _ = std::fs::remove_dir_all(&dir);
+}

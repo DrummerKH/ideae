@@ -1164,9 +1164,12 @@ impl Workspace {
             if compact { &mut always } else { &mut details }.insert(0, "paused".into());
         }
         let pr_status = project.values().pull_requests;
-        // Its ticket's mark: the first one's key, and how many more.
+        // Its ticket's mark: the first one's key, and how many more; with none of its own, the one Tickets puts it under.
         // Under its ticket in Tickets, the ticket is said by the row above.
-        let ticket = crate::state::with_settings(|s| s.tickets).then(|| t.ticket().cloned().zip(crate::integrations::tickets::mark(&t.links))).flatten().filter(|_| place != Place::Ticket);
+        let ticket = crate::state::with_settings(|s| s.tickets)
+            .then(|| t.ticket().cloned().zip(crate::integrations::tickets::mark(&t.links)).or_else(|| self.found_ticket(t)))
+            .flatten()
+            .filter(|_| place != Place::Ticket);
         // A compact card names its ticket once: not again by a branch named after it, nor beside a title holding it.
         let key = ticket.as_ref().map(|(l, _)| l.key.to_lowercase());
         let names_key = |text: &str| key.as_ref().is_some_and(|key| text.to_lowercase().contains(key.as_str()));
@@ -1310,10 +1313,13 @@ impl Workspace {
         let drop_path = path.clone();
         // Its ticket's mark, a link: on the left of a full card's second line, on the right of a compact one's.
         let ticket_chip = {
-            let (link, bad, this, at, path) = (cx.theme().link, crate::theme::signals(cx).bad, cx.weak_entity(), click_path.clone(), path.clone());
+            // Air: a ticket's key in the theme's cyan, the links' blue is Classic's.
+            let link = if cards { cx.theme().cyan } else { cx.theme().link };
+            let (bad, this, at, path) = (crate::theme::signals(cx).bad, cx.weak_entity(), click_path.clone(), path.clone());
             let why = why.clone().unwrap_or_default();
             move |(ticket, mark): (crate::state::TaskLink, String)| {
-                // Without a link it only looks like a ticket: grey, and a click says how to give it one.
+                // Without a link it only looks like a ticket: grey, and a click says how to give it one; a link's
+                // color when Tickets holds it, a click shows it there.
                 // Read and not found: red, its key mistyped or the ticket gone.
                 let linked = !ticket.url.is_empty();
                 let missing = ticket.missing;
@@ -1322,8 +1328,9 @@ impl Workspace {
                 let (this, at, why, shown, key) = (this.clone(), at.clone(), why.clone(), in_lists && !missing, ticket.key.clone());
                 div()
                     .id(SharedString::from(format!("ticket-{}", path.display())))
+                    .test_support()
                     .flex_none()
-                    .text_color(if missing { bad } else if linked { link } else { muted })
+                    .text_color(if missing { bad } else if linked || shown { link } else { muted })
                     .hover(|s| s.underline())
                     .child(mark)
                     .tooltip(move |window, cx| {
