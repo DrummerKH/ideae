@@ -427,7 +427,8 @@ fn commands_are_offered_as_they_are_typed(cx: &mut TestAppContext) {
     press(cx, handle, "enter");
     assert_eq!(value(cx, &view), "/resume ");
     assert!(view.read_with(cx, |v, _| v.sent.borrow().is_empty() && v.suggest.is_none()), "taken, not sent");
-    for key in ["ctrl-a", "/", "c"] {
+    press(cx, handle, if cfg!(target_os = "macos") { "cmd-a" } else { "ctrl-a" });
+    for key in ["/", "c"] {
         press(cx, handle, key);
     }
     press(cx, handle, "escape");
