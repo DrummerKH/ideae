@@ -330,6 +330,20 @@ with_defaults! {
         /// Minutes a chat agent's question waits before it is declined; 0: it
         /// waits for you.
         pub agent_unanswered_minutes: u32 = 0,
+        /// A chat on Auto asks its agent's model about a command the rules do
+        /// not know, before you.
+        #[serde(default = "yes")]
+        pub judge_commands: bool = true,
+        /// Minutes a question of a chat on Auto waits, while that model looks
+        /// at commands, before it is declined with its reason; 0: as others do.
+        #[serde(default = "auto_unanswered")]
+        pub auto_unanswered_minutes: u32 = 3,
+        /// What you always allow chat agents, by project ([`ideae_core::acp::policy::always_for`]).
+        #[serde(default)]
+        pub always_allowed: std::collections::BTreeMap<String, Vec<String>> = Default::default(),
+        /// A chat shows every step of its agent's turns, not a line for them.
+        #[serde(default)]
+        pub chat_steps: bool = false,
         pub notifications: bool = true,
         /// A notification has the agent's words (its answer, its question);
         /// off, only "Finished" or "Needs your answer".
@@ -555,6 +569,10 @@ with_defaults! {
     }
 }
 
+fn auto_unanswered() -> u32 {
+    3
+}
+
 fn yes() -> bool {
     true
 }
@@ -591,6 +609,7 @@ impl Settings {
         if self.agents.is_empty() && !self.agent.trim().is_empty() {
             self.agents.push(crate::agents::Profile::from_command(&self.agent));
         }
+        self.agents = std::mem::take(&mut self.agents).into_iter().map(crate::agents::Profile::mended).collect();
         for at in 0..self.agents.len() {
             if self.agents[at].id.is_empty() || self.agents[..at].iter().any(|p| p.id == self.agents[at].id) {
                 let name = self.agents[at].name.clone();
@@ -829,6 +848,7 @@ pub fn update_profile(id: &str, change: impl FnOnce(&mut crate::agents::Profile)
 /// what `settings` was reset of (chosen before, not now).
 pub fn set_settings(mut settings: Settings) {
     settings.normalize();
+    settings.agents.iter_mut().for_each(crate::agents::Profile::settle);
     let mut current = SETTINGS.write().unwrap();
     if let Some(old) = current.as_ref() {
         settings.choose_changed(old);

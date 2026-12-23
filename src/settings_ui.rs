@@ -1227,7 +1227,10 @@ fn agents_page(draft: &Draft, layers: &LayersDraft, lsp_switch: SettingItem, off
                 let default = p.id == d.default_agent;
                 let how = if p.acp { "chat" } else { "terminal" };
                 let mut about = format!("{} · {how} · {}", p.kind.label(), if p.command.trim().is_empty() { p.kind.program() } else { p.command.trim() });
-                if !p.env.is_empty() || !p.secrets.is_empty() {
+                let own = p.kind == crate::agents::Kind::Own;
+                if own {
+                    about = format!("{} · {how} · {}", p.kind.label(), crate::agents::own::about(p));
+                } else if !p.env.is_empty() || !p.secrets.is_empty() {
                     about.push_str(&format!(" · {}", p.env.keys().cloned().chain(p.secrets.iter().map(|k| format!("{k} (sealed)"))).collect::<Vec<_>>().join(", ")));
                 }
                 let (edit, remove) = (draft.clone(), draft.clone());
@@ -1246,7 +1249,10 @@ fn agents_page(draft: &Draft, layers: &LayersDraft, lsp_switch: SettingItem, off
                             .child(div().text_xs().text_color(muted).truncate().child(about))
                             .when(!p.acp && !p.adapter().tried_live(), |s| s.child(div().text_xs().text_color(muted).child("Not tried live: its adapter follows the agent's source code."))),
                     )
-                    .child(Button::new(SharedString::from(format!("agent-edit-{ix}"))).xsmall().ghost().label("Edit…").on_click(move |_, window, cx| profile_dialog(edit.clone(), Some(ix), None, window, cx)))
+                    .child(Button::new(SharedString::from(format!("agent-edit-{ix}"))).xsmall().ghost().label("Edit…").on_click(move |_, window, cx| match own {
+                        true => own_dialog(edit.clone(), Some(ix), window, cx),
+                        false => profile_dialog(edit.clone(), Some(ix), None, window, cx),
+                    }))
                     .child(Button::new(SharedString::from(format!("agent-remove-{ix}"))).xsmall().ghost().label("Remove").on_click(move |_, window, _| {
                         let mut d = remove.borrow_mut();
                         if ix < d.agents.len() {
@@ -1266,6 +1272,15 @@ fn agents_page(draft: &Draft, layers: &LayersDraft, lsp_switch: SettingItem, off
                         .pt_1()
                         .gap_2()
                         .child(Button::new("agent-add").small().outline().label("Add agent…").on_click(move |_, window, cx| profile_dialog(add.clone(), None, None, window, cx)))
+                        .child({
+                            let connect = registry_draft.clone();
+                            Button::new("agent-own")
+                                .small()
+                                .outline()
+                                .label("Use ideae's agent…")
+                                .tooltip("A light agent built into ideae: asks a model directly, by its API's key or on this machine; nothing to install")
+                                .on_click(move |_, window, cx| own_dialog(connect.clone(), None, window, cx))
+                        })
                         .child({
                             let browse = registry_draft.clone();
                             Button::new("agent-registry")
@@ -1352,17 +1367,31 @@ fn agents_page(draft: &Draft, layers: &LayersDraft, lsp_switch: SettingItem, off
                     })
                     .own(draft, "agent_unanswered_minutes")
                 })
-                .description("Minutes; 0 means never. A chat agent keeps working after the window closes; its questions come as desktop notifications and wait for you. With a limit, a question is declined after this long and the agent moves on."),
+                .description("Minutes; 0 means never. A chat agent keeps working after the window closes; its questions come as desktop notifications and wait for you. With a limit, a question is declined after this long and the agent moves on. On Auto the limit under What agents may do comes first."),
             ),
         )
         .group(SettingGroup::new().title("What agents may do").item(switch(
             draft,
             "agents_start_agents",
             "Agents may start agents",
-            "A task's agent can ask other agents of its project a question, which starts at once, can only read and spends your subscription's limit or tokens as any agent does, and propose tasks of their own, which you start or decline in Needs you. For agents started after a change.",
+            "A task's agent can ask a subagent beside it, on its own model, a question or a review: it starts at once, can only read and spends your subscription's limit or tokens as any agent does, and propose tasks of their own, which you start or decline in Needs you. For agents started after a change.",
             |s| s.agents_start_agents,
             |s, v| s.agents_start_agents = v,
-        )).item(crate::layers_ui::all_links(layers)).item(offer_rules))
+        )).item(switch(
+            draft,
+            "judge_commands",
+            "Auto: the agent's model looks at unknown commands",
+            "For a chat agent whose permissions are on Auto. What the rules do not know is asked of the agent's own model, in a session apart from the conversation: it sees your prompts, the command and the scripts it runs, and either lets it through or has you asked, with its reason. It takes a few seconds and some tokens a command, counted with the chat's. Pushing, deleting outside the worktree, sudo and running what was just downloaded are asked of you in any case. Off, everything the rules do not know is asked of you.",
+            |s| s.judge_commands,
+            |s, v| s.judge_commands = v,
+        )).item(
+            SettingItem::new("Auto: go on without my answer after", {
+                let (read, write) = (draft.clone(), draft.clone());
+                SettingField::number_input(NumberFieldOptions { min: 0., max: 24. * 60., step: 1. }, move |_| f64::from(read.borrow().auto_unanswered_minutes), move |value, _| write.borrow_mut().auto_unanswered_minutes = value as u32)
+                    .own(draft, "auto_unanswered_minutes")
+            })
+            .description("Minutes; 0 means it waits for you. While the agent's model looks at commands, a question on Auto that nobody answers in this time is declined, never allowed: the time left is on the question, with Wait for me to stop it. ideae's own agent is told why it was asked and looks for a safe way or goes on without it. After three in a row the next one waits for you. A plan to agree to always waits."),
+        ).item(crate::layers_ui::all_links(layers)).item(offer_rules))
         .group(crate::layers_ui::snippets_group(draft, layers, crate::layers_ui::Scope::Global))
         .group(SettingGroup::new().title("Claude Code").item(lsp_switch))
         .group(
@@ -1383,6 +1412,7 @@ fn kind_hint(kind: crate::agents::Kind) -> &'static str {
         Kind::Kimi => "Not tried live: its adapter follows Kimi Code's documentation. Without ideae's hooks its state is guessed from its terminal and a task goes on with the latest session of its worktree. As a chat (kimi acp) it tells what it does. Separate accounts: KIMI_CODE_HOME.",
         Kind::Antigravity => "Not tried live: its adapter follows the Antigravity CLI's documentation. Without ideae's hooks its state is guessed from its terminal and a task goes on with the latest conversation of its worktree. As a chat (agy acp) it tells what it does.",
         Kind::Glm => "Claude Code on Z.ai's GLM models, with its hooks and sessions: the variables below point it at Z.ai (open.bigmodel.cn/api/anthropic in China), the key is your GLM Coding Plan's.",
+        Kind::Own => "",
         Kind::Generic => "Any program that runs in a terminal. Its state is guessed from its output: working while it writes, done when it goes quiet or rings the bell.",
     }
 }
@@ -1532,6 +1562,7 @@ fn chat_hint(kind: crate::agents::Kind) -> &'static str {
         Kind::Kimi => "Kimi Code's own ACP server: it signs in as the CLI does (kimi, then /login).",
         Kind::Antigravity => "The Antigravity CLI's own ACP server: it uses the CLI's Google sign-in (agy, or agy acp --login where there is no browser).",
         Kind::Glm => "Anthropic's ACP adapter for Claude Code, on Z.ai's GLM models: the variables below point it at Z.ai, the key is your GLM Coding Plan's.",
+        Kind::Own => "",
         Kind::Generic => "Any program that speaks ACP: what it does, asks and costs is told by it, not guessed. It signs in its own way when it asks.",
     }
 }
@@ -1564,6 +1595,21 @@ fn with_env_line(text: &str, name: &str, value: &str) -> String {
         .collect();
     lines.push(format!("{name}={value}"));
     lines.join("\n").trim_start().to_string()
+}
+
+/// The same for ideae's own agent: whom it asks, not what is run.
+fn own_dialog(draft: Draft, at: Option<usize>, window: &mut Window, cx: &mut App) {
+    let editing = at.and_then(|ix| draft.borrow().agents.get(ix).cloned());
+    let taken = draft.borrow().agents.clone();
+    crate::own_ui::open(editing, taken, "Save", window, cx, move |profile, window, _| {
+        let mut d = draft.borrow_mut();
+        match d.agents.iter().position(|p| p.id == profile.id) {
+            Some(ix) => d.agents[ix] = profile,
+            None => d.agents.push(profile),
+        }
+        d.normalize();
+        window.refresh();
+    });
 }
 
 /// Adds a profile (`at` none, from `template` if given) or edits one, in the draft.
@@ -1636,7 +1682,7 @@ fn profile_dialog(draft: Draft, at: Option<usize>, template: Option<crate::agent
                 let choices = if save_forget.get() { Default::default() } else { editing.choices.clone() };
                 let daily_limit = save_limit.read(cx).value().trim().trim_start_matches('$').parse::<f64>().ok().filter(|l| *l > 0.0 && acp && k != crate::agents::Kind::Glm);
                 let mark: String = save_mark.read(cx).value().trim().chars().take(3).collect();
-                let mut profile = crate::agents::Profile { id, name, kind: k, command, acp, secrets: editing.secrets.clone(), choices, offered: editing.offered.clone(), daily_limit, mark, color: save_color.get(), ..Default::default() };
+                let mut profile = crate::agents::Profile { id, name, kind: k, command, acp, secrets: editing.secrets.clone(), typed: editing.typed.clone(), choices, offered: editing.offered.clone(), daily_limit, mark, color: save_color.get(), ..Default::default() };
                 profile.set_env_text(&env_text);
                 match at.filter(|ix| *ix < d.agents.len()) {
                     Some(ix) => d.agents[ix] = profile,

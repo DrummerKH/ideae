@@ -8,7 +8,8 @@ use serde::{Deserialize, Serialize};
 
 /// Every line of `path` that reads as a `T`; none when there is no file.
 pub fn read<T: DeserializeOwned>(path: &Path) -> Vec<T> {
-    std::fs::read_to_string(path).map(|text| text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect()).unwrap_or_default()
+    // By bytes: a line torn in the middle of a letter is that line's loss alone.
+    std::fs::read(path).map(|bytes| bytes.split(|b| *b == b'\n').filter_map(|l| serde_json::from_slice(l).ok()).collect()).unwrap_or_default()
 }
 
 /// `value` as a line at the end of `path`, its folder made if missing. A
@@ -24,7 +25,13 @@ fn append_line(path: &Path, line: &str) -> std::io::Result<()> {
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir)?;
     }
-    std::fs::OpenOptions::new().create(true).append(true).open(path)?.write_all(line.as_bytes())
+    let mut file = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
+    let written = file.write_all(line.as_bytes());
+    if written.is_err() {
+        // A part of it may be there: the next is not written onto it.
+        let _ = file.write_all(b"\n");
+    }
+    written
 }
 
 /// `path` written again whole with these values, a line each.

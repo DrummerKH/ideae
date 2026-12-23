@@ -1239,7 +1239,7 @@ impl Workspace {
                     shell.envs(asked.env.iter().map(|(k, v)| (k, v)));
                     shell.current_dir(&folder);
                     tag(&mut shell, &folder, socket.as_deref());
-                    let (state, seconds, output) = run_captured(shell, Some(brief), &run_slot);
+                    let (state, seconds, output) = run_captured(shell, Some(asked.input(&brief)), &run_slot);
                     // The pictures stay, for the cards.
                     let kept = crate::state::runtime_dir().join("shots");
                     let _ = std::fs::create_dir_all(&kept);

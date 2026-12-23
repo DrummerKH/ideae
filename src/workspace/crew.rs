@@ -1,6 +1,7 @@
-//! Agents a task's agent starts through ideae's MCP server, in its own
-//! project only: a question beside the main thread (it can only read, so
-//! it starts at once), or a task of its own, which the user allows first.
+//! Agents a task's agent starts through ideae's MCP server: a subagent
+//! beside it in its worktree, asked a question (it can only read, so it
+//! starts at once; of a linked project, beside that one's main thread), or
+//! a task of its own, which the user allows first.
 //! The agent gets an id at once and waits for what that one says with
 //! `wait_for`, as long as it likes, in calls of a few minutes each; a
 //! task's work it reads with `agent_changes`.
@@ -78,6 +79,8 @@ struct Started {
     /// answer. None when known from the state, after a restart: what it said
     /// last is its answer then.
     told: Option<std::time::Instant>,
+    /// A chat's question closed once answered: all it said.
+    whole: Option<String>,
 }
 
 #[derive(Default)]
@@ -107,8 +110,8 @@ impl Workspace {
         let _ = answer.try_send(Answer::ok(format!("Asked, as id {id}. wait_for with id {id} gives its answer.")));
     }
 
-    /// The question of id `id` asked of project `pi`'s agent, beside its main
-    /// thread; one of another project's told whose agent asks it.
+    /// The question of id `id` asked of a subagent of the task at `parent`;
+    /// of another project `pi`, beside its main thread, told whose agent asks.
     #[allow(clippy::too_many_arguments)]
     fn begin_question(&mut self, id: u32, parent: PathBuf, pi: usize, question: String, with_context: bool, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(started) = self.crew.started.get_mut(&id) {
@@ -121,7 +124,13 @@ impl Workspace {
         let by = parent.clone();
         let then: questions::AskedThen = Box::new(move |this, main, n, _, cx| {
             if let Some(q) = n.and_then(|n| this.entry_mut(main).and_then(|e| e.questions.iter_mut().find(|q| q.id == n))) {
-                q.asked_by = Some(by);
+                q.asked_by = Some(by.clone());
+            }
+            if let (Some(n), true, Some(view)) = (n, by == main, this.view_of(main)) {
+                view.update(cx, |t, cx| {
+                    t.mark_subagent(n);
+                    cx.notify();
+                });
             }
             if let Some(started) = this.crew.started.get_mut(&id) {
                 started.child = match n {
@@ -132,9 +141,53 @@ impl Workspace {
             }
             cx.notify();
         });
-        let from = with_context.then_some(parent.as_path());
-        self.ask_for_agent(pi, question, from, then, window, cx);
+        self.ask_for_agent(&parent, pi, question, with_context, then, window, cx);
         self.save_later(cx);
+    }
+
+    /// A question about to be closed: all its chat said, for the agent that asked.
+    pub(super) fn keep_whole_answer(&mut self, path: &Path, n: u32, cx: &App) {
+        let said = self.view_of(path).and_then(|v| v.read(cx).chat_said(Who::Question(n), cx));
+        for started in self.crew.started.values_mut() {
+            if matches!(&started.child, Child::Question { main, n: of } if main == path && *of == n) {
+                started.whole = said.clone();
+            }
+        }
+    }
+
+    /// Where all that the agent of id `id` said last is.
+    fn whole_of(&self, id: u32, cx: &App) -> Option<Whole> {
+        let started = self.crew.started.get(&id)?;
+        let (path, who) = match &started.child {
+            Child::Question { main, n } => (main, Who::Question(*n)),
+            Child::Task(path) => (path, Who::Main),
+            _ => return None,
+        };
+        if let Some(said) = started.whole.clone().or_else(|| self.view_of(path)?.read(cx).chat_said(who, cx)) {
+            return Some(Whole::Said(said));
+        }
+        let entry = self.entry(path)?;
+        let session = match who {
+            Who::Main => entry.session_ref()?,
+            Who::Question(n) => {
+                let q = entry.questions.iter().find(|q| q.id == n)?;
+                crate::agents::SessionRef { profile: crate::agents::profile_of(path, &q.profile)?, id: Some(q.session.clone()?) }
+            }
+        };
+        (!session.profile.acp).then(|| Whole::Written(session, path.clone()))
+    }
+
+    /// One a task's agent started, from its step in the chat: in view.
+    pub(super) fn show_started(&mut self, parent: &Path, id: u32, window: &mut Window, cx: &mut Context<Self>) {
+        match self.crew.started.get(&id).filter(|s| s.parent == parent).map(|s| s.child.clone()) {
+            Some(Child::Question { main, n }) => match self.entry(&main).and_then(|e| e.questions.iter().find(|q| q.id == n)).map(|q| q.closed) {
+                Some(0) => self.show_question(&main, n, window, cx),
+                Some(_) => self.reopen_question(&main, n, window, cx),
+                None => window.push_notification(Notification::info("It is gone: closed long ago."), cx),
+            },
+            Some(Child::Task(path)) => self.switch_for_tab(&path, window, cx),
+            _ => window.push_notification(Notification::info("It is not there to be shown."), cx),
+        }
     }
 
     /// Where an agent of the task at `parent` means by `project`: none, its own.
@@ -269,7 +322,14 @@ impl Workspace {
                         let now = this.update(cx, |w, cx| w.child_now(id, cx)).ok().flatten();
                         let said = match now {
                             None => Answer::error("It is gone."),
-                            Some(Now::Over(text)) => Answer::ok(text),
+                            Some(Now::Over(text)) => {
+                                let whole = match this.update(cx, |w, cx| w.whole_of(id, cx)).ok().flatten() {
+                                    Some(Whole::Written(session, root)) => cx.background_spawn(crate::procs::on_thread(move || session.last_answer(&root))).await,
+                                    Some(Whole::Said(text)) => Some(text),
+                                    None => None,
+                                };
+                                Answer::ok(whole_answer(text, whole))
+                            }
                             Some(Now::Busy(doing)) if std::time::Instant::now() >= until => {
                                 Answer::ok(format!("Still at it: {doing}. Call wait_for with id {id} again to wait longer."))
                             }
@@ -309,6 +369,9 @@ impl Workspace {
                     return reply(Answer::error("No agent of that id was started by this task's agent."));
                 };
                 let told = match started.child.clone() {
+                    Child::Question { main, n } if self.entry(&main).is_some_and(|e| !e.questions.iter().any(|q| q.id == n && q.closed == 0)) => {
+                        return reply(Answer::error("It is closed: ask anew with ask_agent, and say what it needs to know."));
+                    }
                     Child::Question { main, n } => self.entry_mut(&main).and_then(|e| e.live.view.clone()).map(|view| {
                         view.update(cx, |t, cx| {
                             if t.question_asleep(n) {
@@ -343,8 +406,17 @@ impl Workspace {
                     Some(false) => return reply(Answer::error("Its agent has stopped: the user can start it again in its task.")),
                     Some(true) => {}
                 }
-                if let Some(started) = id.and_then(|id| self.crew.started.get_mut(&id)) {
+                let asked = id.and_then(|id| self.crew.started.get_mut(&id)).and_then(|started| {
                     started.told = Some(std::time::Instant::now());
+                    match &started.child {
+                        Child::Question { main, n } => Some((main.clone(), *n)),
+                        _ => None,
+                    }
+                });
+                // The answer before is none to this, a restart between or not.
+                if let Some(q) = asked.and_then(|(main, n)| self.entry_mut(&main).and_then(|e| e.questions.iter_mut().find(|q| q.id == n))) {
+                    q.answer.clear();
+                    self.save_later(cx);
                 }
                 reply(Answer::ok("Sent. wait_for gives its answer."));
             }
@@ -597,8 +669,11 @@ impl Workspace {
             Child::Question { main, n } => {
                 let (pi, ti) = self.find(&main)?;
                 let entry = &self.projects[pi].tasks[ti];
-                let Some(kept) = entry.questions.iter().find(|q| q.id == n).filter(|q| q.closed == 0) else {
-                    return Some(Now::Over("The user closed this question.".into()));
+                let kept = match entry.questions.iter().find(|q| q.id == n) {
+                    Some(q) if q.closed == 0 => q,
+                    // Closed once answered, as the user went on; closed at a later message, that has no answer.
+                    Some(q) if !q.answer.is_empty() => return Some(Now::Over(q.answer.clone())),
+                    _ => return Some(Now::Over("The user closed this question.".into())),
                 };
                 // After a restart its answer is the one kept, its agent maybe not running.
                 let answered = (started.told.is_none() && !kept.answer.is_empty()).then(|| kept.answer.clone());
@@ -667,7 +742,7 @@ impl Crew {
                 ("declined", _) => Child::Declined,
                 _ => continue,
             };
-            crew.started.insert(r.id, Started { parent: r.parent.clone(), by: r.by.clone(), child, told: None });
+            crew.started.insert(r.id, Started { parent: r.parent.clone(), by: r.by.clone(), child, told: None, whole: None });
             crew.next = crew.next.max(r.id);
         }
         crew
@@ -678,7 +753,7 @@ impl Crew {
         // Ids go on from the highest kept, never given twice.
         let id = given.filter(|id| !self.started.contains_key(id)).unwrap_or(self.next + 1);
         self.next = self.next.max(id);
-        self.started.insert(id, Started { parent, by, child, told: Some(std::time::Instant::now()) });
+        self.started.insert(id, Started { parent, by, child, told: Some(std::time::Instant::now()), whole: None });
         id
     }
 
@@ -738,6 +813,24 @@ fn changes_of(root: &Path, base: &str) -> Result<String, String> {
 /// Its turn over since it was last told something, or a question for the
 /// user: what it said. Else what it is doing. Known from the state (`told`
 /// none), a turn over is the last one.
+/// Where all of an answer is; a row keeps its start alone, made plain.
+enum Whole {
+    Said(String),
+    /// In its transcript: this session of that folder's.
+    Written(crate::agents::SessionRef, PathBuf),
+}
+
+/// `whole` when it is what `shown` is the start of, else `shown`, said to be cut if it is.
+fn whole_answer(shown: String, whole: Option<String>) -> String {
+    let start: String = shown.trim_end_matches('…').chars().take(60).collect();
+    let same = |w: &String| w.trim_start().starts_with(start.trim()) || crate::said::plain(w).starts_with(start.trim());
+    match whole.filter(same) {
+        Some(whole) => whole,
+        None if shown.ends_with('…') => format!("{shown}\n\n[ideae has only the start of this answer: tell_agent or ask_agent for the rest.]"),
+        None => shown,
+    }
+}
+
 fn state_of(agent: &AgentState, told: Option<std::time::Instant>) -> Now {
     let said = |s: Option<&crate::said::Said>| s.map(|s| s.whole.to_string());
     match &agent.status {

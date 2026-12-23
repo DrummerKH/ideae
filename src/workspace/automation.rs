@@ -91,10 +91,19 @@ impl Workspace {
             "open_files" => reply(Answer::ok(view.read(cx).mcp_open_files(cx))),
             "diagnostics" => {
                 let path = request.args.get("path").and_then(serde_json::Value::as_str);
-                reply(match view.read(cx).mcp_diagnostics(path, cx) {
-                    Ok(text) => Answer::ok(text),
-                    Err(e) => Answer::error(e),
-                })
+                match view.update(cx, |t, cx| t.mcp_diagnostics(path, cx)) {
+                    Err(e) => reply(Answer::error(e)),
+                    Ok(question) => {
+                        let asked = cx.background_spawn(crate::procs::on_thread(move || question.answer()));
+                        cx.spawn(async move |_, _| {
+                            let _ = answer.try_send(match asked.await {
+                                Ok(text) => Answer::ok(text),
+                                Err(e) => Answer::error(e),
+                            });
+                        })
+                        .detach();
+                    }
+                }
             }
             "definition" | "references" | "hover" | "symbols" => {
                 match view.update(cx, |t, _| t.mcp_code(&request.tool, &request.args)) {
@@ -397,6 +406,10 @@ impl Workspace {
             let root = view.read(cx).root.clone();
             return self.start_reviewer(&root, prompt.clone(), title.clone(), true, window, cx);
         }
+        if let TaskEvent::ShowStarted(id) = event {
+            let root = view.read(cx).root.clone();
+            return self.show_started(&root, *id, window, cx);
+        }
         if let TaskEvent::ToProject = event {
             let root = view.read(cx).root.clone();
             return self.to_project_dialog(&root, window, cx);
@@ -547,7 +560,8 @@ impl Workspace {
             ),
         };
         let this = cx.weak_entity();
-        let note = Notification::new().title(title).autohide(false).content(move |_, _, cx| {
+        // Not over the agent's input and what it says there: it stays until answered.
+        let note = Notification::new().title(title).autohide(false).placement(Anchor::TopRight).content(move |_, _, cx| {
             let (set_up, off) = (this.clone(), this.clone());
             let project = project.clone();
             v_flex()

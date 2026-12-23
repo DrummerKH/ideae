@@ -232,13 +232,22 @@ impl Workspace {
         .detach();
     }
 
-    /// A question asked by a task's agent (crew.rs), in the task's project,
-    /// from that agent's conversation when `from` names its task; `then`
-    /// has the main thread and the question's number once it is asked.
-    pub(super) fn ask_for_agent(&mut self, pi: usize, prompt: String, from: Option<&Path>, then: AskedThen, window: &mut Window, cx: &mut Context<Self>) {
-        // Of the asker's project, which may be another than the one asked.
-        let source = from.and_then(|from| self.find(from).and_then(|(own, _)| self.question_sources(own).into_iter().find(|s| s.root == from)));
-        self.ask(pi, prompt, String::new(), source, Some(then), true, window, cx);
+    /// A question asked by the agent of the task at `asker` (crew.rs): its
+    /// subagent, beside it in its own folder; of another project (`pi`),
+    /// beside that one's main thread. The same agent on the same model
+    /// answers, in another project the one chosen for it if one is; from its
+    /// conversation when `context`; `then` has the task
+    /// and the question's number once it is asked.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn ask_for_agent(&mut self, asker: &Path, pi: usize, prompt: String, context: bool, then: AskedThen, window: &mut Window, cx: &mut Context<Self>) {
+        let own = self.find(asker).map(|(own, _)| own);
+        let source = own.filter(|_| context).and_then(|own| self.question_sources(own).into_iter().find(|s| s.root == asker));
+        // Whom a project's code is told to is that project's to say.
+        let theirs = own != Some(pi) && self.projects.get(pi).is_some_and(|p| !p.values().agent.is_empty());
+        let profile = self.task_profile(asker, cx).map(|p| p.id).filter(|_| !theirs).unwrap_or_default();
+        let options = self.view_of(asker).map(|v| v.read(cx).model_chosen(cx)).unwrap_or_default();
+        let at = (own == Some(pi)).then(|| asker.to_path_buf());
+        self.ask_at(pi, at, prompt, profile, options, source, Some(then), true, window, cx);
     }
 
     /// A question of the task at `path` itself, beside its agent: asked
@@ -255,7 +264,7 @@ impl Workspace {
                 cx.background_spawn(async move { crate::machine::reserve(Some(&task)) }).await
             };
             let _ = this.update_in(cx, |this, window, cx| {
-                let asked = this.ask_now(pi, &path, prompt, profile, Given::Nothing, quiet, reserved, window, cx);
+                let asked = this.ask_now(pi, &path, prompt, profile, Vec::new(), Given::Nothing, quiet, reserved, window, cx);
                 if let Some(n) = asked {
                     this.rename_question(&path, n, title, cx);
                 }
@@ -291,11 +300,21 @@ impl Workspace {
     /// `quiet`: asked by an agent, the window stays on what you look at.
     #[allow(clippy::too_many_arguments)]
     fn ask(&mut self, pi: usize, prompt: String, profile: String, source: Option<QuestionSource>, then: Option<AskedThen>, quiet: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.ask_at(pi, None, prompt, profile, Vec::new(), source, then, quiet, window, cx);
+    }
+
+    /// `at`: the task it is of; none, the main thread. `options`: a chat
+    /// agent's choices for it.
+    #[allow(clippy::too_many_arguments)]
+    fn ask_at(&mut self, pi: usize, at: Option<PathBuf>, prompt: String, profile: String, options: Vec<(String, String)>, source: Option<QuestionSource>, then: Option<AskedThen>, quiet: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(p) = self.projects.get(pi) else { return };
-        let path = p.path.clone();
-        let Some(ti) = p.tasks.iter().position(|t| t.main) else {
-            self.open_main(pi, window, cx);
-            return self.ask(pi, prompt, profile, source, then, quiet, window, cx);
+        let path = at.clone().unwrap_or_else(|| p.path.clone());
+        let Some(ti) = p.tasks.iter().position(|t| at.as_ref().map_or(t.main, |at| t.path == *at)) else {
+            if at.is_none() {
+                self.open_main(pi, window, cx);
+                self.ask_at(pi, at, prompt, profile, options, source, then, quiet, window, cx);
+            }
+            return;
         };
         let entry = &p.tasks[ti];
         // The first question: the main thread's own session, when its id is
@@ -328,7 +347,7 @@ impl Workspace {
                         view.update(cx, |t, _| t.agent.learned_session(&id));
                     }
                 }
-                let asked = this.ask_now(pi, &path, prompt, profile, given, quiet, reserved, window, cx);
+                let asked = this.ask_now(pi, &path, prompt, profile, options, given, quiet, reserved, window, cx);
                 if let Some(then) = then {
                     then(this, &path, asked, window, cx);
                 }
@@ -341,10 +360,11 @@ impl Workspace {
     /// `quiet`: asked by an agent, the window stays on what you look at.
     /// `reserved`: its number, given by the store; none without one.
     #[allow(clippy::too_many_arguments)]
-    fn ask_now(&mut self, pi: usize, path: &Path, prompt: String, profile: String, given: Given, quiet: bool, reserved: Option<u32>, window: &mut Window, cx: &mut Context<Self>) -> Option<u32> {
+    fn ask_now(&mut self, pi: usize, path: &Path, prompt: String, profile: String, options: Vec<(String, String)>, given: Given, quiet: bool, reserved: Option<u32>, window: &mut Window, cx: &mut Context<Self>) -> Option<u32> {
         let project_agent = self.projects[pi].values().agent.clone();
         let (agents, default) = crate::agents::profiles_for(path);
         // The window's own agent (`--agent`), as its tasks have it, where none is chosen.
+        let wanted = profile.clone();
         let own = match &self.agent_override {
             Some(Some(command)) if profile.is_empty() => Some(crate::agents::Profile { id: String::new(), ..crate::agents::Profile::from_command(command) }),
             _ => None,
@@ -380,11 +400,13 @@ impl Workspace {
             }
             Given::Read(file) => (Start::New(id), format!("Another agent of this project has a conversation in {}. Read what you need of it for this question.\n\n{prompt}", file.display())),
         };
-        let launch = Launch { aside: true, ..Launch::new(profile, start, crate::hosts::split(path).map(|(host, _)| host)) };
+        // Another agent's choices are none of this one's.
+        let options = if profile.id == wanted { options } else { Vec::new() };
+        let launch = Launch { aside: true, options, ..Launch::new(profile, start, crate::hosts::split(path).map(|(host, _)| host)) };
         if let Some(view) = self.entry_mut(path).and_then(|e| e.live.view.clone()) {
             view.update(cx, |t, cx| {
                 t.asked = true;
-                t.ask(n, title.clone().into(), launch, Some(told), window, cx);
+                t.ask(n, title.clone().into(), launch, Some(told), quiet, window, cx);
             });
         }
         self.sync_worktrees(window, cx);
@@ -471,6 +493,9 @@ impl Workspace {
         for q in entry.questions.iter().filter(|q| q.closed == 0) {
             if let Some(launch) = question_launch(&entry.path, q) {
                 view.add_question(q.id, q.title.clone().into(), launch);
+                if q.asked_by.as_deref() == Some(entry.path.as_path()) {
+                    view.mark_subagent(q.id);
+                }
                 if q.asleep {
                     view.question_sleeps(q.id);
                 }
@@ -554,6 +579,7 @@ impl Workspace {
 
     /// Its agent ends; the question is kept among the task's closed ones.
     pub fn close_question(&mut self, path: &Path, n: u32, window: &mut Window, cx: &mut Context<Self>) {
+        self.keep_whole_answer(path, n, cx);
         let Some(entry) = self.entry_mut(path) else { return };
         if let Some(q) = entry.questions.iter_mut().find(|q| q.id == n) {
             q.closed = state::now();
@@ -564,6 +590,27 @@ impl Workspace {
         }
         self.save_later(cx);
         cx.notify();
+    }
+
+    /// You went on with the task at `path`: what its agent asked its
+    /// subagents and was answered is over, their rows go.
+    pub(super) fn close_answered_subagents(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(entry) = self.entry(path) else { return };
+        let over: Vec<u32> = entry
+            .questions
+            .iter()
+            .filter(|q| q.closed == 0 && q.asked_by.as_deref() == Some(path) && !q.answer.is_empty())
+            .filter(|q| {
+                entry.live.view.as_ref().is_none_or(|v| {
+                    let v = v.read(cx);
+                    !v.questions_in_front().contains(&q.id) && !v.agent_of(Who::Question(q.id)).is_some_and(|a| matches!(a.status, agent::AgentStatus::Working | agent::AgentStatus::NeedsInput(_)))
+                })
+            })
+            .map(|q| q.id)
+            .collect();
+        for n in over {
+            self.close_question(path, n, window, cx);
+        }
     }
 
     /// The main thread's closed questions, the latest first: one picked is
@@ -620,11 +667,14 @@ impl Workspace {
         let Some(q) = entry.questions.iter_mut().find(|q| q.id == n) else { return };
         q.closed = 0;
         q.asleep = false;
-        let (title, launch) = (q.title.clone(), question_launch(path, q));
+        let (title, launch, subagent) = (q.title.clone(), question_launch(path, q), q.asked_by.as_deref() == Some(path));
         self.switch_for_tab(path, window, cx);
         if let (Some(view), Some(launch)) = (self.entry_mut(path).and_then(|e| e.live.view.clone()), launch) {
             view.update(cx, |t, cx| {
                 t.add_question(n, title.into(), launch);
+                if subagent {
+                    t.mark_subagent(n);
+                }
                 t.show_question(n, window, cx);
             });
         }
@@ -888,14 +938,28 @@ pub(super) fn carry_session(profile: &crate::agents::Profile, from: &Path, to: &
     };
     if profile.acp {
         let (from, to) = (crate::acp::journal_found(from, tag), crate::acp::journal_path(to));
+        // What ideae's own agent goes on from is beside the conversation shown.
+        let own = session.filter(|_| profile.kind == crate::agents::Kind::Own).map(|id| {
+            let of = |journal: &Path| ideae_core::own::history::History::file(&ideae_core::acp::children_dir(journal), id);
+            (of(&from), of(&to))
+        });
         // A remote task's: on its host.
         if crate::hosts::is_remote(&to) {
             if crate::hostfs::stat(&to).is_err() && crate::hostfs::read(&from).and_then(|bytes| crate::hostfs::write(&to, &bytes)).is_ok() {
                 made.push(to);
             }
+            if let Some((from, to)) = own.filter(|(_, to)| crate::hostfs::stat(to).is_err()) {
+                let _ = to.parent().map(crate::hostfs::create_dir_all);
+                if crate::hostfs::read(&from).and_then(|bytes| crate::hostfs::write(&to, &bytes)).is_ok() {
+                    made.push(to);
+                }
+            }
             return made;
         }
         copy(&from, &to);
+        if let Some((from, to)) = own {
+            copy(&from, &to);
+        }
         return made;
     }
     let adapter = profile.adapter();

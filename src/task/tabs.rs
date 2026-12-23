@@ -64,6 +64,8 @@ impl TaskView {
         self.show_diff_if_seen(cx);
         self.focus_active(window, cx);
         self.note_recent(cx);
+        // After those who hold an index of these tabs.
+        cx.defer_in(window, |t, window, cx| t.close_children_over(window, cx));
         cx.notify();
     }
 

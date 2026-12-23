@@ -25,11 +25,33 @@ pub struct Thread {
     /// How to sign in, while it waits for that.
     pub auth: Vec<AuthMethod>,
     /// Prompts sent while it worked, sent one by one when it is done.
-    pub queued: Vec<String>,
+    pub queued: Vec<Prompt>,
+    /// Those wait for you: its turn was stopped, or failed.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub held: bool,
+    /// Of those held, the first few that do not wait: written since, they
+    /// go as soon as the agent can take them.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub going: usize,
+    /// What is known of each prompt's turn, by the prompt's index.
+    #[serde(with = "pairs", skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub turns: std::collections::BTreeMap<usize, Turn>,
     /// Who answers its permission questions ([`super::policy::Policy`]).
     pub policy: String,
     /// It takes images in a prompt.
     pub images: bool,
+    /// It hears a prompt in the midst of its turn, and can forget the
+    /// conversation from a prompt on: ideae's own agent.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub steers: bool,
+    /// Told to it in the midst of its turn, not heard yet: each is put in
+    /// the conversation where it is.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub telling: Vec<Prompt>,
+    /// Whom ideae's own agent asked last ([`crate::own::Connection::whom`]):
+    /// what was chosen here holds for them alone.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub whom: String,
     /// The files as they were before a prompt (or before they were put
     /// back, for a notice of that): a git tree, by the entry's index.
     /// Kept as pairs: a map's number keys are text in JSON, which serde
@@ -39,6 +61,88 @@ pub struct Thread {
     /// Sessions the agent started for parts of its work (ACP's `subagent_update`).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub children: Vec<ChildInfo>,
+}
+
+/// A prompt as it was written: its words, the files it mentions, its pictures.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(from = "PromptRead")]
+pub struct Prompt {
+    pub text: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<std::path::PathBuf>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<Picture>,
+}
+
+/// As a build of before wrote it too: its words alone.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum PromptRead {
+    Text(String),
+    Whole {
+        text: String,
+        #[serde(default)]
+        files: Vec<std::path::PathBuf>,
+        #[serde(default)]
+        images: Vec<Picture>,
+    },
+}
+
+impl From<PromptRead> for Prompt {
+    fn from(read: PromptRead) -> Self {
+        match read {
+            PromptRead::Text(text) => Prompt { text, ..Default::default() },
+            PromptRead::Whole { text, files, images } => Prompt { text, files, images },
+        }
+    }
+}
+
+/// A picture sent with a prompt, kept by the host in a file beside the journal.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct Picture {
+    pub mime: String,
+    pub path: String,
+}
+
+/// A prompt's turn: what went with the prompt, and how long it took.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct Turn {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<std::path::PathBuf>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<Picture>,
+    /// Milliseconds since 1970; `ended` None while it runs.
+    pub started: u64,
+    pub ended: Option<u64>,
+    /// Of that, how long its questions waited for you.
+    pub waited: u64,
+    /// It ended without the agent done with it: an error, the agent gone.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub failed: bool,
+    /// The files that differ at its end from before it; None: not known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub changed: Option<Changed>,
+}
+
+/// What a turn changed in the worktree, by whatever means.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct Changed {
+    pub files: Vec<FileChange>,
+    /// So many more than are listed.
+    pub more: u32,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct FileChange {
+    /// 'A' new, 'M' changed, 'D' deleted.
+    pub status: char,
+    /// From the worktree.
+    pub file: String,
+    pub added: u32,
+    pub removed: u32,
 }
 
 /// A subagent's session, as its agent announced it.
@@ -57,15 +161,15 @@ pub struct ChildInfo {
 }
 
 mod pairs {
-    use serde::{Deserialize as _, Deserializer, Serialize as _, Serializer};
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
     use std::collections::BTreeMap;
 
-    pub fn serialize<S: Serializer>(map: &BTreeMap<usize, String>, s: S) -> Result<S::Ok, S::Error> {
+    pub fn serialize<S: Serializer, T: Serialize>(map: &BTreeMap<usize, T>, s: S) -> Result<S::Ok, S::Error> {
         map.iter().collect::<Vec<_>>().serialize(s)
     }
 
-    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<BTreeMap<usize, String>, D::Error> {
-        Ok(Vec::<(usize, String)>::deserialize(d)?.into_iter().collect())
+    pub fn deserialize<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<BTreeMap<usize, T>, D::Error> {
+        Ok(Vec::<(usize, T)>::deserialize(d)?.into_iter().collect())
     }
 }
 
@@ -110,6 +214,10 @@ pub enum Entry {
 pub struct Tool {
     pub id: String,
     pub title: String,
+    /// What it is about, where its title does not say: the file, the words
+    /// looked for, the command.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub about: Option<String>,
     /// read, edit, delete, move, search, execute, think, fetch, other.
     pub kind: String,
     /// pending, in_progress, completed, failed.
@@ -120,6 +228,9 @@ pub struct Tool {
     pub output: String,
     /// While it waits for an answer.
     pub permission: Option<Permission>,
+    /// The agent's model is asked whether it may run.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub judging: bool,
     /// How the question was answered, and by whom.
     pub decided: Option<String>,
     /// The command it runs through the app (`terminal/*`), shown live.
@@ -140,11 +251,25 @@ pub struct Diff {
     pub new: String,
 }
 
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Permission {
     /// The host's number for the question, to answer it by.
     pub request: u64,
     pub options: Vec<PermissionOption>,
+    /// What "always" would let through in this project, as rules
+    /// ([`super::policy::always_for`]); empty: nothing narrow enough.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub always: Vec<String>,
+    /// Why you are asked, where that is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+    /// When it is declined unanswered, in ms since the epoch; None: it waits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<u64>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -218,6 +343,9 @@ pub struct Usage {
     /// Dollars the session cost since ideae has it: what the agent's own
     /// count grew by, one it began anew added to what was.
     pub spent: Option<f64>,
+    /// Dollars Auto's checks of commands cost, beside the session's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checks: Option<f64>,
     /// Tokens of the last turn, and of the session: the agent's running
     /// total where it keeps one (`total_told`), else its turns' added up.
     pub turn: Option<Tokens>,
@@ -240,10 +368,12 @@ impl Usage {
         }
     }
 
-    /// The price in words; None for none, or for nothing: a model that is
+    /// The price in words, Auto's checks in it; None for none, or for nothing: a model that is
     /// free and one whose price the agent does not know are told alike.
     pub fn priced(&self) -> Option<String> {
-        self.price().filter(|(amount, _)| *amount > 0.).map(|(amount, currency)| super::money(amount, currency))
+        let checks = self.checks.unwrap_or(0.);
+        let (amount, currency) = self.price().map(|(amount, currency)| (if currency == "USD" { amount + checks } else { amount }, currency))?;
+        (amount > 0.).then(|| super::money(amount, currency))
     }
 
     pub fn usd(&self) -> Option<f64> {
@@ -311,9 +441,20 @@ pub enum Op {
     Commands { commands: Vec<SlashCommand> },
     Usage { usage: Usage },
     Auth { methods: Vec<AuthMethod> },
-    Queued { prompts: Vec<String> },
+    Queued { prompts: Vec<Prompt> },
+    Held {
+        held: bool,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        going: usize,
+    },
+    Turn { ix: usize, turn: Turn },
     Policy { policy: String },
     Images { yes: bool },
+    Steers { yes: bool },
+    Telling { prompts: Vec<Prompt> },
+    Whom { whom: String },
+    /// Entry `ix` and all after it, gone.
+    Cut { ix: usize },
     Checkpoint { ix: usize, tree: String },
     /// A subagent's session announced, or what is known of it changed.
     Child { child: ChildInfo },
@@ -348,8 +489,20 @@ impl Thread {
             Op::Usage { usage } => self.usage = Some(usage),
             Op::Auth { methods } => self.auth = methods,
             Op::Queued { prompts } => self.queued = prompts,
+            Op::Held { held, going } => (self.held, self.going) = (held, going),
+            Op::Turn { ix, turn } => {
+                self.turns.insert(ix, turn);
+            }
             Op::Policy { policy } => self.policy = policy,
             Op::Images { yes } => self.images = yes,
+            Op::Steers { yes } => self.steers = yes,
+            Op::Telling { prompts } => self.telling = prompts,
+            Op::Whom { whom } => self.whom = whom,
+            Op::Cut { ix } => {
+                self.entries.truncate(ix);
+                self.turns.split_off(&ix);
+                self.checkpoints.split_off(&ix);
+            }
             Op::Checkpoint { ix, tree } => {
                 self.checkpoints.insert(ix, tree);
             }
@@ -439,6 +592,31 @@ mod tests {
     }
 
     #[test]
+    fn what_is_cut_takes_its_turn_and_checkpoint_along() {
+        let mut thread = Thread::default();
+        for ix in 0..3 {
+            thread.apply(Op::Push { entry: Entry::User { text: ix.to_string() } });
+            thread.apply(Op::Turn { ix, turn: Turn::default() });
+            thread.apply(Op::Checkpoint { ix, tree: ix.to_string() });
+        }
+        thread.apply(Op::Cut { ix: 1 });
+        assert_eq!((thread.entries.len(), thread.turns.len(), thread.checkpoints.len()), (1, 1, 1));
+        thread.apply(Op::Cut { ix: 9 });
+        assert_eq!(thread.entries.len(), 1);
+    }
+
+    /// Prompts queued by a build of before were their words alone.
+    #[test]
+    fn a_queue_of_before_is_read() {
+        let mut thread = Thread::default();
+        thread.apply(serde_json::from_str(r#"{"op":"Queued","prompts":["then this",{"text":"and that","files":["/w/a.rs"]}]}"#).unwrap());
+        assert_eq!(thread.queued, [Prompt { text: "then this".into(), ..Default::default() }, Prompt { text: "and that".into(), files: vec!["/w/a.rs".into()], ..Default::default() }]);
+        thread.apply(Op::Turn { ix: 3, turn: Turn { started: 5, failed: true, ..Default::default() } });
+        let copy: Thread = serde_json::from_str(&serde_json::to_string(&thread).unwrap()).unwrap();
+        assert_eq!(copy, thread);
+    }
+
+    #[test]
     fn a_price_is_not_rounded_away_and_one_of_before_is_read() {
         let of_before: Usage = serde_json::from_str(r#"{"used":1,"size":2,"cost":"$0.42"}"#).unwrap();
         assert_eq!((of_before.usd(), of_before.dollars(), of_before.priced().as_deref()), (Some(0.42), Some(0.42), Some("$0.42")));
@@ -446,6 +624,8 @@ mod tests {
         assert_eq!((euro.usd(), euro.priced().as_deref()), (None, Some("0.42 EUR")));
         let small = Usage { cost: Some("$0.00".into()), amount: Some(0.0013), currency: Some("USD".into()), ..Usage::default() };
         assert_eq!((small.usd(), small.priced().as_deref()), (Some(0.0013), Some("<$0.01")));
+        let checked = |amount, currency: &str| Usage { amount: Some(amount), currency: Some(currency.into()), checks: Some(0.05), ..Usage::default() }.priced();
+        assert_eq!((checked(0.42, "USD").as_deref(), checked(0.42, "EUR").as_deref()), (Some("$0.47"), Some("0.42 EUR")));
         assert_eq!(Usage { cost: Some("$0.00".into()), ..Usage::default() }.priced(), None);
     }
 }

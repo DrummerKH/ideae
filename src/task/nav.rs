@@ -186,3 +186,70 @@ pub(super) struct Nav {
     pub(super) edits: Vec<NavPoint>,
     pub(super) edits_back: usize,
 }
+
+/// The mouse's Back and Forward act as they are pressed; let go, the pointer
+/// is over another place, where the release alone would be a click of what is
+/// there. Nothing in the window is told of it: called as its root is painted,
+/// before all that listens in it.
+pub fn back_is_done_when_pressed(window: &mut Window) {
+    window.on_mouse_event(|event: &gpui_kit::MouseUpEvent, phase, _, cx| {
+        if phase == gpui_kit::DispatchPhase::Capture && matches!(event.button, MouseButton::Navigate(_)) {
+            cx.stop_propagation();
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::back_is_done_when_pressed;
+    use gpui_kit::component::text::TextView;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{AppContext as _, Context, InteractiveElement as _, IntoElement, MouseButton, MouseUpEvent, NavigationDirection, ParentElement as _, PlatformInput, Render, Styled as _, TestAppContext, Window, div, px};
+
+    struct Page {
+        root: bool,
+        links: usize,
+        ups: usize,
+    }
+
+    impl Render for Page {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let (root, me) = (self.root, cx.weak_entity());
+            div()
+                .size_full()
+                .child(gpui_kit::canvas(|_, _, _| {}, move |_, _, window, _| if root { back_is_done_when_pressed(window) }).absolute().size_0())
+                .on_mouse_up(MouseButton::Navigate(NavigationDirection::Back), cx.listener(|this, _, _, _| this.ups += 1))
+                .child(TextView::markdown("page", "[a link of many words, all of them a link](a.rs)").on_link_click(move |_, _, _, cx| {
+                    let _ = me.update(cx, |this, _| this.links += 1);
+                }))
+        }
+    }
+
+    /// A button let go over a link, not pressed there: Back's goes to nobody.
+    #[gpui_kit::test]
+    fn back_let_go_over_a_link_does_not_follow_it(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::init(cx);
+        });
+        let (window, page) = crate::testing::open_window(cx, |cx| gpui_kit::open_window(Default::default(), cx, |_, cx| cx.new(|_| Page { root: false, links: 0, ups: 0 })));
+        let let_go = |cx: &mut TestAppContext, button: MouseButton| {
+            page.update(cx, |p, cx| {
+                (p.links, p.ups) = (0, 0);
+                cx.notify();
+            });
+            cx.update_window(window.into(), |_, window, cx| {
+                window.render_frame(cx);
+                window.render_frame(cx);
+                window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent { button, position: gpui_kit::point(px(40.), px(10.)), click_count: 1, ..Default::default() }), cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            page.read_with(cx, |p, _| (p.links, p.ups))
+        };
+        let back = MouseButton::Navigate(NavigationDirection::Back);
+        assert_eq!((let_go(cx, MouseButton::Left), let_go(cx, MouseButton::Right), let_go(cx, back)), ((1, 0), (0, 0), (0, 1)), "a link's own buttons");
+        page.update(cx, |p, _| p.root = true);
+        assert_eq!((let_go(cx, back), let_go(cx, MouseButton::Left)), ((0, 0), (1, 0)), "nobody is told, the rest works");
+    }
+}

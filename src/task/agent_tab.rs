@@ -214,6 +214,8 @@ pub struct Question {
     pub id: u32,
     pub title: SharedString,
     pub agent: AgentState,
+    /// Asked by the task's own agent: its subagent, not a question of yours.
+    subagent: bool,
     /// Its tab while hidden (its ×): the agent goes on in it.
     parked: Option<TabItem>,
     /// Since when its agent has had nothing to do; none while it works or asks.
@@ -269,10 +271,17 @@ pub enum Asked {
 
 impl TaskView {
     /// A question asked now: its agent starts in a tab of its own, beside
-    /// the task's, and is given `prompt`.
-    pub fn ask(&mut self, id: u32, title: SharedString, launch: crate::agents::Launch, prompt: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+    /// the task's, and is given `prompt`; `quiet`: its tab comes
+    /// behind the one you look at.
+    #[allow(clippy::too_many_arguments)]
+    pub fn ask(&mut self, id: u32, title: SharedString, launch: crate::agents::Launch, prompt: Option<String>, quiet: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.add_question(id, title, launch);
-        self.show_question(id, window, cx);
+        if quiet {
+            self.question_tab(id, window, cx);
+            cx.emit(TaskEvent::Changed);
+        } else {
+            self.show_question(id, window, cx);
+        }
         if let Some(prompt) = prompt {
             self.queue_prompt_to(Who::Question(id), prompt, true, window, cx);
         }
@@ -283,7 +292,22 @@ impl TaskView {
         if self.questions.iter().any(|q| q.id == id) {
             return;
         }
-        self.questions.push(Question { id, title, agent: AgentState::new(Some(launch)), parked: None, quiet_since: Some(std::time::Instant::now()), asleep: false, talked: false, context_fill: 0., waking: false, lost: false });
+        self.questions.push(Question { id, title, agent: AgentState::new(Some(launch)), subagent: false, parked: None, quiet_since: Some(std::time::Instant::now()), asleep: false, talked: false, context_fill: 0., waking: false, lost: false });
+    }
+
+    /// Asked by the task's own agent.
+    pub fn mark_subagent(&mut self, id: u32) {
+        if let Some(q) = self.questions.iter_mut().find(|q| q.id == id) {
+            q.subagent = true;
+        }
+    }
+
+    /// The mark of a question's tab: a subagent's as Claude Code's have.
+    pub(super) fn question_icon(&self, who: Who) -> &'static str {
+        match who {
+            Who::Question(n) if self.questions.iter().any(|q| q.id == n && !q.subagent) => "side-icons/message-circle-question-mark.svg",
+            _ => "side-icons/bot.svg",
+        }
     }
 
     /// The question's tab in front, its agent running. One asleep whose
@@ -858,7 +882,7 @@ impl TaskView {
         Some(
             head_line()
                 .group("question-head")
-                .child(svg().path("side-icons/message-circle-question-mark.svg").size(px(14.)).flex_none().text_color(cx.theme().muted_foreground))
+                .child(svg().path(self.question_icon(Who::Question(id))).size(px(14.)).flex_none().text_color(cx.theme().muted_foreground))
                 .child(div().flex_shrink_1().min_w_0().truncate().text_color(cx.theme().muted_foreground).child(crate::copying::text("question-title", title)))
                 // Its name is text to select: renamed by the pencil beside it.
                 .child(rename_button("question-rename", "question-head", "Rename the question", cx.listener(move |_, _, _, cx| cx.emit(TaskEvent::Asked(Asked::Renamed(id)))), cx))
@@ -878,7 +902,7 @@ impl TaskView {
                     Button::new("question-close")
                         .xsmall()
                         .outline()
-                        .label("Close question")
+                        .label(if question.subagent { "Close" } else { "Close question" })
                         .tooltip("End its agent; the question goes to the project's closed questions")
                         .on_click(cx.listener(move |_, _, _, cx| cx.emit(TaskEvent::Asked(Asked::Closed(id))))),
                 )
@@ -1205,6 +1229,11 @@ impl TaskView {
 
     pub fn paste_to(&mut self, who: Who, text: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ix) = self.agent_ix(who) else { return };
+        self.put_in(ix, text, window, cx);
+        self.activate(ix, window, cx);
+    }
+
+    fn put_in(&mut self, ix: usize, text: String, window: &mut Window, cx: &mut Context<Self>) {
         self.note_put(&text);
         match &self.tabs[ix].kind {
             TabKind::Chat(chat) => chat.clone().update(cx, |c, cx| c.put(text, false, window, cx)),
@@ -1215,7 +1244,6 @@ impl TaskView {
             }
             _ => {}
         }
-        self.activate(ix, window, cx);
     }
 
     /// Text into an agent's prompt, and sent: Enter a moment after the
@@ -1226,7 +1254,11 @@ impl TaskView {
             chat.update(cx, |c, cx| c.put(text, true, window, cx));
             return;
         }
-        self.paste_to(who, text, window, cx);
+        match (who, self.agent_ix(who)) {
+            // One an agent asked works behind the tab you look at.
+            (Who::Question(_), Some(ix)) => self.put_in(ix, text, window, cx),
+            _ => self.paste_to(who, text, window, cx),
+        }
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(400)).await;
             let _ = this.update(cx, |t, cx| {
@@ -1329,6 +1361,7 @@ impl TaskView {
         let task = cx.weak_entity();
         let chat = cx.new(|cx| ChatView::new(id, spec, task, window, cx));
         let profile = launch.profile.id.clone();
+        chat.update(cx, |chat, _| chat.profile = profile.clone());
         cx.subscribe_in(&chat, window, move |this: &mut Self, chat, event: &ChatEvent, window, cx| match event {
             ChatEvent::Follow { path, line } => this.follow_file(chat.clone(), path.clone(), *line, window, cx),
             ChatEvent::FollowChanged { since } => this.follow_changed(chat.clone(), *since, window, cx),
@@ -1339,6 +1372,25 @@ impl TaskView {
             ChatEvent::Plan(_) => {}
             // The Structure panel lists them, and marks the one in view.
             ChatEvent::Prompts => cx.notify(),
+            ChatEvent::Connect => {
+                let chat = chat.downgrade();
+                let all = crate::state::with_settings(|s| s.agents.clone());
+                let Some(now) = crate::agents::profile_of(&this.root, &profile) else { return };
+                if now.elsewhere {
+                    let said = "This model is set up by the ideae of the machine the task is on, which keeps its key sealed there: this window cannot read it, nor change it. Give the task another agent, or have that profile, on that machine, take its key from a command: $(…).";
+                    return window.push_notification(Notification::warning(said).title("The key is on another machine"), cx);
+                }
+                window.defer(cx, move |window, cx| {
+                    crate::own_ui::open(Some(now), all, "Save and go on", window, cx, move |new, _, cx| {
+                        let id = new.id.clone();
+                        crate::state::update_profile(&id, move |p| {
+                            *p = new;
+                            true
+                        });
+                        let _ = chat.update(cx, |chat, cx| chat.restart_anew(cx));
+                    })
+                });
+            }
             ChatEvent::Chose { id, value } => crate::state::update_profile(&profile, |p| p.choices.insert(id.clone(), value.clone()).as_ref() != Some(value)),
             ChatEvent::Offered => {
                 let offered = chat.read(cx).thread.options.clone();
@@ -1360,6 +1412,11 @@ impl TaskView {
     fn chat_spec(root: &PathBuf, who: Who, launch: &crate::agents::Launch, mut env: Vec<(String, String)>) -> crate::acp::wire::HostSpec {
         use crate::acp::policy::{CHOICE, Policy};
         env.extend(launch.profile.env_vars());
+        // Whom it asks, and with what key, is the host's alone.
+        let own = (launch.profile.kind == crate::agents::Kind::Own).then(|| crate::agents::own::connection(&launch.profile));
+        if own.is_some() {
+            env.retain(|(name, _)| !crate::agents::own::VARS.contains(&name.as_str()));
+        }
         env.push((crate::agent::ROLE_ENV.into(), "agent".into()));
         env.extend(who.tag().map(|tag| (crate::agent::AGENT_ENV.to_string(), tag)));
         // OpenCode asks nothing on its own: made to ask, the app's rules
@@ -1368,9 +1425,10 @@ impl TaskView {
         if opencode && !env.iter().any(|(k, _)| k == "OPENCODE_CONFIG_CONTENT") {
             env.push(("OPENCODE_CONFIG_CONTENT".into(), r#"{"permission":{"edit":"ask","bash":"ask","webfetch":"ask"}}"#.into()));
         }
+        let keys = env.iter().map(|(name, _)| name).filter(|name| crate::agents::model_key(name)).cloned().collect();
         let policy = match launch.profile.choices.get(CHOICE) {
             Some(chosen) => Policy::parse(chosen),
-            None if opencode => Policy::Rules,
+            None if opencode || own.is_some() => Policy::Rules,
             None => Policy::Ask,
         };
         crate::acp::wire::HostSpec {
@@ -1388,13 +1446,20 @@ impl TaskView {
             // What was chosen last for this agent, then what this task asks.
             options: launch.profile.choices.iter().filter(|(k, _)| k.as_str() != CHOICE).map(|(k, v)| (k.clone(), v.clone())).chain(launch.options.iter().cloned()).collect::<BTreeMap<_, _>>().into_iter().collect(),
             policy: policy.id().to_string(),
+            always: super::chat::allow::always_in(root),
+            judge_secs: super::chat::allow::judge_secs(),
             mcp: crate::mcp::server_for(root),
+            auto_unanswered_secs: super::chat::allow::auto_unanswered_secs(),
             unanswered_secs: crate::state::with_settings(|s| u64::from(s.agent_unanswered_minutes) * 60),
             notify_as: crate::state::with_settings(|s| s.notifications).then(|| launch.profile.name.clone()),
             budget: launch.profile.daily_limit.map(|limit| (limit - crate::acp::spend::spent_today(&launch.profile.id)).max(0.0)),
             // Set where it runs ([`crate::acp::link`]).
             login_shell: false,
             journal_before: Some(crate::acp::journal_of_before(root, who.tag().as_deref())),
+            aside: launch.aside,
+            keys,
+            own,
+            anew: false,
         }
     }
 
@@ -1423,6 +1488,18 @@ impl TaskView {
     }
 
     /// An agent's chat, when it speaks ACP.
+    /// All an agent in a chat said last.
+    pub fn chat_said(&self, who: Who, cx: &App) -> Option<String> {
+        self.agent_chat(who)?.read(cx).thread.last_said().map(str::to_string)
+    }
+
+    /// Its chat's model and how hard it thinks, for a subagent of the same;
+    /// not its mode: a subagent only reads.
+    pub fn model_chosen(&self, cx: &App) -> Vec<(String, String)> {
+        let Some(chat) = self.agent_chat(Who::Main) else { return Vec::new() };
+        chat.read(cx).thread.options.iter().filter(|o| matches!(o.category.as_str(), "model" | "thought_level")).map(|o| (o.id.clone(), o.current.clone())).collect()
+    }
+
     pub(super) fn agent_chat(&self, who: Who) -> Option<Entity<ChatView>> {
         match &self.tabs[self.agent_ix(who)?].kind {
             TabKind::Chat(chat) => Some(chat.clone()),
@@ -1543,7 +1620,9 @@ impl TaskView {
         if agent.told.as_ref() == Some(&told) {
             return;
         }
-        agent.told = Some(told);
+        // Back at work after your answer: the turn goes on, no prompt of yours.
+        let answered = agent.told.replace(told).is_some_and(|(before, _)| before == "Notification");
+        let sub = ideae_core::status::Sub { automatic: answered && event == "UserPromptSubmit", ..Default::default() };
         cx.emit(TaskEvent::Heard(crate::agent::HookEvent {
             task: self.root.clone(),
             agent: who.tag(),
@@ -1554,7 +1633,8 @@ impl TaskView {
             said: said.filter(|_| event == "Stop" || event == "Notification"),
             replayed: None,
             session,
-            guessed: false, sub: Default::default(),
+            guessed: false,
+            sub,
             worktree: None,
             call: None,
             plan: None,

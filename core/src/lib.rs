@@ -22,6 +22,7 @@ pub mod jsonl;
 pub mod mcp;
 pub mod opencode;
 pub mod out;
+pub mod own;
 pub mod paths;
 pub mod plan;
 pub mod procs;

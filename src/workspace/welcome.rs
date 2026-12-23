@@ -236,7 +236,7 @@ impl Workspace {
         let this = cx.weak_entity();
         let note = Notification::new().title("No coding agent found").autohide(false).content(move |_, _, cx| {
             let muted = cx.theme().muted_foreground;
-            let (settings, off) = (this.clone(), this.clone());
+            let (settings, off, own) = (this.clone(), this.clone(), this.clone());
             let links = find::KNOWN.iter().take(3).enumerate().map(|(ix, k)| {
                 Button::new(("agent-install", ix)).small().outline().label(k.name).tooltip(k.url).on_click(move |_, _, cx| cx.open_url(k.url))
             });
@@ -246,10 +246,14 @@ impl Workspace {
                     "Each task runs an agent in a terminal next to its worktree. None of Claude Code, Codex, OpenCode or Gemini CLI was found, so tasks open with a shell for now. Install one:",
                 ))
                 .child(h_flex().gap_2().children(links))
-                .child(div().text_sm().text_color(muted).child("Then Settings → Agents → Find installed agents adds it; any other command can be set there too."))
+                .child(div().text_sm().text_color(muted).child("Then Settings → Agents → Find installed agents adds it; any other command can be set there too. Or use ideae's own agent, with nothing to install: any model by its API's key, or one that runs on this machine."))
                 .child(
                     h_flex()
                         .gap_2()
+                        .child(Button::new("agents-own").small().primary().label("Use ideae's agent…").on_click(cx.listener(move |note, _, window, cx| {
+                            connect(own.clone(), window, cx);
+                            note.dismiss(window, cx);
+                        })))
                         .child(Button::new("agents-settings").small().ghost().label("Settings → Agents").on_click(cx.listener(move |note, _, window, cx| {
                             let _ = settings.update(cx, |w, cx| w.open_settings_at(crate::settings_ui::AGENTS_PAGE, window, cx));
                             note.dismiss(window, cx);
@@ -263,6 +267,20 @@ impl Workspace {
         });
         window.push_notification(note, cx);
     }
+}
+
+/// ideae's own agent set up where there is no other: it is the default from then.
+fn connect(this: WeakEntity<Workspace>, window: &mut Window, cx: &mut App) {
+    let taken = state::with_settings(|s| s.agents.clone());
+    crate::own_ui::open(None, taken, "Start", window, cx, move |profile, _, cx| {
+        let _ = this.update(cx, |w, cx| {
+            let mut settings = state::settings();
+            settings.default_agent = profile.id.clone();
+            settings.agents.push(profile);
+            settings.agents_welcomed = true;
+            w.apply_settings(settings, cx);
+        });
+    });
 }
 
 /// Settings → Agents → Find installed agents: those found that the draft

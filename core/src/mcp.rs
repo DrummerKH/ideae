@@ -152,7 +152,7 @@ fn tools() -> Value {
         },
         {
             "name": "diagnostics",
-            "description": "Errors and warnings the language servers report for this task's files, as ideae's editor shows them: for one file (a path in the worktree), or for all files open in the editor. Faster and fresher than running a build for a quick look; only files the editor has open are analysed.",
+            "description": "Errors and warnings the language servers find in this task's files as they are now, your latest edits taken in: for one file (a path in the worktree, open in the editor or not), or for all files open in the editor. Quicker than a build for a look at a file you changed; it says so when a file could not be looked at.",
             "inputSchema": { "type": "object", "properties": { "path": { "type": "string", "description": "A file of the worktree, relative to it or absolute; all open files when left out." } } }
         },
         {
@@ -189,7 +189,7 @@ fn tools() -> Value {
         },
         {
             "name": "ask_agent",
-            "description": "Asks another agent of this project, or of a project linked with it (`project`), a question, to find something out, not to change code: it starts beside that project's main thread (its default branch, not this task's worktree), can only read, and the user sees it in ideae. Returns at once with an id; wait_for gives its answer. Put what it needs to know into the question, or set with_my_context to start it from a copy of your conversation. A project not linked yet that the user named to you: the user is asked first.",
+            "description": "Asks a subagent of yours a question, to find something out or have your work reviewed, not to change code: it starts beside you in this worktree, on your model, sees what is not committed, can only read, and the user sees it in ideae. With `project`, the agent of a project linked with this one, beside its main thread. Returns at once with an id; wait_for gives its answer. Put what it needs to know into the question, or set with_my_context to start it from a copy of your conversation. A project not linked yet that the user named to you: the user is asked first.",
             "inputSchema": { "type": "object", "properties": {
                 "question": { "type": "string", "description": "What to find out, whole: the agent knows nothing else unless with_my_context." },
                 "project": { "type": "string", "description": "Another project's name, as projects lists it or the user named it; left out, this one." },
@@ -326,10 +326,34 @@ pub struct Who {
     pub ticket: bool,
 }
 
-const INSTRUCTIONS: &str = "ideae is the IDE this task runs in. Its tools tell what the user sees of this task (open files and selection, the language servers' problems, the project's check) and ask its language servers: where a name is declared, where it is used, what it is, which names the project declares. Where the user allows it, it can also ask another agent of this project, or of another project the user links with it (projects lists them), a question (ask_agent), propose a task of its own to the user there (start_task), and wait for what they say (wait_for); and ask the user to run a query that reads on a database they opened to agents (databases, run_sql). The task is this git worktree and its branch: work and commit here, not in the repository's main checkout; once its work is merged, keep the worktree on the task's branch (reset or rebase it onto the base) rather than detaching it or putting it on another branch. Renaming the task's branch (git branch -m) to the project's naming rules is fine: ideae follows it. Files you make for the user rather than for the code (reports, mockups, screenshots, tables) go in .ideae/out/ of the worktree, which git does not see and the task keeps; show the finished ones with present_files.";
+const INSTRUCTIONS: &str = "ideae is the IDE this task runs in. Its tools tell what the user sees of this task (open files and selection, the language servers' problems, the project's check) and ask its language servers: where a name is declared, where it is used, what it is, which names the project declares. Where the user allows it, it can also ask a subagent in this worktree, or an agent of another project the user links with it (projects lists them), a question (ask_agent), propose a task of its own to the user there (start_task), and wait for what they say (wait_for); and ask the user to run a query that reads on a database they opened to agents (databases, run_sql). The task is this git worktree and its branch: work and commit here, not in the repository's main checkout; once its work is merged, keep the worktree on the task's branch (reset or rebase it onto the base) rather than detaching it or putting it on another branch. Renaming the task's branch (git branch -m) to the project's naming rules is fine: ideae follows it. Files you make for the user rather than for the code (reports, mockups, screenshots, tables) go in .ideae/out/ of the worktree, which git does not see and the task keeps; show the finished ones with present_files.";
 
 /// Told the task's own agent alone: a question's keeps no plan.
 const KEEP_A_PLAN: &str = " For work of more than a couple of steps, keep its plan with update_plan as you go, unless you keep it with a plan tool of your own: the user follows it in ideae, and each step done is kept for review.";
+
+/// What an agent is told of the tools, as `initialize` tells it.
+pub fn instructions(who: &Who) -> String {
+    if who.agent.is_none() { format!("{INSTRUCTIONS}{KEEP_A_PLAN}") } else { INSTRUCTIONS.to_string() }
+}
+
+/// The tools as `tools/list` gives them, for an agent in this process.
+pub fn tools_of(who: &Who) -> Value {
+    listed(who.crew, who.ticket, who.agent.is_none())
+}
+
+impl Who {
+    /// From the variables ideae gives the server: where the window listens is beside.
+    pub fn of_env(var: impl Fn(&str) -> Option<String>) -> (Who, String) {
+        let who = Who {
+            root: PathBuf::from(var(ROOT_ENV).unwrap_or_default()),
+            token: var(TOKEN_ENV).unwrap_or_default(),
+            agent: var(crate::hook::AGENT_ENV).filter(|a| !a.is_empty()),
+            crew: var(CREW_ENV).is_some(),
+            ticket: var(TICKET_ENV).is_some(),
+        };
+        (who, var(SOCK_ENV).unwrap_or_default())
+    }
+}
 
 /// The reply to one JSON-RPC message of an agent, `ask` taking a tool's
 /// call to the window; none to a notification.
@@ -341,10 +365,10 @@ pub fn reply(msg: &Value, who: &Who, ask: &dyn Fn(Request) -> Answer) -> Option<
             "protocolVersion": msg.pointer("/params/protocolVersion").cloned().unwrap_or(json!("2025-06-18")),
             "capabilities": { "tools": {} },
             "serverInfo": { "name": "ideae", "version": env!("CARGO_PKG_VERSION") },
-            "instructions": if who.agent.is_none() { format!("{INSTRUCTIONS}{KEEP_A_PLAN}") } else { INSTRUCTIONS.to_string() },
+            "instructions": instructions(who),
         })),
         "ping" => Ok(json!({})),
-        "tools/list" => Ok(json!({ "tools": listed(who.crew, who.ticket, who.agent.is_none()) })),
+        "tools/list" => Ok(json!({ "tools": tools_of(who) })),
         "tools/call" => {
             let tool = msg.pointer("/params/name").and_then(Value::as_str).unwrap_or_default().to_string();
             let args = msg.pointer("/params/arguments").cloned().unwrap_or(Value::Null);
@@ -364,14 +388,7 @@ pub fn run_server() {
     if let Some(root) = std::env::var_os(ROOT_ENV).map(PathBuf::from).filter(|r| r.is_dir()) {
         crate::out::ensure_excluded(&root);
     }
-    let who = Who {
-        root: PathBuf::from(std::env::var(ROOT_ENV).unwrap_or_default()),
-        token: std::env::var(TOKEN_ENV).unwrap_or_default(),
-        agent: std::env::var(crate::hook::AGENT_ENV).ok().filter(|a| !a.is_empty()),
-        crew: std::env::var_os(CREW_ENV).is_some(),
-        ticket: std::env::var_os(TICKET_ENV).is_some(),
-    };
-    let address = std::env::var(SOCK_ENV).unwrap_or_default();
+    let (who, address) = Who::of_env(|name| std::env::var_os(name).map(|v| v.to_string_lossy().into_owned()));
     // Read on a thread of its own, so that a call waiting for the window hears that it was cancelled. Its input
     // ended is no agent gone (questions piped in, then the answers read); its parent ended is.
     let parent = parent_pid();

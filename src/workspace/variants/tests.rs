@@ -211,7 +211,7 @@ fn two_variants_from_the_prompt_to_the_one_kept(cx: &mut TestAppContext) {
         String::from_utf8_lossy(&std::process::Command::new("git").args(args).current_dir(at).output().unwrap().stdout).trim().to_string()
     };
     crate::testing::new_repo(&dir, "echo one > f.txt; \
-            printf '[[service]]\\nname = \"web\"\\ncommand = \"sleep 30\"\\nport = 43100\\nurl = \"http://localhost:{port}/\"\\n' > .ideae.toml; \
+            printf '[[service]]\\nname = \"web\"\\ncommand = \"sleep 30\"\\nport = 23100\\nurl = \"http://localhost:{port}/\"\\n' > .ideae.toml; \
             git add f.txt .ideae.toml; git commit -qm base");
     let repo = dir.join("repo").canonicalize().unwrap();
     // The judge: what it is told goes to a file, and it answers as asked.
@@ -259,7 +259,7 @@ fn two_variants_from_the_prompt_to_the_one_kept(cx: &mut TestAppContext) {
     step(cx, &mut |w, window, cx| w.serve_group(&group, true, window, cx));
     workspace.update(cx, |w, cx| {
         let sites: Vec<Option<String>> = w.projects[0].work().iter().map(|t| t.live.view.as_ref().unwrap().read(cx).site()).collect();
-        assert_eq!(sites, [Some("http://localhost:43200/".to_string()), Some("http://localhost:43300/".to_string())]);
+        assert_eq!(sites, [Some("http://localhost:23200/".to_string()), Some("http://localhost:23300/".to_string())]);
         assert!(w.projects[0].work().iter().all(|t| t.live.view.as_ref().unwrap().read(cx).running_services(cx).len() == 1), "served in each");
     });
     step(cx, &mut |w, window, cx| w.serve_group(&group, false, window, cx));

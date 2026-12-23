@@ -180,6 +180,12 @@ fn agents_start_subagents(cx: &mut gpui_kit::TestAppContext) {
     step(cx, &mut |w, window, cx| w.on_hook(HookEvent { said: Some("Now fix it".into()), ..hook("UserPromptSubmit") }, window, cx));
     assert!(rows(cx).is_empty(), "{:?}", rows(cx));
 
+    // Its tab with it: looked at, once it is left.
+    let tabs = |cx: &mut gpui_kit::TestAppContext| workspace.update(cx, |w, cx| w.projects[0].tasks[0].live.view.as_ref().unwrap().read(cx).child_rows(cx).len());
+    assert_eq!(tabs(cx), 1, "not taken from under your eyes");
+    step(cx, &mut |w, window, cx| w.projects[0].tasks[0].live.view.clone().unwrap().update(cx, |t, cx| t.show_view(0, window, cx)));
+    assert_eq!(tabs(cx), 0, "left, it goes as its row did");
+
     // One whose report is never taken up: the wait ends on its own, with what the agent said.
     let stop2 = HookEvent { said: Some("Started the tests.".into()), sub: Sub { waiting: vec![Waiting { id: "c2".into(), kind: None, about: Some("Run the tests".into()) }], ..Default::default() }, ..hook("Stop") };
     step(cx, &mut |w, window, cx| w.on_hook(stop2.clone(), window, cx));

@@ -17,7 +17,7 @@ and Gemini CLI (`gemini`, as any other program) on PATH (the login shell's) and 
 pnpm, Scoop, WinGet, Volta, `%LOCALAPPDATA%\agy\bin`. Claude Code alone, and the default: nothing is
 said. Others found: a card offers to add them as profiles (the default stays
 unless you tick it). None: a card says where to get one, and that tasks open
-with a shell until then. "Don't show again", or Add, ends it; it never shows
+with a shell until then, or connects a model to [ideae's own agent](#ideaes-own-agent). "Don't show again", or Add, ends it; it never shows
 while presenting. Settings → Agents → **Find installed agents** looks again
 and adds what it finds to the list.
 
@@ -106,10 +106,30 @@ A profile can run as a **chat** instead of a terminal (the profile editor's
 "Runs as"): its command starts the agent's Agent Client Protocol server,
 `opencode acp`, `gemini --acp`, `kimi acp`, `agy acp`, `qwen --acp`, or an adapter such
 as `npx -y @agentclientprotocol/codex-acp`. The agent tab then shows the
-conversation: its messages (markdown), its thinking folded, each tool call
-with its diff and output, its plan, and a prompt (Enter sends, Shift+Enter a
-new line; prompts sent while it works wait their turn, and one can be taken
-back to change, or all dropped).
+conversation: its messages (markdown), what it did on the way, its plan
+while it is followed, and a prompt (Enter sends, Shift+Enter a new line). PgUp and PgDn turn its pages, from the prompt too (a click in the conversation gives it Home, End, ↑, ↓ and Space besides; a letter typed goes to the prompt); **↓ Latest** goes
+back to its end, which is followed as it grows only from there.
+
+**Steps.** What an agent does between what it says (thinking, reading,
+commands, edits) is one line under your prompt: how long it worked, how many
+of each, how many failed. A click on it shows them all, a line each; a click
+on one, its whole command, its diff, its output and who allowed it. While it
+works the last three are there anyway. A step that failed is folded as the
+others are, with the error it gave on its line; a question and an error that
+ended the turn never are. Under a turn
+that changed files is what it changed, by whatever means, each a way to its
+change in Changes; of more than six the rest come on a click. **⋯ → Show every step** has the steps of every chat
+shown, turn by turn folded instead.
+
+**What waits.** Prompts sent while it works are listed over the input and
+sent one by one when it is done; each can be sent now (the turn at work is
+stopped for it), changed (back in the input, its pictures with it) or
+dropped. Esc stops the turn and keeps them: they then wait for you, as they
+do after a turn that failed or a restart. A prompt the agent cannot take
+(it has ended, its daily limit is spent) waits there too; one written to an
+agent that has ended starts it again. A turn that did not finish has
+**Retry**, which sends your prompt again, and, once it had begun to work,
+**Continue**: its conversation is kept, and it goes on from there. What is written and not sent is kept through a restart of the app.
 
 **Adding one.** Settings → Agents → **Browse ACP agents…** lists the
 agents of the ACP registry by how they would run here: installed already,
@@ -128,27 +148,73 @@ with") and forgets it. The new-task dialog, and each variant, can start a
 task with a model of its own.
 
 **Permissions.** A tool call that asks shows the agent's answers on its
-card, with the change it would make when the agent sends it first; the
+card, the whole command and the change it would make when the agent sends it
+first (Alt+Y allows it once, Alt+N declines, whatever is being written); the
 task's row and the notification say what is asked. An agent with an "auto"
 mode of its own (Claude Code, Codex, Qwen, Kimi) has it in its mode menu.
 One without gets **Permissions** under the chat:
 
 - *Ask me*: every question waits for you;
-- *ideae decides*: reading in the worktree, changes inside it and commands
-  that only look, build or test (git status/diff/log, cargo/npm/go/make
-  test and build, grep, ls…) are allowed; the network, deleting, pushing,
-  paths outside (a link out of the worktree too), a read that names no
-  file, and commands it does not know are asked. So is a known command
-  given a way to write elsewhere or run another (`&`, `env cmd`,
-  `sort -o`, `sed w`, `rg --pre`, `git diff --output`, `cargo --config`,
-  `npx` of a package that is not the tool asked for…), and so is any word
-  the shell would expand (`$HOME`, `~`). It is no sandbox: a build or a
-  test runs the project's own code (`build.rs`, a `Makefile`, `conftest.py`),
-  which the agent may have changed;
+- *Auto*: rules first, then the agent's own model, then you. The rules allow
+  reading in the worktree, changes inside it and commands that only look,
+  build or test (git status/diff/log, cargo/npm/go/make test and build,
+  grep, ls…), each part of a line with `cd`, `git -C`, pipes, `&&` and `;`
+  looked at where it runs. The agent's own temporary folder
+  (`/tmp/opencode` and the like) is its as the worktree is. A known command
+  given a way to write elsewhere or run another (`env cmd`, `sort -o`,
+  `sed w`, `rg --pre`, `git diff --output`, `cargo --config`, `make --eval`,
+  `npm --prefix`, `awk`, `npx` of a
+  package that is not the tool asked for…) and any word the shell would
+  expand (`$HOME`, `~`) are not known. The rules are no sandbox: a build or
+  a test runs the project's own code (`build.rs`, a `Makefile`,
+  `conftest.py`), which the agent may have changed;
 - *Allow all*.
 
-Each card says who allowed it. OpenCode, which asks nothing by itself, is
-made to ask, and the rules answer it. A variant left to work answers yes.
+What the rules do not know, Auto asks the **agent's model** about, in a
+session of its own beside the conversation (deleted afterwards where the
+agent can). It is shown your last prompts, the command, its folder and the
+scripts it runs (in the worktree or the temporary folder), not what the agent said, on the chat's model and in the
+agent's read-only mode where it has one (*plan*). Its tools are declined, and
+an answer after it tried one is not taken; nothing of it comes into the chat
+but its cost. It lets the command through or has
+you asked, and its reason is on the card. Late (40 s), failed or unclear, you
+are asked; after two failures in a row it is not tried again until the agent
+restarts, and the chat says so. An answer, its or yours, holds until the
+agent restarts for the same command in the same folder while the files it
+names are the same: `python3 a.py` is looked at again once `a.py` changed.
+Settings → Agents → "Auto: the agent's model looks at unknown commands"
+turns it off; then you are asked.
+
+**Nobody answers.** While the model looks at commands, a question on Auto is
+declined after 3 minutes (Settings → Agents → "Auto: go on without my answer
+after"; 0: it waits), never allowed. The card counts the time down, **Wait for
+me** stops it. ideae's own agent is told why it was asked, and to find a way
+that needs no permission or to go on without it and say so at the end; another
+hears its own "reject". After three in a row the next waits for you, whatever
+you send or answer starts the count again. A plan to agree to always waits,
+and so does all once the model could not be asked. Elsewhere questions wait,
+unless "Decline an unanswered question after" is set.
+
+**Always asked** on Auto, whatever the model would say: pushing and
+publishing, deleting or writing files outside the worktree (a redirect, `cp`,
+`mv`, `tee`… to a path there; writing in the temporary folder is not, the model looks at it), deleting all of the
+worktree, `sudo`, running
+what was just downloaded (`curl … | sh`), files of keys and passwords
+(`.env`, `.npmrc`, `.ssh`, `.git-credentials`…, by the name given, by one a
+pattern matches or a link leads to, and a search through a folder that has
+one), formatting or stopping the machine.
+
+**Always: …** on a question allows it and the like of it from then on in all
+tasks of the project; the button says what that is: `git fetch *` (any
+arguments that stay in the worktree), `python3 a.py`, pages of a site,
+reading in a folder. ideae keeps it, not the agent, which is only told "once":
+OpenCode's own "always" would keep a wider one, out of sight. It holds on
+*Ask me* too, never for what is always asked. ⋯ → *Always allowed in this
+project…* lists them, to remove one or all.
+
+A conversation gone on with keeps who answers it, and its model and mode,
+whatever was chosen since in another task. Each card says who allowed it. OpenCode, which asks nothing by itself, is
+made to ask, and starts on Auto. A variant left to work answers yes.
 
 **Commands** the agent runs through the app (ACP's terminals; Claude Code's
 adapter runs its Bash this way) show their output live on their card, and
@@ -161,19 +227,33 @@ to it). A child session's updates go to a file of its own beside the
 thread's journal, not into the conversation; its row and tab are as a
 terminal agent's subagents' (docs/features.md, Subagents).
 
-**Around the chat.** **@** mentions a file of the task: it goes to the agent
-as a link to it. **Follow** opens the files the agent read or changed
-beside the chat, at their line; when it changes files by a command of its
+**Around the chat.** **@** typed in the prompt offers the task's files as
+their names are typed (↑ ↓, Enter; the **@** button opens the finder): one
+goes to the agent as a link to it. `/` offers the agent's own commands the
+same way. ↑ in an empty prompt goes back through your prompts, ↓ forward.
+What is typed while a text or a button of the chat has the keyboard goes
+into the prompt. **Follow** opens the files the agent read or changed
+beside the chat, at their line (the eye under the prompt); when it changes files by a command of its
 own that names none (a script), the file of the task written last while
-the command ran. An image pasted (Ctrl+V) goes with the next
-prompt, for agents that take them. The plan of the turn stays above the
-prompt until it is done. `/` lists the agent's own commands (Tab
-completes). A message has **Copy** on hover.
+the command ran. A picture pasted (Ctrl+V), files dropped on the chat or
+chosen by the paperclip go with the next prompt: pictures in it, for agents
+that take them, the rest written into the worktree's `.ideae/in/` and named
+in the prompt. The plan of the turn stays above the prompt until the turn
+is done. Under the prompt the bulb is how hard
+it thinks, the shield who answers its permission questions.
+
+A file the agent names (`src/main.rs:2`, a path in its text, on a step, over
+a diff) opens at its line. A code block has a copy of it alone, and **Run**
+when it is a shell's: in a new terminal of the task. An answer has **Copy**
+under it; a prompt of yours, on hover, a copy, **Change** (into the input,
+its pictures with it) and the files to go back to. Commands, outputs, diffs
+and thoughts are selected with the mouse. Ctrl+F marks the words it finds
+and opens the step they are in.
 
 **Checkpoints.** Before each prompt the task's files are kept as a git
 tree (untracked files too, not ignored ones nor any over 16 MB; the index
-is not touched). Hovering a prompt shows **↺ Files before this**: what
-would change is listed first, then the files go back, and a note in the
+is not touched). Hovering a prompt shows **↺ 3 files**, those that changed
+since it, and nothing when none did: what would change is listed first, then the files go back, and a note in the
 chat has **Undo**. Only the files change: the conversation and what is
 staged stay, and the agent is not told. They are kept by refs under
 `refs/ideae/checkpoints/`, the last 50 of a chat, and dropped with its
@@ -254,13 +334,14 @@ you, or is declined after a time set (Settings → Agents → Chat agents).
 Its **Log** (under the prompt) is what it wrote on its error stream. A
 context nearly full shows in the warning's color. An agent left running
 through an update of the app may not answer what came with it: the chat
-says so, with a Restart.
+says so, with a Restart; **⋯** → Restart the agent does it at any time.
 
 **What it used.** Under the chat: the tokens in its context, how many fit,
 and what the session cost (`10k / 1M · $0.03`; under a cent it is
 `<$0.01`). The pointer over it, or over the agent's tab, tells the rest: the
 model, the last turn's and the session's tokens, those of the cache apart,
-the cost as the agent estimates it. What an agent does not tell is not
+the cost as the agent estimates it, with what Auto's checks of commands cost.
+What an agent does not tell is not
 there; a cost of $0 is a free model or a price the agent does not know, so
 no price is shown. A turn cut short (the model's limit of tokens or of
 requests, a refusal) says so in the chat. Insights counts chat agents'
@@ -296,6 +377,80 @@ editor's **API key**, kept sealed as `ANTHROPIC_API_KEY`, or a gateway).
 Codex's adapter and Gemini get the same field (`OPENAI_API_KEY`,
 `GEMINI_API_KEY`). A Claude plan is used
 by the terminal profile, as before.
+
+## ideae's own agent
+
+A small coding agent built into ideae, optional: it talks to a model's API
+itself, so there is nothing to install and no process beside the chat's
+host. Claude Code and Codex stay the way to use a subscription, OpenCode
+the one with plugins. It shows as any chat agent does, and all of the above
+holds for it.
+
+**Connecting a model.** Settings → Agents → **Use ideae's agent…** (on the
+card shown where no agent is installed too): the provider, its key, **Check** (asks for its list of models, which costs
+nothing), the model. One profile is one connection; two are two profiles.
+It is in the lists of agents beside the others, as `ideae · Ollama`.
+
+| Source | What it needs |
+| --- | --- |
+| DeepSeek, Z.ai (GLM), Moonshot (Kimi), Alibaba (Qwen), MiniMax, OpenRouter, OpenAI, Anthropic, Google, xAI, Mistral, Groq | a key paid by the token |
+| Ollama, LM Studio, llama.cpp, vLLM | the server's address (its usual one is filled in); how much the model holds is asked of the server |
+| the other providers of [models.dev](https://models.dev) that speak these APIs | a key |
+| **Your own address…** | an address, the API it speaks (OpenAI's chat or responses, Anthropic's), a key if it wants one |
+
+Claude is asked through Anthropic's Messages API, GPT through OpenAI's
+Responses API, the rest through what each documents. How a model is told
+how hard to think, given back what it thought, and what it refuses differs
+by provider; what one is not known to take and refuses is left out from
+then on.
+
+- **Not subscriptions.** The GLM Coding Plan's, Kimi Code's and a claude.ai
+  plan's terms name the programs they are for; this is not one. A key paid
+  by the token is.
+- **Tried live** through Ollama alone (DeepSeek Flash in its cloud), not with
+  a key of each provider: the requests follow their documentation and are
+  tested against a stand-in server.
+- The key is kept sealed as other keys are, or printed by a command
+  (`$(pass show deepseek)`), run on this machine. It goes to the chat's host
+  alone: the commands the agent runs do not see it. A task on another machine
+  has its host there: the key goes to it over ssh, for as long as it runs,
+  and is written nowhere there. What your own shell exports (an
+  `OPENAI_API_KEY` of yours) the commands do see, as any agent's do. A key
+  refused is asked for in the chat. One given for an address is not sent to
+  another. **Check** asks from this machine, a task from its own.
+- What each model holds and costs comes from the provider where it says, else
+  from models.dev's list: one comes with the app, and a newer is fetched, once
+  a day at most, when a model is connected or a chat of this agent starts.
+  Nothing of yours is sent for it. A model of Ollama's cloud used through your
+  own Ollama (`…:cloud`) is counted at the cloud's prices, twice as much for
+  DeepSeek's at its peak (weekdays, 12:00 to 18:00 UTC); what is taken from
+  your plan's balance is that. One that runs on your machine has no price.
+
+**What it does.** Four tools: read, edit, write and shell, and
+[ideae's own](#chat-agents-acp) (the language servers, the check, the
+databases…) asked with no process between. It reads the project's
+`AGENTS.md`, else `CLAUDE.md`, yours for all projects, and lists the skills
+in `.agents/skills` and `.claude/skills`. Permissions are ideae's, on Auto at
+first. The model, and how hard it thinks, can be changed between turns. A
+conversation that no longer fits is summed up and goes on (`/compact` does it
+now); a model that holds little is told less of the rules and of what it
+reads. Pictures are left out, and the chat says so, for a model that takes
+none. An overload or a cut connection is tried again; a call repeated over
+and over is stopped.
+
+**Told in the midst of a turn.** A prompt that waits has **Tell it now**
+beside *Send now*: it goes into the turn at work, heard at its next step, and
+nothing is stopped. Until it is heard it stays over the input; then it is in
+the conversation where it was. A turn stopped before that leaves it waiting.
+
+**Edit from here**, on a prompt of yours: it is back in the input, and sent
+in its own place. The agent forgets its answer and all that came after;
+the files go back as they were before it too, if you tick that, and a note
+with **Undo** says which. Esc leaves
+the conversation as it is.
+
+`scripts/compare-agents.py` runs it beside OpenCode on the same tasks and the
+same model, each result checked by a script.
 
 ## What you repeat
 
@@ -381,8 +536,8 @@ is a command run when the agent starts, for a password manager.
 
 Commit messages ("✦ Write") and the variants' judge ask one question and
 want one answer. Settings → Agents → "Agent for quick questions" says which
-profile answers (the default one unless chosen): `claude -p`, `codex exec`
-or `opencode run`. Any other program cannot be asked that way.
+profile answers (the default one unless chosen): `claude -p`, `codex exec`,
+`opencode run`, or ideae's own agent, which asks the model at once. Any other program cannot be asked that way.
 
 ## What each kind can do
 

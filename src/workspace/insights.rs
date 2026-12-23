@@ -85,7 +85,7 @@ fn read(job: &Job) -> (Read, Vec<String>) {
 /// another provider's), else a subscription.
 pub(crate) fn billing(profile: &crate::agents::Profile) -> Billing {
     let key = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"].iter().any(|k| profile.var(k).is_some());
-    if key || profile.kind == crate::agents::Kind::Glm { Billing::Tokens } else { Billing::Subscription }
+    if key || matches!(profile.kind, crate::agents::Kind::Glm | crate::agents::Kind::Own) { Billing::Tokens } else { Billing::Subscription }
 }
 
 impl Workspace {

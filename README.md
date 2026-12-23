@@ -68,6 +68,9 @@ Claude Code and git should be installed.
   files before each prompt to go back to, a daily cost limit, keys kept
   sealed. The agent can ask ideae for its task's open files, problems and
   check results.
+- **[An agent of its own](docs/agents.md#ideaes-own-agent).** With nothing to
+  install: a key of DeepSeek, GLM, Kimi, Qwen, OpenRouter, Claude, GPT, Gemini…
+  or a model on your own machine (Ollama, LM Studio, llama.cpp, vLLM).
 - **Editor.** Tree-sitter highlighting, language servers installed on
   request, go to definition and usages, rename, fixes, inline hints, sticky
   scroll, replace in files, blame, bookmarks, and edit prediction from a local

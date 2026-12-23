@@ -339,7 +339,7 @@ pub fn sub_of(event: &str, payload: &Value) -> crate::status::Sub {
                 .filter_map(|t| Some(crate::status::Waiting { id: text(&t["id"]).map(|id| id.strip_prefix("agent-").unwrap_or(&id).to_string())?, kind: text(&t["agent_type"]), about: text(&t["description"]).map(|d| crate::said::cap(&d, 200)) }))
                 .collect();
         }
-        "UserPromptSubmit" => sub.automatic = payload["prompt"].as_str().is_some_and(|p| automatic_prompt(p)),
+        "UserPromptSubmit" => sub.automatic = payload["ideae_answered"] == true || payload["prompt"].as_str().is_some_and(|p| automatic_prompt(p)),
         _ => {}
     }
     sub
@@ -420,7 +420,12 @@ pub fn foreign(agent: &str, event: &str, payload: Value) -> Option<(&'static str
     let mut payload = if payload.is_object() { payload } else { json!({}) };
     let event = match (agent, event) {
         ("Kimi", "SessionStart") => "SessionStart",
-        ("Kimi", "UserPromptSubmit" | "PermissionResult") => "UserPromptSubmit",
+        ("Kimi", "UserPromptSubmit") => "UserPromptSubmit",
+        // At work again: its turn goes on, no prompt of yours.
+        ("Kimi", "PermissionResult") => {
+            payload["ideae_answered"] = json!(true);
+            "UserPromptSubmit"
+        }
         ("Kimi", "Stop" | "StopFailure" | "Interrupt") => "Stop",
         ("Kimi", "PermissionRequest") => {
             let what = payload["tool_name"].as_str().map(|t| format!(": {t}")).unwrap_or_default();

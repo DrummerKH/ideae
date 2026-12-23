@@ -4,7 +4,7 @@ use super::*;
 #[cfg(unix)]
 #[test]
 fn a_one_shot_question_has_an_end() {
-    let asked = |script: &str| OneShot { program: "sh".into(), args: vec!["-c".into(), script.into()], env: Vec::new(), answer: Answer::Printed };
+    let asked = |script: &str| OneShot { program: "sh".into(), args: vec!["-c".into(), script.into()], env: Vec::new(), first: String::new(), answer: Answer::Printed };
     let within = std::time::Duration::from_secs(5);
     assert_eq!(asked("tr a-z A-Z").ask("title", None, within).unwrap().0, "TITLE");
     assert_eq!(asked("echo no >&2; exit 3").ask("", None, within).unwrap_err(), "no");
@@ -22,7 +22,7 @@ fn a_one_shot_question_ends_all_it_started() {
     let file = std::env::temp_dir().join(format!("ideae-one-shot-{}.pid", std::process::id()));
     let _ = std::fs::remove_file(&file);
     let script = format!("sleep 30 & echo $! > {}; wait", ideae_core::shell::posix(&file.display().to_string()));
-    let asked = OneShot { program: "sh".into(), args: vec!["-c".into(), script], env: Vec::new(), answer: Answer::Printed };
+    let asked = OneShot { program: "sh".into(), args: vec!["-c".into(), script], env: Vec::new(), first: String::new(), answer: Answer::Printed };
     let started = std::time::Instant::now();
     let gave_up = asked.ask("", None, std::time::Duration::from_millis(500)).unwrap_err();
     assert!(gave_up.starts_with("no answer"), "{gave_up}");
@@ -120,7 +120,7 @@ fn letters_and_env() {
 fn ids_are_new() {
     let all = [profile("codex", Kind::Codex, "codex")];
     assert_eq!(new_profile_id("Codex", &all), "codex-2");
-    assert_eq!(new_profile_id("Claude — work", &all), "claude---work");
+    assert_eq!(new_profile_id("Claude — work", &all), "claude-work");
     let id = uuid();
     assert_eq!((id.len(), &id[14..15]), (36, "4"));
     assert_ne!(uuid(), uuid());

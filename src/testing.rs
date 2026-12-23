@@ -3,6 +3,11 @@
 
 use std::path::{Path, PathBuf};
 
+/// A model's API that answers as the test says.
+#[path = "../core/src/own/fake.rs"]
+#[allow(dead_code)]
+pub mod model_api;
+
 /// An empty folder of this run's (the run's own temporary one), named
 /// after the test.
 pub fn fresh(name: &str) -> PathBuf {

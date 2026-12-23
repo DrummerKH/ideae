@@ -273,7 +273,7 @@ impl Workspace {
     /// In Needs you (`waiting`), only those that ask something.
     /// `query`: the sidebar's search, lowercased.
     /// What a question's row tells, in the list and the rail alike.
-    pub(super) fn question_facts(&self, pi: usize, ti: usize, q: &crate::state::QuestionState, cx: &App) -> QuestionFacts {
+    pub(crate) fn question_facts(&self, pi: usize, ti: usize, q: &crate::state::QuestionState, cx: &App) -> QuestionFacts {
         let t = &self.projects[pi].tasks[ti];
         let v = t.live.view.as_ref().map(|view| view.read(cx));
         let agent = v.and_then(|v| v.agent_of(crate::task::Who::Question(q.id)));
@@ -290,6 +290,7 @@ impl Workspace {
         // Asked by a task's agent, for it: whose, when nothing else is to say.
         // Another project's task: named with its project.
         let by = q.asked_by.as_ref().map(|by| match self.find(by) {
+            Some((bi, bt)) if (bi, bt) == (pi, ti) => "subagent".to_string(),
             Some((bi, bt)) if bi == pi => format!("for {}", self.projects[bi].tasks[bt].label()),
             Some((bi, bt)) => format!("for {}: {}", self.projects[bi].name, self.projects[bi].tasks[bt].label()),
             None => "for an agent".to_string(),
@@ -343,6 +344,8 @@ impl Workspace {
             } else {
                 state
             };
+            let subagent = q.asked_by.as_deref() == Some(t.path.as_path());
+            let kind = if subagent { Kind::Subagent } else { Kind::Question };
             let in_hand = !closed && front == Some(crate::task::FrontRow::Question(n));
             // Under its ticket, its title without the ticket's key.
             let title: SharedString = match rows {
@@ -359,7 +362,7 @@ impl Workspace {
                     .xsmall()
                     .ghost()
                     .child(svg().path("side-icons/x.svg").size(spx(12.)).text_color(muted))
-                    .tooltip("Close the question")
+                    .tooltip(if subagent { "Close the subagent" } else { "Close the question" })
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
                         this.close_question(&close, n, window, cx)
@@ -368,7 +371,6 @@ impl Workspace {
             let row = if crate::style::look().cards {
                 // A card as a task's: its kind, its title, whose and what it does under it;
                 // an answer not read yet, a bar and a dot of the question's color.
-                let kind = Kind::Question;
                 let tint = kind.tint(cx);
                 // Whose it is; under its task's row its task is not said again.
                 let whose = Some(if t.main { "main".to_string() } else { self.task_title(pi, ti, cx) }).filter(|_| !nested);
@@ -411,7 +413,7 @@ impl Workspace {
                 // As a task's row under its task: its status, its kind's mark, its title as large as a task's, whose
                 // and what it does on a line under it; an answer not read yet, a bar of the question's color.
                 let compact = density() == Density::Compact;
-                let tint = Kind::Question.tint(cx);
+                let tint = kind.tint(cx);
                 let whose = Some(if t.main { "main".to_string() } else { self.task_title(pi, ti, cx) }).filter(|_| !nested);
                 let second: Vec<String> = [whose, doing].into_iter().flatten().collect();
                 let stripe = if in_hand { Some(cx.theme().primary) } else { q.unread.then_some(tint) };
@@ -438,7 +440,7 @@ impl Workspace {
                             .min_w_0()
                             .items_center()
                             .child(div().flex_none().w(spx(10.)).text_xs().children(glyph.map(|(glyph, color)| div().text_color(color).child(glyph))))
-                            .child(kind_mark(Kind::Question, cx))
+                            .child(kind_mark(kind, cx))
                             .child(div().flex_1().min_w_0().truncate().text_size(spx(13.)).line_height(spx(18.)).child(title.clone()))
                             // Compact, a row of one line: what it does at its end.
                             .when(compact && !second.is_empty(), |row| {
@@ -453,7 +455,7 @@ impl Workspace {
             list = list.child(
                 row
                     .tooltip({
-                        let what = "A question asked aside";
+                        let what = if subagent { "A subagent the task's agent asked" } else { "A question asked aside" };
                         let told = if closed {
                             format!("{what}, closed {}: a click opens it again, its conversation goes on", crate::local_time::full(q.closed))
                         } else {

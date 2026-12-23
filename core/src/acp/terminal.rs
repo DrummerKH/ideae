@@ -37,19 +37,35 @@ struct Output {
     written: usize,
 }
 
+/// `line` run by cmd as it is written: it does not know the escapes an
+/// argument with quotes would be given.
+fn cmd_line(line: &str) -> std::process::Command {
+    let mut c = crate::procs::command("cmd");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        c.raw_arg(format!("/D /S /C \"{line}\""));
+    }
+    #[cfg(not(windows))]
+    c.args(["/C", line]);
+    c
+}
+
 impl Term {
     pub fn start(id: String, command: &str, args: &[String], env: &[(String, String)], cwd: &Path, limit: Option<usize>, tx: mpsc::Sender<Event>) -> std::io::Result<Term> {
         // A whole line with no arguments: the shell runs it.
         let mut cmd = if args.is_empty() && command.contains(char::is_whitespace) {
             if cfg!(windows) {
-                let mut c = crate::procs::command("cmd");
-                c.args(["/C", command]);
-                c
+                cmd_line(command)
             } else {
                 let mut c = std::process::Command::new("sh");
                 c.args(["-c", command]);
                 c
             }
+        } else if let ("cmd", [flag, line], true) = (command, args, cfg!(windows))
+            && flag.eq_ignore_ascii_case("/c")
+        {
+            cmd_line(line)
         } else {
             let mut c = crate::procs::command(command);
             c.args(args);

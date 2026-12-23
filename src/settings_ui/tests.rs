@@ -203,6 +203,29 @@ fn agents_are_listed_and_removed(cx: &mut TestAppContext) {
     assert_eq!((saved.default_agent.as_str(), saved.agent.as_str()), ("codex", "codex"));
 }
 
+/// A key typed and not saved yet outlives a second look at its profile.
+#[gpui_kit::test]
+fn a_typed_key_outlives_another_edit(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let handle = window(cx);
+    let saved: Rc<RefCell<Option<state::Settings>>> = Rc::default();
+    cx.update_window(handle, |_, window, cx| {
+        let mut current = state::Settings::default();
+        current.agents[0].set_env_text("SOME_API_KEY=typed-now");
+        let saved = saved.clone();
+        open(current, Appearance::Auto, super::AGENTS_PAGE, window, cx, move |settings, _, _, _| *saved.borrow_mut() = Some(settings));
+        for id in ["agent-edit-0", "agent-save", "settings-save"] {
+            window.render_frame(cx);
+            window.click(id, cx);
+        }
+    })
+    .unwrap();
+    let saved = saved.borrow();
+    let agent = &saved.as_ref().unwrap().agents[0];
+    assert!(agent.secrets.contains("SOME_API_KEY"));
+    assert_eq!(agent.typed.get("SOME_API_KEY"), Some(&Some("typed-now".to_string())));
+}
+
 /// Integrations: Global's listed with Edit and Remove; one removed is
 /// gone on Save.
 #[gpui_kit::test]

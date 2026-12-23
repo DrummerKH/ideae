@@ -137,7 +137,7 @@ impl Adapter for Codex {
             }
         }
         args.push("-".into());
-        Some(OneShot { program, args, env: profile.env_vars(), answer: Answer::Printed })
+        Some(OneShot { program, args, env: profile.env_vars(), first: String::new(), answer: Answer::Printed })
     }
 }
 

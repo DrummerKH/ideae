@@ -7,11 +7,11 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use super::thread::{Op, Thread};
+use super::thread::{Op, Picture, Thread};
 
 /// Bumped when the messages change: a window meeting a host of another
 /// version starts a new one, which takes the session over.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 7;
 
 /// What the host is to run.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -32,11 +32,22 @@ pub struct HostSpec {
     pub options: Vec<(String, String)>,
     /// Who answers permission questions ([`super::policy::Policy`]'s id).
     pub policy: String,
+    /// What you always allow in this project ([`super::policy::always_for`]).
+    #[serde(default)]
+    pub always: Vec<String>,
+    /// Auto asks the agent's model about what its rules do not know, and
+    /// waits this many seconds for it; 0: you are asked.
+    #[serde(default)]
+    pub judge_secs: u64,
     /// ideae's MCP server for the agent, scoped to its worktree: the
     /// program, its arguments and variables.
     pub mcp: Option<(String, Vec<String>, Vec<(String, String)>)>,
     /// A question left unanswered this many seconds is declined; 0: it waits.
     pub unanswered_secs: u64,
+    /// The same of a question on Auto while its judge looks at commands; 0:
+    /// as `unanswered_secs`.
+    #[serde(default)]
+    pub auto_unanswered_secs: u64,
     /// The agent's name, for a desktop notification while no window is
     /// there to ask in; None: none (tests, notifications off).
     pub notify_as: Option<String>,
@@ -51,6 +62,19 @@ pub struct HostSpec {
     /// to `journal` when that has none ([`super::carry_journal`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub journal_before: Option<PathBuf>,
+    /// Asked a question beside the task's agent: it changes files only when
+    /// you say so, whoever else answers its questions.
+    pub aside: bool,
+    /// Of `env`, the keys to its model: the commands it runs through the
+    /// host are not given them.
+    pub keys: Vec<String>,
+    /// ideae's own agent, and whom it asks: no command is run for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own: Option<crate::own::Connection>,
+    /// `options` were chosen for this very chat just now: they hold over
+    /// what was chosen in it before.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub anew: bool,
 }
 
 /// Window to host.
@@ -71,6 +95,8 @@ pub enum ToHost {
     Cancel,
     /// An answer to a permission question; None declines it.
     Answer { request: u64, option: Option<String> },
+    /// A permission question waits for you, however long.
+    Wait { request: u64 },
     Choose { id: String, value: String },
     /// Sign in by a method the agent runs itself.
     Authenticate { method: String },
@@ -79,6 +105,26 @@ pub enum ToHost {
     Buffer { request: u64, text: Option<String> },
     /// Drop prompts queued while the agent worked.
     Unqueue,
+    /// The queued prompt at `at` goes now, before the others: a turn at
+    /// work is stopped for it.
+    SendNow { at: usize },
+    /// The queued prompt at `at` is told to the agent in the midst of its
+    /// turn, where it takes that ([`Thread::steers`]).
+    Tell { at: usize },
+    /// Entry `ix` (a prompt of yours) and all after it taken out, of the
+    /// agent's memory too, and this prompt sent in its place; `files_back`:
+    /// the files first put back as they were before it.
+    Instead {
+        ix: usize,
+        text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files: Vec<PathBuf>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        images: Vec<Image>,
+        files_back: bool,
+    },
+    /// Prompts held go on, one by one.
+    Unhold,
     /// The daemon: the last window went (a question then notifies).
     Detached,
     /// Take back one queued prompt (to change it): dropped from the queue.
@@ -92,6 +138,14 @@ pub enum ToHost {
     Restore { ix: usize },
     /// Who answers permission questions from now on.
     Policy { policy: String },
+    /// What you always allow, whether the judge is asked and how long a
+    /// question on Auto waits, from now on.
+    Rules {
+        always: Vec<String>,
+        judge_secs: u64,
+        #[serde(default)]
+        auto_unanswered_secs: u64,
+    },
     /// End the agent and the host.
     Stop,
 }
@@ -100,8 +154,17 @@ pub enum ToHost {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Image {
     pub mime: String,
-    /// Base64.
+    /// Base64; empty for one the host keeps already.
     pub data: String,
+    /// Where the host keeps it: a picture sent again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+}
+
+impl Image {
+    pub fn kept(picture: &Picture) -> Image {
+        Image { mime: picture.mime.clone(), data: String::new(), path: Some(picture.path.clone()) }
+    }
 }
 
 impl ToHost {

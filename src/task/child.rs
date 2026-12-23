@@ -18,13 +18,15 @@ pub struct ChildView {
     /// The worktree of the task it is shown in.
     root: PathBuf,
     task: WeakEntity<TaskView>,
+    /// Its row is put away: its tab goes too, once it is not looked at.
+    over: bool,
     _reading: Task<()>,
 }
 
 impl ChildView {
     fn new(row: ChildRow, root: PathBuf, task: WeakEntity<TaskView>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let chat = cx.new(|cx| chat::ChatView::reader(format!("child-{}", row.child.id), root.clone(), task.clone(), window, cx));
-        let mut this = ChildView { row, chat, model: None, hidden_thinking: false, root, task, _reading: Task::ready(()) };
+        let mut this = ChildView { row, chat, model: None, hidden_thinking: false, root, task, over: false, _reading: Task::ready(()) };
         this.read(cx);
         this
     }
@@ -44,6 +46,7 @@ impl ChildView {
             row.context = self.row.context;
         }
         self.row = row;
+        self.over = false;
         if moved {
             self.chat.update(cx, |c, cx| c.read(vec![crate::acp::thread::Op::Reset { thread: Box::default() }], cx));
             self.read(cx);
@@ -192,6 +195,24 @@ impl TaskView {
         let (root, task) = (self.root.clone(), cx.weak_entity());
         let view = cx.new(|cx| ChildView::new(row, root, task, window, cx));
         self.place_tab(TabItem::new(label, TabKind::Child(view)), OpenAs::Kept, window, cx);
+    }
+
+    /// You went on: the tabs of subagents no longer among `rows` go as
+    /// their rows did, one in front when you leave it.
+    pub fn put_away_children(&mut self, rows: &[String], window: &mut Window, cx: &mut Context<Self>) {
+        for tab in &self.tabs {
+            if let TabKind::Child(view) = &tab.kind {
+                view.update(cx, |v, _| v.over = !rows.contains(&v.row.child.id));
+            }
+        }
+        self.close_children_over(window, cx);
+    }
+
+    pub(super) fn close_children_over(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let over = |t: &TaskView, cx: &App| t.tabs.iter().position(|tab| matches!(&tab.kind, TabKind::Child(view) if view.read(cx).over) && !t.is_shown(tab.id));
+        while let Some(ix) = over(self, cx) {
+            self.remove_tab(ix, window, cx);
+        }
     }
 
     /// How many entries the first subagent tab shows, for the tests.

@@ -4215,15 +4215,18 @@ name = "ideae-core"
 version = "0.1.0"
 dependencies = [
  "async-channel",
+ "base64 0.22.1",
  "cn-pty",
  "ctor",
  "hmac 0.12.1",
  "libc",
  "notify 8.2.2",
  "reflink-copy",
+ "rustls",
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "ureq",
 ]
 
 [[package]]
