@@ -942,6 +942,15 @@ itself closes when the next one starts.
 
 - Changes with stage, unstage and discard, single hunks reverted or staged;
   commit, push, a pull request (`gh`), the branch against its base.
+- Each changed file is in the Changes panel once, with a box before it (Space on
+  the keyboard's row): ticked, it goes into the commit; a dash, only a part of it
+  does, which its tooltip counts, and Take whole over the message takes the rest.
+  A folder, a heading and the panel's title have one for all under them. With
+  none ticked, Commit takes everything. The boxes are git's index: what an agent
+  or a terminal stages is ticked here. A file ticked here goes as it is when the
+  commit is made, changed since or not; one staged elsewhere and changed since
+  has a dash. The panel's ⋯ (or Settings) has staged and not staged as two lists
+  instead, a file staged in part in both, marked ◐, each with its own lines.
 - Review comments on lines of the diff go to the agent together (Send to
   agent) and stay, marked sent. When its turn ends each is looked for in its
   file: its code gone or changed, it says "changed: look again"; still there

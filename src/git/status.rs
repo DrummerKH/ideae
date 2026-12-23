@@ -1,6 +1,7 @@
 //! The repository read for a task's refresh: its status, branch, changed files and their patches; a plain folder, a repository made.
 
 use super::*;
+use std::collections::HashMap;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct BranchInfo {
@@ -114,6 +115,8 @@ pub fn move_to_task(root: &Path, off: &OffDefault, branch: &str, copy_env: bool)
 /// its upstream, each changed file's state, the untracked files.
 #[derive(Default)]
 pub(super) struct Status {
+    /// How many are staged as renamed: each has two states, the name before a deletion of its own.
+    pub(super) renamed: usize,
     pub(super) info: BranchInfo,
     /// The commit HEAD is at.
     pub(super) oid: String,
@@ -164,7 +167,10 @@ pub(super) fn parse_status(out: &str) -> Status {
             if path.ends_with('/') {
                 continue;
             }
-            status.states.insert(path.to_string(), FileState { staged: false, unstaged: true, change: Change::Untracked });
+            // Staged as deleted, and there again: both.
+            let staged = status.states.contains_key(path);
+            let change = if staged { Change::Modified } else { Change::Untracked };
+            status.states.insert(path.to_string(), FileState { staged, unstaged: true, change });
             status.untracked.push(path.to_string());
         } else if let Some(path) = entry.strip_prefix("! ") {
             status.ignored.push(path.to_string());
@@ -173,7 +179,14 @@ pub(super) fn parse_status(out: &str) -> Status {
                 Some(b'1') => 8,
                 Some(b'2') => {
                     // The original path of a rename or copy.
-                    status.changed.extend(entries.next().map(str::to_string));
+                    if let Some(from) = entries.next() {
+                        // Its deletion is staged with the new name: told as a file of its own where the two are no longer alike.
+                        if entry.split(' ').nth(1).is_some_and(|xy| xy.starts_with('R')) {
+                            status.states.insert(from.to_string(), FileState { staged: true, unstaged: false, change: Change::Deleted });
+                            status.renamed += 1;
+                        }
+                        status.changed.push(from.to_string());
+                    }
                     9
                 }
                 Some(b'u') => 10,
@@ -416,6 +429,60 @@ pub struct Patches {
     pub branch: String,
     /// What is staged; asked for only when something is.
     pub staged: String,
+    /// The files staged in part, changed again since: what of each is staged and what is not.
+    pub partly: HashMap<String, Partly>,
+}
+
+/// Lines added and removed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Lines {
+    pub added: usize,
+    pub removed: usize,
+}
+
+/// A file staged in part: its lines in the index against HEAD, and in the worktree against the index.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Partly {
+    pub staged: Lines,
+    pub unstaged: Lines,
+}
+
+/// Asked of git only when a file is staged in part: of any other, the whole diff's counts are its section's.
+fn partly_staged(root: &Path, states: &HashMap<String, FileState>) -> HashMap<String, Partly> {
+    let paths: Vec<&str> = states.iter().filter(|(_, state)| state.staged && state.unstaged && state.change != Change::Conflict).map(|(path, _)| path.as_str()).collect();
+    if paths.is_empty() {
+        return HashMap::new();
+    }
+    // The index whole: a renamed file is told as one only beside the name it had.
+    let staged = numstat(root, &["--cached"], &[]);
+    let unstaged = numstat(root, &[], if paths.len() > NAMED_PATHS { &[] } else { &paths });
+    let of = |lines: &HashMap<String, Lines>, path: &str| lines.get(path).copied().unwrap_or_default();
+    paths.into_iter().map(|path| (path.to_string(), Partly { staged: of(&staged, path), unstaged: of(&unstaged, path) })).collect()
+}
+
+fn numstat(root: &Path, of: &[&str], paths: &[&str]) -> HashMap<String, Lines> {
+    let mut args = vec!["--literal-pathspecs", "diff", "--numstat", "-z", "--no-ext-diff", "--no-textconv", "--find-renames"];
+    if ignore_whitespace() {
+        args.extend(IGNORE_WHITESPACE_ARGS);
+    }
+    args.extend(of);
+    args.push("--");
+    args.extend(paths);
+    parse_numstat(&git(root, &args).unwrap_or_default())
+}
+
+/// "3\t1\tpath", or for a rename "3\t1\t", then the old path and the new as entries of their own.
+pub(super) fn parse_numstat(out: &str) -> HashMap<String, Lines> {
+    let mut found = HashMap::new();
+    let mut entries = out.split('\0');
+    while let Some(entry) = entries.next() {
+        let mut fields = entry.splitn(3, '\t');
+        let (Some(added), Some(removed), Some(path)) = (fields.next(), fields.next(), fields.next()) else { continue };
+        let path = if path.is_empty() { entries.nth(1).unwrap_or_default() } else { path };
+        // A binary file has "-" for both.
+        found.insert(path.to_string(), Lines { added: added.parse().unwrap_or(0), removed: removed.parse().unwrap_or(0) });
+    }
+    found
 }
 
 /// Entries of a folder without git that are listed and watched: one opened
@@ -550,7 +617,7 @@ pub fn refresh(root: &Path, picked: Option<String>, light: bool, known: &mut Kno
     if failed && known.git_dir.is_none() {
         return refresh_plain_folder(root, known);
     }
-    let Status { mut info, oid, states, untracked, changed, mut ignored } = parse_status(&raw);
+    let Status { mut info, oid, states, untracked, changed, mut ignored, renamed } = parse_status(&raw);
     info.oid = oid.clone();
     ignored.retain(|path| !is_junk(path));
 
@@ -668,7 +735,7 @@ pub fn refresh(root: &Path, picked: Option<String>, light: bool, known: &mut Kno
         }
         // Out of view and changed since: counted, the patches made when it is looked at.
         let light = (known.patches != Some(made_of)).then(|| {
-            let tracked = states.values().filter(|state| state.change != Change::Untracked).count();
+            let tracked = states.values().filter(|state| state.change != Change::Untracked).count().saturating_sub(renamed);
             let touched = base.as_ref().zip(history.fork.as_ref()).map(|(_, fork)| {
                 let mut touched: std::collections::BTreeSet<String> = if *fork == oid {
                     Default::default()
@@ -709,7 +776,8 @@ pub fn refresh(root: &Path, picked: Option<String>, light: bool, known: &mut Kno
         info.pull_conflicts = known.pull.1.clone();
     }
     let staged = if states.values().any(|state| state.staged) { git(root, &[&["diff", "--cached"][..], &diff_args()].concat()).unwrap_or_default() } else { String::new() };
-    Refreshed { files, ignored, watch, info, states, base, patches: Some(Patches { working, branch, staged }), stashes, failed, light: None, made_of }
+    let partly = partly_staged(root, &states);
+    Refreshed { files, ignored, watch, info, states, base, patches: Some(Patches { working, branch, staged, partly }), stashes, failed, light: None, made_of }
 }
 
 /// The most changed files `git diff` is told by name. More, and naming

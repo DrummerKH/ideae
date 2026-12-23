@@ -434,6 +434,9 @@ impl TaskView {
     /// The steps done made commits of their own, at your word: the files
     /// they would add told first.
     pub fn commit_steps_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.job.tick_runs {
+            return self.after_ticks(Self::commit_steps_now);
+        }
         if self.job.busy.is_some() || self.steps.done.is_empty() {
             return;
         }

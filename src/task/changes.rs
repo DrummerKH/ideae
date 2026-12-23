@@ -1209,7 +1209,7 @@ impl ChangesView {
         if !revert && self.scope != DiffScope::Uncommitted || self.scope.of_then() {
             return;
         }
-        let staged = self.staged.contains(&staged_key(&hunk.path, &hunk.changes));
+        let staged = self.staged.contains(&staged_key(&hunk.path, &hunk.changes)) || self.task.upgrade().is_some_and(|task| task.read(cx).ticked(&hunk.path));
         let task = self.task.clone();
         window.defer(cx, move |window, cx| {
             let _ = task.update(cx, |t, cx| match revert {
@@ -1432,7 +1432,10 @@ impl Render for ChangesView {
                                 // A step's changes are of then: none is reverted or staged from here.
                                 let then = self.scope.of_then();
                                 let (hunks, hunks_of, task, in_index) = (if then { Rc::default() } else { self.hunks.clone() }, if then { Rc::default() } else { self.hunks_of.clone() }, self.task.clone(), self.staged.clone());
-                                move |file, original, modified, _, _| hunk_actions(file, original, modified, &hunks, &hunks_of, &task, &in_index, staging)
+                                move |file, original, modified, _, cx| {
+                                    let ticked = task.upgrade().is_some_and(|task| task.read(cx).ticked(file.path()));
+                                    hunk_actions(file, original, modified, &hunks, &hunks_of, &task, &in_index, ticked, staging)
+                                }
                             })
                             .on_line_click({
                                 let (root, task) = (self.root.clone(), self.task.clone());
@@ -1494,6 +1497,8 @@ fn hunk_actions(
     hunks_of: &HashMap<String, Vec<usize>>,
     task: &WeakEntity<TaskView>,
     in_index: &Rc<HashSet<u64>>,
+    // All of the file goes into the commit, what came after it was staged too.
+    ticked: bool,
     staging: bool,
 ) -> Option<AnyElement> {
     use gpui_kit::component::menu::PopupMenuItem;
@@ -1507,7 +1512,7 @@ fn hunk_actions(
         })
         .collect();
     let &first = inside.first()?;
-    let is_staged = |h: &git::Hunk| in_index.contains(&staged_key(&h.path, &h.changes));
+    let is_staged = |h: &git::Hunk| ticked || in_index.contains(&staged_key(&h.path, &h.changes));
     const REVERT_TIP: &str = "Take this change back; the rest of the file stays (Undo follows)";
     let mut row = h_flex().flex_none().gap_0p5();
     if inside.len() == 1 {
@@ -1547,7 +1552,7 @@ fn hunk_actions(
         row = row.child(Button::new(("hunk-stage", first)).xsmall().ghost().label("Stage ▾").tooltip("Stage or unstage one of the changes here alone").dropdown_menu(move |mut menu, _, _| {
             for &i in &inside {
                 let (hunk, task) = (stage_hunks[i].clone(), stage_task.clone());
-                let staged = in_index.contains(&staged_key(&hunk.path, &hunk.changes));
+                let staged = ticked || in_index.contains(&staged_key(&hunk.path, &hunk.changes));
                 let label = format!("{} {}", if staged { "Unstage" } else { "Stage" }, named(&hunk).to_lowercase());
                 menu = menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
                     let _ = task.update(cx, |t, cx| t.stage_hunk(hunk.clone(), !staged, window, cx));
@@ -1698,4 +1703,6 @@ pub(super) struct Viewed {
     pub(super) folded_viewed: HashMap<String, Option<u64>>,
     /// Folders folded in the Changes tree, as "staged:dir" / "changes:dir".
     pub(super) folded_changes: HashSet<String>,
+    /// Files ticked whole for the next commit: changed after, they are staged again when it is made.
+    pub(super) ticked: BTreeSet<String>,
 }

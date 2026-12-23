@@ -784,6 +784,14 @@ fn pages(
                 })
                 .item(switch(
                     draft,
+                    "changes_staged_lists",
+                    "Staged and not staged apart",
+                    "The Changes panel has two lists, as git's index does, and a file staged in part is in both. Off, each file is there once, with a box for whether it goes into the commit.",
+                    |s| s.changes_staged_lists,
+                    |s, v| s.changes_staged_lists = v,
+                ))
+                .item(switch(
+                    draft,
                     "diff_unified",
                     "Unified diff",
                     "The Changes tab opens with old and new lines one above the other instead of side by side.",

@@ -390,6 +390,10 @@ with_defaults! {
         /// Changed files as a list of paths, not a tree of folders: in the
         /// Changes panel and beside a diff.
         pub changes_flat: bool = false,
+        /// The Changes panel has what is staged and what is not as two lists, a file staged in part in both; else one
+        /// list, a box before each file for whether it goes into the commit.
+        #[serde(default)]
+        pub changes_staged_lists: bool = false,
         /// Tests apart: in the changed files' list (and so in a diff) the tests'
         /// after all the rest, under a heading of their own.
         #[serde(default)]
@@ -969,6 +973,9 @@ pub struct TaskSession {
     pub viewed: std::collections::BTreeMap<String, u64>,
     /// Those marked viewed in the branch's diff (Changes → Branch), apart.
     pub branch_viewed: std::collections::BTreeMap<String, u64>,
+    /// Changed files ticked whole for the next commit: as they are then, not as they were staged.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub ticked: std::collections::BTreeSet<String>,
     /// Bookmarked lines (0-based) by file, relative to the worktree.
     pub bookmarks: std::collections::BTreeMap<String, Vec<u32>>,
     /// The branch Changes → Branch is compared with, when one was picked.

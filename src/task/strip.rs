@@ -424,7 +424,7 @@ impl TaskView {
                 }))
                 .into_any_element()
         };
-        let settings = crate::state::with_settings(|s| (s.changes_flat, s.tree_follows, s.structure_public, s.structure_no_fields, s.structure_sorted, (s.changes_tests_apart, s.changes_translations_apart)));
+        let settings = crate::state::with_settings(|s| (s.changes_flat, s.tree_follows, s.structure_public, s.structure_no_fields, s.structure_sorted, (s.changes_tests_apart, s.changes_translations_apart), s.changes_staged_lists));
         match pane {
             // With files in one state only, the one button for all of them is here, not on a line of its own.
             RightPane::Changes => {
@@ -441,7 +441,7 @@ impl TaskView {
                 // The ⋯ of the list, as the sidebar has: how it is shown. There with no changes too,
                 // so it is set before they come.
                 let as_tree = !settings.0;
-                let (tests_apart, translations_apart) = settings.5;
+                let ((tests_apart, translations_apart), staged_lists) = (settings.5, settings.6);
                 let task = cx.weak_entity();
                 let view = Button::new("changes-view")
                     .xsmall()
@@ -480,10 +480,14 @@ impl TaskView {
                             })
                         };
                         menu.item(switch(as_tree, "As a tree of folders, here and beside a diff", |s, on| s.changes_flat = !on))
+                            .item(switch(staged_lists, "Staged and not staged as two lists", |s, on| s.changes_staged_lists = on))
                             .item(switch(tests_apart, "Tests apart, at the end", |s, on| s.changes_tests_apart = on))
                             .item(switch(translations_apart, "Translations apart, at the end", |s, on| s.changes_translations_apart = on))
                     })
                     .into_any_element();
+                if !self.two_lists() {
+                    return vec![view];
+                }
                 match (staged, unstaged) {
                     (0, 1..) => vec![view, all(true, cx)],
                     (1.., 0) => vec![view, all(false, cx)],
@@ -566,10 +570,12 @@ impl TaskView {
             }
             _ => pane.name().to_uppercase(),
         };
+        // Over the boxes of its files, in their column.
+        let all = (pane == RightPane::Changes && !self.two_lists()).then(|| self.render_tick_all(cx)).flatten();
         let title = h_flex()
             .flex_none()
             .h(px(26.))
-            .pl_3()
+            .map(|title| if all.is_some() { title } else { title.pl_3() })
             .pr_1()
             .gap_1()
             // The ground of the tab bar: a panel's title is told from what the panel above ends with.
@@ -578,6 +584,7 @@ impl TaskView {
             .border_color(cx.theme().border)
             .text_xs()
             .text_color(cx.theme().muted_foreground)
+            .children(all)
             .child(div().flex_1().min_w_0().truncate().child(name))
             // No × of its own: its mark in the strip hides it, and one over the task goes as the pointer leaves.
             .children(self.panel_tools(pane, cx));

@@ -1807,6 +1807,11 @@ impl TaskView {
                 }
                 return;
             }
+            "space" if len > 0 && self.keyed == RightPane::Changes && !self.two_lists() => {
+                let path = self.diffs.files[self.side_selected.min(len - 1)].path.to_string();
+                let stage = self.tick_of(&path) != Tick::Whole;
+                self.tick(vec![path], stage, window, cx);
+            }
             "f4" if len > 0 && self.keyed == RightPane::Changes => {
                 let file = &self.diffs.files[self.side_selected.min(len - 1)];
                 if !matches!(file.status, DiffFileStatus::Deleted) {
@@ -2068,6 +2073,10 @@ mod typed_tests;
 #[cfg(all(test, unix))]
 #[path = "tests/viewed.rs"]
 mod viewed_tests;
+
+#[cfg(all(test, unix))]
+#[path = "tests/ticks.rs"]
+mod ticks_tests;
 
 #[cfg(test)]
 #[path = "tests/slashed.rs"]

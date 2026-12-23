@@ -91,6 +91,7 @@ impl TaskView {
             review: self.changes.read(cx).review.clone(),
             viewed: self.seen.viewed.clone(),
             branch_viewed: self.seen.branch_viewed.clone(),
+            ticked: self.seen.ticked.clone(),
             bookmarks: self.all_bookmarks(cx),
             base: self.picked_base(),
             kept: self.kept.clone(),
@@ -226,6 +227,7 @@ impl TaskView {
         self.files_tree.expanded = session.expanded.iter().map(|e| SharedString::from(e.clone())).collect();
         self.seen.viewed = session.viewed.clone();
         self.seen.branch_viewed = session.branch_viewed.clone();
+        self.seen.ticked = session.ticked.clone();
         if let Some(base) = session.base.clone() {
             self.restore_base(base, cx);
         }
