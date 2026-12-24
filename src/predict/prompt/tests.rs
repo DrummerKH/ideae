@@ -27,6 +27,31 @@ fn every_place_of_a_text_in_many_scripts() {
 }
 
 #[test]
+fn a_long_paste_at_the_end_is_past_the_text_before_it() {
+    let was = "select 1;\n".repeat(20);
+    let text = was.clone() + &"select 2;\n".repeat(40);
+    let rope = Rope::from(text.as_str());
+    let before = seen(&was, Vec::new());
+    for format in [Format::Sweep, Format::Zeta] {
+        for cursor in text.match_indices('\n').map(|(at, _)| at).chain([text.len()]) {
+            let prompt = build(&Ask { format, path: "a.sql", root: "r", text: &rope, cursor, seen: &before, with_context: true });
+            assert!(prompt.region.contains(&cursor) || prompt.region.end == cursor);
+        }
+    }
+    let prompt = build(&Ask { format: Format::Sweep, path: "a.sql", root: "r", text: &rope, cursor: text.len(), seen: &before, with_context: false });
+    assert!(prompt.text.starts_with("<|file_sep|>original/a.sql\n\n<|file_sep|>current/a.sql\nselect 2;"), "{}", prompt.text);
+}
+
+#[test]
+fn an_answer_below_the_cursor_is_an_edit_elsewhere() {
+    let text = "a\nb\nc\nd\n";
+    let rope = Rope::from(text);
+    let p = prediction(&rope, 0, answer(4..8, "c\nx\n".into())).unwrap();
+    assert!(p.ghost.is_none());
+    assert_eq!(p.edits, [(6..7, "x".to_string())]);
+}
+
+#[test]
 fn edits_a_second_apart_are_separate_changes() {
     let path: Arc<str> = "src/a.rs".into();
     let mut tracker = Tracker::default();
