@@ -913,12 +913,15 @@ impl Workspace {
 
     /// A project's paused tasks under one line, folded till it is clicked,
     /// the latest first. A click on one goes on with it, back in the list.
-    pub(super) fn render_paused(&self, mut list: Stateful<Div>, pi: usize, mut paused: Vec<usize>, by_kind: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+    pub(super) fn render_paused(&self, mut list: Stateful<Div>, pi: usize, paused: Vec<usize>, by_kind: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         if paused.is_empty() {
             return list;
         }
         let p = &self.projects[pi];
         let open = self.sidebar.open_paused.contains(&p.path);
+        // As in the list, a task its agent started is under that one and not counted apart.
+        let here: std::collections::HashSet<&std::path::Path> = paused.iter().map(|&ti| p.tasks[ti].path.as_path()).collect();
+        let (started, mut paused): (Vec<usize>, Vec<usize>) = paused.iter().partition(|&&ti| p.tasks[ti].spawned_by.as_deref().is_some_and(|by| here.contains(by)));
         paused.sort_by_key(|&ti| std::cmp::Reverse(p.tasks[ti].last_active));
         let fold = p.path.clone();
         list = list.child(
@@ -945,7 +948,7 @@ impl Workspace {
                 })),
         );
         if open {
-            for ti in paused {
+            for ti in paused.into_iter().flat_map(|ti| std::iter::once(ti).chain(started.iter().copied().filter(move |&s| p.tasks[s].spawned_by.as_deref() == Some(p.tasks[ti].path.as_path())))) {
                 list = list.child(self.render_task(pi, ti, Place::Paused, cx));
                 // Grouped, they are under Questions.
                 if !by_kind {
@@ -1186,7 +1189,8 @@ impl Workspace {
             details.push(format!("+{} −{}", info.additions, info.deletions));
         }
         // Started by another task's agent: whose, where it is not listed under that task; of another project, always.
-        match t.spawned_by.as_ref().and_then(|by| self.find(by)) {
+        let by = t.spawned_by.as_ref().and_then(|by| self.find(by));
+        match by {
             Some((bi, bt)) if bi != pi => details.push(format!("← {}: {}", self.projects[bi].name, self.projects[bi].tasks[bt].label())),
             Some((bi, bt)) if in_active => details.push(format!("↳ by {}", self.projects[bi].tasks[bt].label())),
             _ => {}
@@ -1270,7 +1274,9 @@ impl Workspace {
         // Its kind's mark before its title (Classic: a review's alone, a task is the most of the list); the main
         // checkout its house; a variant or an agent's worktree none.
         let kind = (!t.main && !listed && t.live.side.is_none() && (cards || t.review)).then_some(if t.review { Kind::Review } else { Kind::Task });
-        let indented = listed || ((t.live.side.is_some() || t.spawned_by.is_some()) && place == Place::List);
+        let indented = listed
+            || ((t.live.side.is_some() || t.spawned_by.is_some()) && place == Place::List)
+            || (place == Place::Paused && by.is_some_and(|(bi, bt)| bi == pi && self.shows(bi, bt)));
         // Air: a question's or a kept tab's row in front, this one is lit only as its parent, without the bar.
         let parent_front = cards && in_view && !is_active;
         let stripe = if in_view {

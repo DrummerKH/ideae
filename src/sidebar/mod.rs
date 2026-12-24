@@ -548,17 +548,16 @@ impl Workspace {
             // The main checkout, then the rest in their order: as made, or as dragged.
             tasks.sort_by_key(|&ti| !p.tasks[ti].main);
             // Paused, they wait folded under the project's Paused line; a search finds them in
-            // the list. Not one a row is under (an agent's worktree, a task its agent started),
-            // nor one under a row: they stay together.
+            // the list. A task and those its agent started stay together: under the Paused line
+            // once all of them wait there, in the list till then. Not one an agent's worktree is under.
             let rows: std::collections::HashSet<&std::path::Path> = tasks.iter().map(|&ti| p.tasks[ti].path.as_path()).collect();
             let started_here = |ti: usize| p.tasks[ti].spawned_by.as_deref().filter(|by| rows.contains(by));
-            let under: std::collections::HashSet<&std::path::Path> = sides
-                .iter()
-                .filter_map(|&s| p.tasks[s].live.side.as_ref().and_then(|s| s.parent.as_deref()))
-                .chain(tasks.iter().filter_map(|&ti| started_here(ti)))
-                .collect();
+            let with = |ti: usize| started_here(ti).unwrap_or(p.tasks[ti].path.as_path());
+            let sided: std::collections::HashSet<&std::path::Path> = sides.iter().filter_map(|&s| p.tasks[s].live.side.as_ref().and_then(|s| s.parent.as_deref())).collect();
+            let stay: std::collections::HashSet<&std::path::Path> =
+                tasks.iter().filter(|&&ti| !self.waits_paused(pi, ti) || sided.contains(p.tasks[ti].path.as_path())).map(|&ti| with(ti)).collect();
             let (paused, tasks): (Vec<usize>, Vec<usize>) = if query.is_empty() {
-                tasks.iter().copied().partition(|&ti| self.waits_paused(pi, ti) && !under.contains(p.tasks[ti].path.as_path()) && started_here(ti).is_none())
+                tasks.iter().copied().partition(|&ti| !stay.contains(with(ti)))
             } else {
                 (Vec::new(), tasks)
             };

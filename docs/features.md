@@ -287,9 +287,11 @@ list to its project's **Paused** line, folded under the project's tasks with
 the one last worked in first, and a click there starts it again, its agent
 going on with its conversation, back in its place in the list (the main
 checkout's Pause takes it out of the list, as before). A variant, a task
-back from deferred, one an agent's worktree or a task its agent started is
-under, one an agent started and one whose question answered unread stay in
-the list. The list keeps the order tasks were made in, or dragged to; a star
+back from deferred, one an agent's worktree is under and one whose question
+answered unread stay in the list. A task and those its agent started stay
+together: they go under the Paused line, the started ones under it there too,
+only when all of them would. The list keeps the order tasks were made in, or
+dragged to; a star
 does not move one up, it marks it ★ and lists it under Starred too. The fold
 button over the list folds the projects where nothing is at work (an agent
 working or asking, a task being made, the one in view) and closes the Paused

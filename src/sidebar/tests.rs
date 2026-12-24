@@ -244,11 +244,15 @@ fn paused_tasks_wait_folded_latest_first(cx: &mut gpui_kit::TestAppContext) {
         },
         ..Default::default()
     };
-    let mut tasks = vec![task(0, 10, false), task(1, 30, false), task(2, 20, true), task(3, 5, false), task(4, 5, false), task(5, 5, false)];
-    // Paused all the same, these stay in the list: one whose question has answered unread,
-    // one a task its agent started is under, and that task.
-    tasks[3].questions = vec![crate::state::QuestionState { id: 1, title: "Why?".into(), unread: true, ..Default::default() }];
+    let mut tasks = vec![task(0, 10, false), task(1, 30, false), task(2, 20, true), task(3, 5, false), task(4, 5, false), task(5, 5, false), task(6, 25, false), task(7, 1, false)];
+    let unread = |title: &str| vec![crate::state::QuestionState { id: 1, title: title.into(), unread: true, ..Default::default() }];
+    // Paused all the same, these stay in the list: one whose question has answered unread, and a task
+    // with one its agent started that waits so. A task and the one its agent started, both waiting, go
+    // under the Paused line together.
+    tasks[3].questions = unread("Why?");
     tasks[5].spawned_by = Some(tasks[4].path.clone());
+    tasks[5].questions = unread("How?");
+    tasks[7].spawned_by = Some(tasks[6].path.clone());
     let saved = State { projects: vec![ProjectState { path: dir.join("repo"), tasks, ..Default::default() }], ..Default::default() };
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("state.json"), serde_json::to_string(&saved).unwrap()).unwrap();
@@ -258,7 +262,7 @@ fn paused_tasks_wait_folded_latest_first(cx: &mut gpui_kit::TestAppContext) {
         crate::theme::init(cx);
     });
     let (handle, workspace) = crate::testing::open_window(cx, |cx| {
-        let bounds = Bounds { origin: Point::default(), size: size(px(1000.), px(600.)) };
+        let bounds = Bounds { origin: Point::default(), size: size(px(1000.), px(800.)) };
         let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
         gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(Vec::new(), Some(None), None, window, cx)))
     });
@@ -269,10 +273,12 @@ fn paused_tasks_wait_folded_latest_first(cx: &mut gpui_kit::TestAppContext) {
         assert!(window.try_find(paused.clone()).is_some(), "the Paused line");
         assert!(window.try_find(row(0)).is_none(), "folded, no paused task in the list");
         assert!([3, 4, 5].into_iter().all(|i| window.try_find(row(i)).is_some()), "an answer unread, a task and the one its agent started stay");
+        assert!([6, 7].into_iter().all(|i| window.try_find(row(i)).is_none()), "a task and the one its agent started, both waiting, are folded together");
         window.click(paused.clone(), cx);
         window.render_frame(cx);
         let y = |i: usize| window.find(row(i)).bounds().origin.y;
         assert!(y(1) < y(2) && y(2) < y(0), "the latest first, the starred one too: {:?}", (y(0), y(1), y(2)));
+        assert!(y(1) < y(6) && y(6) < y(7) && y(7) < y(2), "the one its agent started under it, older as it is: {:?}", (y(6), y(7)));
         // The sidebar's size, as Ctrl+wheel over it sets it: the rows grow with their text.
         let height = window.find(row(0)).bounds().size.height;
         crate::zoom::set(crate::zoom::Kind::Sidebar, Some(crate::zoom::SIDEBAR * 2.), cx);
