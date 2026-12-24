@@ -94,29 +94,6 @@ impl Workspace {
                         .child(text),
                 )
             })
-            // Findings of Insights since its tab was last opened: a number, no color.
-            .when(new_insights > 0, |s| {
-                s.child(
-                    h_flex()
-                        .id(SharedString::from(format!("project-insights-{pi}")))
-                        .test_support()
-                        .flex_none()
-                        .gap_0p5()
-                        .text_xs()
-                        .text_color(muted)
-                        .child(svg().path("side-icons/lightbulb.svg").size(spx(12.)).text_color(muted))
-                        .child(new_insights.to_string())
-                        .tooltip(move |window, cx| {
-                            let text = if new_insights == 1 { "1 new finding in Insights".to_string() } else { format!("{new_insights} new findings in Insights") };
-                            gpui_kit::component::tooltip::Tooltip::new(text).build(window, cx)
-                        })
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.insights(pi, window, cx);
-                        })),
-                )
-            })
             // Folded, what is inside it at the right edge; that it opens, the pointer tells.
             .when(p.collapsed, |s| {
                 s.when(questions > 0, |s| s.child(div().text_xs().child(format!("? {questions}")))).when(running > 0, |s| s.child(div().text_xs().when(!cards, |d| d.pr_2()).child(format!("{running} running"))))
@@ -135,6 +112,30 @@ impl Workspace {
                             .map(|b| if cards { b.top_1().bottom_1().rounded(px(AIR_RADIUS - 1.)).bg(crate::theme::air_head(cx)) } else { b.top_0().bottom_0().bg(project_head_ground(cx)) })
                     })
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    // Findings of Insights since its tab was last opened: a number, no color, under the pointer as the buttons.
+                    .when(new_insights > 0, |s| {
+                        s.child(
+                            h_flex()
+                                .id(SharedString::from(format!("project-insights-{pi}")))
+                                .test_support()
+                                .flex_none()
+                                .gap_0p5()
+                                .text_xs()
+                                .text_color(muted)
+                                .opacity(0.)
+                                .group_hover(group.clone(), |s| s.opacity(1.))
+                                .child(svg().path("side-icons/lightbulb.svg").size(spx(12.)).text_color(muted))
+                                .child(new_insights.to_string())
+                                .tooltip(move |window, cx| {
+                                    let text = if new_insights == 1 { "1 new finding in Insights".to_string() } else { format!("{new_insights} new findings in Insights") };
+                                    gpui_kit::component::tooltip::Tooltip::new(text).build(window, cx)
+                                })
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.insights(pi, window, cx);
+                                })),
+                        )
+                    })
                     // The project's archived tasks: to find one and bring it back.
                     .child(
                         div().opacity(0.).when(!presenting, |s| s.group_hover(group.clone(), |s| s.opacity(1.))).child(
@@ -911,15 +912,47 @@ impl Workspace {
         t.paused() && !t.main && t.group.is_empty() && t.woke.is_none() && !self.coming_back(&t.path) && !t.questions.iter().any(|q| q.closed == 0 && q.unread)
     }
 
+    /// Whether the tasks its agent started stay together with it. The main checkout and a variant never
+    /// go under the Paused line: the ones they started would wait in the list for good.
+    fn holds_started(&self, pi: usize, ti: usize) -> bool {
+        let t = &self.projects[pi].tasks[ti];
+        !t.main && t.group.is_empty()
+    }
+
+    /// A project's tasks under its Paused line, for the list and the rail. A task and those its agent
+    /// started go there together, once all of them wait; not one an agent's worktree is listed under.
+    pub(super) fn under_paused(&self, pi: usize) -> std::collections::HashSet<usize> {
+        use std::{collections::HashSet, path::Path};
+        let p = &self.projects[pi];
+        let (sides, tasks): (Vec<usize>, Vec<usize>) = (0..p.tasks.len()).filter(|&ti| self.shows(pi, ti)).partition(|&ti| p.tasks[ti].live.side.is_some());
+        let show_sides = crate::state::with_settings(|s| s.show_side_worktrees);
+        let sided: HashSet<&Path> = sides.iter().filter(|_| show_sides).filter_map(|&s| p.tasks[s].live.side.as_ref()?.parent.as_deref()).collect();
+        let holding: HashSet<&Path> = tasks.iter().filter(|&&ti| self.holds_started(pi, ti)).map(|&ti| p.tasks[ti].path.as_path()).collect();
+        let with = |ti: usize| p.tasks[ti].spawned_by.as_deref().filter(|by| holding.contains(by)).unwrap_or(p.tasks[ti].path.as_path());
+        let stay: HashSet<&Path> = tasks.iter().filter(|&&ti| !self.waits_paused(pi, ti) || sided.contains(p.tasks[ti].path.as_path())).map(|&ti| with(ti)).collect();
+        tasks.iter().copied().filter(|&ti| !stay.contains(with(ti))).collect()
+    }
+
     /// A project's paused tasks under one line, folded till it is clicked,
     /// the latest first. A click on one goes on with it, back in the list.
-    pub(super) fn render_paused(&self, mut list: Stateful<Div>, pi: usize, mut paused: Vec<usize>, by_kind: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+    pub(super) fn render_paused(&self, mut list: Stateful<Div>, pi: usize, paused: Vec<usize>, by_kind: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         if paused.is_empty() {
             return list;
         }
         let p = &self.projects[pi];
         let open = self.sidebar.open_paused.contains(&p.path);
-        paused.sort_by_key(|&ti| std::cmp::Reverse(p.tasks[ti].last_active));
+        // As in the list, a task its agent started is under that one and not counted apart.
+        let here: std::collections::HashSet<&std::path::Path> = paused.iter().map(|&ti| p.tasks[ti].path.as_path()).collect();
+        let (started, mut paused): (Vec<usize>, Vec<usize>) = paused.iter().partition(|&&ti| p.tasks[ti].spawned_by.as_deref().is_some_and(|by| here.contains(by)));
+        // A task and those under it are as late as the latest of them.
+        let mut latest: std::collections::HashMap<&std::path::Path, u64> = std::collections::HashMap::new();
+        for &ti in &started {
+            if let Some(by) = p.tasks[ti].spawned_by.as_deref() {
+                let at = latest.entry(by).or_default();
+                *at = (*at).max(p.tasks[ti].last_active);
+            }
+        }
+        paused.sort_by_key(|&ti| std::cmp::Reverse(p.tasks[ti].last_active.max(latest.get(p.tasks[ti].path.as_path()).copied().unwrap_or(0))));
         let fold = p.path.clone();
         list = list.child(
             div()
@@ -945,7 +978,7 @@ impl Workspace {
                 })),
         );
         if open {
-            for ti in paused {
+            for ti in paused.into_iter().flat_map(|ti| std::iter::once(ti).chain(started.iter().copied().filter(move |&s| p.tasks[s].spawned_by.as_deref() == Some(p.tasks[ti].path.as_path())))) {
                 list = list.child(self.render_task(pi, ti, Place::Paused, cx));
                 // Grouped, they are under Questions.
                 if !by_kind {
@@ -1186,7 +1219,8 @@ impl Workspace {
             details.push(format!("+{} −{}", info.additions, info.deletions));
         }
         // Started by another task's agent: whose, where it is not listed under that task; of another project, always.
-        match t.spawned_by.as_ref().and_then(|by| self.find(by)) {
+        let by = t.spawned_by.as_ref().and_then(|by| self.find(by));
+        match by {
             Some((bi, bt)) if bi != pi => details.push(format!("← {}: {}", self.projects[bi].name, self.projects[bi].tasks[bt].label())),
             Some((bi, bt)) if in_active => details.push(format!("↳ by {}", self.projects[bi].tasks[bt].label())),
             _ => {}
@@ -1270,7 +1304,9 @@ impl Workspace {
         // Its kind's mark before its title (Classic: a review's alone, a task is the most of the list); the main
         // checkout its house; a variant or an agent's worktree none.
         let kind = (!t.main && !listed && t.live.side.is_none() && (cards || t.review)).then_some(if t.review { Kind::Review } else { Kind::Task });
-        let indented = listed || ((t.live.side.is_some() || t.spawned_by.is_some()) && place == Place::List);
+        let indented = listed
+            || ((t.live.side.is_some() || t.spawned_by.is_some()) && place == Place::List)
+            || (place == Place::Paused && by.is_some_and(|(bi, bt)| bi == pi && self.shows(bi, bt) && self.holds_started(bi, bt)));
         // Air: a question's or a kept tab's row in front, this one is lit only as its parent, without the bar.
         let parent_front = cards && in_view && !is_active;
         let stripe = if in_view {

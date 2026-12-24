@@ -202,6 +202,7 @@ impl Workspace {
             window_left: None,
             desk: Default::default(),
             told_unlisted: saved.told_unlisted,
+            #[cfg(target_os = "macos")]
             window_buttons_y: None,
             taps,
             groups: variants::Groups::new(window, cx),
