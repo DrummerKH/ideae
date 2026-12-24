@@ -877,8 +877,9 @@ requests to start from. While presenting, a request as it went is not shown.
 ## Plans and their steps
 
 An agent that keeps a plan shows it over its tab: "Plan 3/7" and the step in
-hand, all of it in the tooltip, and whole in the side's **Plan** panel
-(Alt+8); its row in the sidebar says "3/7 steps". The plan is taken from
+hand, all of it in the tooltip and, on a click, under the line, and whole in
+the side's **Plan** panel (Alt+8), the same for an agent in a terminal and in a
+chat; its row in the sidebar says "3/7 steps". The plan is taken from
 whatever its agent keeps it with: ideae's own `update_plan` tool, which every
 agent ideae starts is offered through its MCP server and told to keep a plan
 of more than a couple of steps with (Claude Code has no todo list of its own
@@ -1025,7 +1026,11 @@ itself closes when the next one starts.
 
 Terminals are built on libghostty-vt; Ctrl+click on paths, `file:line`, class
 and function names opens them in the editor; a folder written as one
-(`dir/`, `~/x`, `./x`, `/x/y`) opens in the system's file manager. A
+(`dir/`, `~/x`, `./x`, `/x/y`) opens in the system's file manager. A right
+click on a path or an address, there, in a chat or in a Markdown preview, has a
+menu of where to open it: here, in an editor installed, in the file manager or
+the system's app, or its path copied; elsewhere in a terminal a right click is
+the program's, as before. A
 `file://` link a program prints (Claude Code's, as a hyperlink) opens its
 file in the editor too, at the line it names (`#L12`, `:12`). They live in a
 daemon, so the agents keep running when the window restarts.
@@ -1211,8 +1216,8 @@ whose it is.
   there, and closes from the left pane's row) and the head
   of the tab in front: the agent's (its mark, the task's name as the list has
   it, what it does, how full its context is; once it has ended, that and
-  Restart), a question's, a file's (its whole path, Open in, its language
-  server), an image's. A terminal, a file and an image are on a plate of
+  Restart), a question's, a file's (its whole path, Open in: an editor
+  installed here, the file manager, the system's app; its language server), an image's. A terminal, a file and an image are on a plate of
   their own under the card.
 - Text (Settings → General): the interface text, 10 to 28 points, the whole
   window drawn to it as a page zoomed (Ctrl+Alt+= and Ctrl+Alt+- step it,

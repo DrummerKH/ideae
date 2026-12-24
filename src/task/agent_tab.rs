@@ -1387,7 +1387,7 @@ impl TaskView {
         let task = cx.weak_entity();
         let chat = cx.new(|cx| ChatView::new(id, spec, task, window, cx));
         let profile = launch.profile.id.clone();
-        chat.update(cx, |chat, _| chat.profile = profile.clone());
+        chat.update(cx, |chat, _| (chat.profile, chat.of_task) = (profile.clone(), who == Who::Main));
         cx.subscribe_in(&chat, window, move |this: &mut Self, chat, event: &ChatEvent, window, cx| match event {
             ChatEvent::Follow { path, line } => this.follow_file(chat.clone(), path.clone(), *line, window, cx),
             ChatEvent::FollowChanged { since } => this.follow_changed(chat.clone(), *since, window, cx),

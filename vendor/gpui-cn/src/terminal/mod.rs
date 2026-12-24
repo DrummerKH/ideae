@@ -204,7 +204,7 @@ mod theme;
 
 pub use appearance::TerminalAppearance;
 /// ideae patch: project names that single-word links resolve to.
-pub use links::add_known_names;
+pub use links::{PATH_SCHEME, add_known_names};
 pub use element::{KEY_CONTEXT, Terminal};
 pub use engine::{
     ByteHandle, ByteSink, ByteSource, Engine, ExitStatus, ForegroundProcess, InputRejected,

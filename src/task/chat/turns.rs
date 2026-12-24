@@ -181,7 +181,7 @@ impl ChatView {
         let mut steps = Vec::new();
         for ix in turn.clone().filter(|&ix| is_step(&entries[ix])) {
             sum.add(&entries[ix]);
-            // The plan is over the prompt while it is followed.
+            // The plan is over the agent's words, not among them.
             if !matches!(entries[ix], Entry::Plan { .. }) {
                 steps.push(ix);
             }

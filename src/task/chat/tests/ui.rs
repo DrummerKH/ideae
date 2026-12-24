@@ -701,3 +701,34 @@ fn a_prompt_told_now_and_one_edited_in_place(cx: &mut TestAppContext) {
         assert!(v.rows.is_empty() && v.prompts().is_empty() && v.restoring.is_none());
     });
 }
+
+/// A question's plan is over its chat, unfolded by a click; the task's own agent's is told to the task, which shows it.
+#[gpui_kit::test]
+fn a_plan_is_over_the_chat_or_the_task_s(cx: &mut TestAppContext) {
+    use crate::acp::thread::PlanItem;
+    let (handle, view) = chat(cx);
+    let told = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let heard = told.clone();
+    let _listening = cx.update(|cx| {
+        cx.subscribe(&view, move |_, event: &super::ChatEvent, _| {
+            if let super::ChatEvent::Plan(plan) = event {
+                heard.borrow_mut().push(plan.len());
+            }
+        })
+    });
+    let item = |text: &str, status: &str| PlanItem { text: text.into(), status: status.into() };
+    let entries = vec![Entry::User { text: "go".into() }, Entry::Plan { items: vec![item("one", "completed"), item("two", "in_progress")] }];
+    hello(cx, &view, thread(Status::Working, entries));
+    cx.run_until_parked();
+    assert_eq!(*told.borrow(), [2], "one kept while no window listened is told");
+    draw(cx, handle);
+    cx.update_window(handle, |_, window, cx| window.click("plan-line", cx)).unwrap();
+    draw(cx, handle);
+    cx.update_window(handle, |_, window, _| assert!(window.try_find("plan-bar-steps").is_some(), "its steps under the line")).unwrap();
+    view.update(cx, |v, cx| {
+        v.of_task = true;
+        cx.notify();
+    });
+    draw(cx, handle);
+    cx.update_window(handle, |_, window, _| assert!(window.try_find("plan-line").is_none(), "the task's bar has it")).unwrap();
+}

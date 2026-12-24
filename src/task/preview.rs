@@ -449,8 +449,17 @@ impl FileView {
             .markdown_block_renderer("mermaid", |node, _, cx| diagram(node.as_text(), cx))
             .scrollable(true)
             .selectable(true)
-            .on_link_click(move |link, _, window, cx| {
+            .on_link_click(move |link, event, window, cx| {
                 let (target, _) = link.split_once('#').unwrap_or((link.as_ref(), ""));
+                if event.is_right_click() {
+                    let linked = match link.contains("://") || link.starts_with("mailto:") {
+                        true => super::link_menu::Linked::Url(link.to_string()),
+                        false if target.is_empty() => return,
+                        false => super::link_menu::Linked::Path { target: target.to_string(), cwd: Some(dir.clone()) },
+                    };
+                    let _ = task.update(cx, |t, cx| t.link_menu(linked, event.position(), window, cx));
+                    return;
+                }
                 let file = dir.join(target);
                 if !target.is_empty() && !target.contains("://") && file.is_file() {
                     let _ = task.update(cx, |t, cx| t.open_file(file, 0, window, cx));

@@ -78,6 +78,12 @@ impl TaskView {
         self.show_in_files(&path, cx);
     }
 
+    pub(super) fn reveal_file(&mut self, cx: &mut Context<Self>) {
+        let Some(TabKind::File(file)) = self.focused_ix().map(|ix| &self.tabs[ix].kind) else { return };
+        let path = file.read(cx).path.clone();
+        super::file_tree::reveal(path, false, cx);
+    }
+
     pub(super) fn send_editor_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(TabKind::File(file)) = self.focused_ix().map(|ix| &self.tabs[ix].kind) else { return };
         let (path, text, range) = {

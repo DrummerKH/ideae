@@ -2614,7 +2614,7 @@ pub fn opens_in_tab(root: &Path, url: &str) -> bool {
 
 /// Whether the user's own browser can run here: a Chrome to speak to over
 /// a pipe. Looked for once, off the UI thread; until found out, as if it can.
-fn user_browser_here() -> bool {
+pub(crate) fn user_browser_here() -> bool {
     static FOUND: OnceLock<Arc<std::sync::atomic::AtomicU8>> = OnceLock::new();
     if !cfg!(any(unix, windows)) {
         return false;

@@ -435,6 +435,10 @@ impl TaskView {
                 let cwd = state.read(cx).cwd().map(|p| p.to_path_buf());
                 this.open_terminal_path(target, cwd, window, cx);
             }
+            TerminalEvent::LinkMenu { url, position } => {
+                let cwd = state.read(cx).cwd().map(|p| p.to_path_buf());
+                this.terminal_link_menu(url, cwd, *position, window, cx);
+            }
             // An agent's link to a file (Claude Code's are `file://`) opens it here.
             TerminalEvent::OpenUrl(url) if url.starts_with("file://") => this.open_file_url(url, window, cx),
             // A dev server's address opens in the task's Web tab, the rest as its links do.

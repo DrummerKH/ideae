@@ -807,13 +807,17 @@ impl Workspace {
             }))
             .context_menu({
                 let this = cx.weak_entity();
+                let file = kept.path.as_ref().filter(|_| !gone && !crate::hosts::is_remote(&path)).map(|file| path.join(file));
                 move |menu, _, _| {
                     let (this, path, kept) = (this.clone(), path.clone(), menu_kept.clone());
+                    let menu = match &file {
+                        Some(file) => crate::task::system_items(menu, file.clone()),
+                        None => menu,
+                    };
                     let copy = if kept.path.is_some() { "Copy relative path" } else { "Copy address" };
-                    menu.item(PopupMenuItem::new("Remove from sidebar").icon(menu_icon("x")).on_click(move |_, _, cx| {
+                    menu.item(crate::copying::item(copy, place.clone())).separator().item(PopupMenuItem::new("Remove from sidebar").icon(menu_icon("x")).on_click(move |_, _, cx| {
                         let _ = this.update(cx, |w, cx| w.unkeep(&path, &kept, cx));
                     }))
-                    .item(crate::copying::item(copy, place.clone()))
                 }
             })
             .into_any_element()

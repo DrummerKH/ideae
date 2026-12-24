@@ -2,7 +2,7 @@ use super::TaskView;
 use crate::state::{ProjectState, State};
 use crate::workspace::Workspace;
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{AppContext as _, Bounds, Entity, Point, TestAppContext, WindowBounds, WindowOptions, px, size};
+use gpui_kit::{App, AppContext as _, Bounds, Entity, Point, TestAppContext, WindowBounds, WindowOptions, px, size};
 
 /// A push from a review asks first: the branch is a colleague's.
 /// Cancel pushes nothing.
@@ -286,7 +286,7 @@ fn show_in_files_brings_the_files_panel(cx: &mut TestAppContext) {
     let _one = crate::workspace::variants::tests::ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
     cx.executor().allow_parking();
     let dir = crate::testing::fresh("show-in-files");
-    crate::testing::new_repo(&dir, "mkdir src; echo a > src/a.txt; git add .; git commit -qm base; echo aa >> src/a.txt");
+    crate::testing::new_repo(&dir, "mkdir -p src .ideae/in; echo k > .ideae/in/kept; echo /.ideae/ >> .git/info/exclude; echo a > src/a.txt; git add .; git commit -qm base; echo aa >> src/a.txt");
     let repo = dir.join("repo").canonicalize().unwrap();
     // SAFETY: set before anything of the app reads them, one window at a time.
     unsafe {
@@ -323,6 +323,51 @@ fn show_in_files_brings_the_files_panel(cx: &mut TestAppContext) {
         cx.executor().advance_clock(std::time::Duration::from_millis(50));
     }
     assert_eq!(task.read_with(cx, |t, _| t.side), [Some(super::RightPane::Files), Some(super::RightPane::Tabs)], "Files in the Changes panel's place");
+    // One in `.ideae/`, ignored: its folders are read first, then it is chosen.
+    let wait = |cx: &mut TestAppContext, done: &dyn Fn(&TaskView, &App) -> bool| {
+        for _ in 0..200 {
+            cx.update_window(handle.into(), |_, window, _| window.refresh()).unwrap();
+            cx.run_until_parked();
+            if task.read_with(cx, |t, cx| done(t, cx)) {
+                return true;
+            }
+            cx.executor().advance_clock(std::time::Duration::from_millis(50));
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        false
+    };
+    assert!(wait(cx, &|t, _| t.in_ignored(".ideae/")), "git names the ignored folder");
+    for name in ["one.txt", "two.txt"] {
+        // The second is new in a folder already read.
+        std::fs::write(repo.join(".ideae/in").join(name), "x").unwrap();
+        task.update(cx, |t, cx| t.show_in_files(&repo.join(".ideae/in").join(name), cx));
+        let id = format!(".ideae/in/{name}");
+        assert!(wait(cx, &|t, cx| t.tree.read(cx).selected_item().is_some_and(|item| item.id.as_ref() == id)), "{id} chosen in the tree");
+    }
+    // A link's menu: a file printed with its line, a folder, nothing by that name; a second one takes the first's place.
+    let find = |cx: &mut TestAppContext, target: &str| {
+        let found = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let told = found.clone();
+        task.update(cx, |t, cx| {
+            let search = t.find_path(target, None, cx);
+            cx.spawn(async move |_, _| *told.borrow_mut() = Some(search.await)).detach();
+        });
+        assert!(wait(cx, &|_, _| found.borrow().is_some()), "{target} looked for");
+        found.take().unwrap()
+    };
+    assert_eq!(find(cx, ".ideae/in/one.txt:3"), Some((repo.join(".ideae/in/one.txt"), false)));
+    assert_eq!(find(cx, ".ideae/in/"), Some((repo.join(".ideae/in/"), true)));
+    assert_eq!(find(cx, "a.txt:1"), Some((repo.join("src/a.txt"), false)), "the end of a project file's path");
+    assert_eq!(find(cx, ".ideae/in/none.txt"), None);
+    for target in [".ideae/in/one.txt:3", ".ideae/in/none.txt"] {
+        cx.update_window(handle.into(), |_, window, cx| {
+            task.update(cx, |t, cx| t.link_menu(super::link_menu::Linked::Path { target: target.into(), cwd: None }, gpui_kit::point(px(300.), px(300.)), window, cx))
+        })
+        .unwrap();
+        assert!(wait(cx, &|t, _| t.link_menu.is_some()), "a menu for {target}");
+    }
+    cx.update_window(handle.into(), |_, window, cx| window.dispatch_keystroke(gpui_kit::Keystroke::parse("escape").unwrap(), cx)).unwrap();
+    assert!(wait(cx, &|t, _| t.link_menu.is_none() && t.link_menu_before.is_none()), "Escape closes it");
     task.update(cx, |t, cx| t.shut_down(cx));
     cx.update_window(handle.into(), |_, window, _| window.remove_window()).ok();
     cx.run_until_parked();

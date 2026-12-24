@@ -581,6 +581,11 @@ pub(super) fn tab_menu(
                 let relative = t.rel_path(&path);
                 Some((path, relative))
             }
+            TabKind::Binary(binary) => {
+                let path = binary.read(cx).path.clone();
+                let relative = t.rel_path(&path);
+                Some((path, relative))
+            }
             _ => None,
         });
         let act = |label: &'static str, f: fn(&mut TaskView, Option<usize>, Pane, &mut Window, &mut Context<TaskView>)| {

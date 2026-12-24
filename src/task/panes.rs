@@ -257,6 +257,7 @@ impl TaskView {
                 .on_action(cx.listener(|this, _: &CopyReference, _, cx| this.copy_reference(cx)))
                 .on_action(cx.listener(|this, _: &CopyFilePath, _, cx| this.copy_file_path(cx)))
                 .on_action(cx.listener(|this, _: &ShowFileInFiles, _, cx| this.show_file_in_files(cx)))
+                .on_action(cx.listener(|this, _: &RevealFile, _, cx| this.reveal_file(cx)))
                 .child(self.render_pane(pane, cx))
                 .into_any_element(),
         )

@@ -243,8 +243,9 @@ own that names none (a script), the file of the task written last while
 the command ran. A picture pasted (Ctrl+V), files dropped on the chat or
 chosen by the paperclip go with the next prompt: pictures in it, for agents
 that take them, the rest written into the worktree's `.ideae/in/` and named
-in the prompt. The plan of the turn stays above the prompt until the turn
-is done. Under the prompt the bulb is how hard
+in the prompt. Its plan is over the tab, as every agent's
+(docs/features.md, Plans and their steps); a question's or a subagent's is over
+its own chat while it is at it. Under the prompt the bulb is how hard
 it thinks, the shield who answers its permission questions.
 
 A file the agent names (`src/main.rs:2`, a path in its text, on a step, over

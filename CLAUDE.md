@@ -85,6 +85,7 @@ src/task/          one task, a module: what is private to it is seen by all of i
   auto.rs          the project's setup (a terminal) and check (background) in this task, CI failure to the agent
   pr.rs            pull request feedback; its open review threads on their lines in Changes and the editor, Reply and Resolve
   annotate.rs      git blame by every line, in the gutter
+  link_menu.rs     a right click on a link (a terminal's, a chat's, a Markdown page's): a menu of where to open it, here or outside
   bookmarks.rs     bookmarked lines: toggle, next/previous, the task's list
   kept.rs          tabs shown in the sidebar under their task (a file, a page): opened again from there, how a file's last run went, gone files
   change_tree.rs   the changed files as a tree

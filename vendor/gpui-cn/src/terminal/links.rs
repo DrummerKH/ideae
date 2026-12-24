@@ -63,6 +63,11 @@ fn is_known_name(name: &str) -> bool {
 /// handed to the application rather than the platform opener.
 pub const PATH_SCHEME: &str = "ideae-path:";
 
+/// ideae patch (link-menu): whether a link is a name to look up, no file location.
+pub(crate) fn is_symbol(url: &str) -> bool {
+    url.strip_prefix(PATH_SCHEME).is_some_and(|target| target.starts_with("symbol:"))
+}
+
 fn detected_path(row: &TerminalRow, column: u16) -> Option<Link> {
     let text = row.text.as_ref();
     let bytes = text.as_bytes();

@@ -265,8 +265,7 @@ impl TaskView {
     /// How far its plan is, for its row: steps done of all (those dropped
     /// left out); none with no plan of two steps or more, or all of it done.
     pub fn plan_progress(&self) -> Option<(usize, usize)> {
-        let kept = self.steps.plan.iter().filter(|(_, s)| s != "cancelled");
-        let (done, all) = kept.fold((0, 0), |(d, a), (_, s)| (d + usize::from(s == "completed"), a + 1));
+        let (done, all) = progress(&self.steps.plan);
         (all >= 2 && done < all).then_some((done, all))
     }
 
@@ -509,14 +508,6 @@ impl TaskView {
         if plan.is_empty() && self.steps.done.is_empty() && review.is_none() {
             return None;
         }
-        let total = plan.len();
-        let done = plan.iter().filter(|(_, s)| s == "completed").count();
-        // A chat agent's plan is drawn in its chat already: here only its steps done.
-        let chat = self.agent_chat(Who::Main).is_some();
-        let current = plan.iter().find(|(_, s)| s == "in_progress").or_else(|| plan.iter().find(|(_, s)| s != "completed")).map(|(t, _)| t.clone());
-        if chat && self.steps.done.is_empty() && review.is_none() {
-            return None;
-        }
         let muted = cx.theme().muted_foreground;
         let steps: Vec<(usize, StepDone)> = self.steps.done.iter().cloned().enumerate().collect();
         let view = cx.weak_entity();
@@ -538,54 +529,42 @@ impl TaskView {
             }
         };
         use gpui_kit::component::menu::DropdownMenu as _;
-        Some(
-            h_flex()
-                .id("plan-bar")
-                .flex_none()
-                .gap_2()
-                .px_3()
-                .py_1()
-                .text_xs()
-                .border_b_1()
-                .border_color(cx.theme().border)
-                .when(!chat && total > 0, |bar| {
-                    bar.child(div().flex_none().text_color(muted).child(format!("Plan {done}/{total}")))
-                        .child(div().flex_1().min_w_0().truncate().child(current.clone().unwrap_or_else(|| "all done".into())))
-                        .tooltip({
-                            let lines: Vec<String> = plan.iter().map(|(t, s)| format!("{} {t}", step_mark(s))).collect();
-                            let text = lines.join("\n");
-                            move |window, cx| gpui_kit::component::tooltip::Tooltip::new(text.clone()).build(window, cx)
-                        })
-                })
-                .when(chat || total == 0, |bar| bar.child(div().flex_1()))
-                .when_some(review, |bar, (said, asks)| {
-                    bar.child(
-                        div()
-                            .id("plan-bar-review")
-                            .flex_none()
-                            .cursor_pointer()
-                            .text_color(if asks { crate::theme::signals(cx).accent } else { muted })
-                            .child(said)
-                            .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("The reviews in the Plan panel").build(window, cx))
-                            .on_click(cx.listener(|t, _, _, cx| {
-                                t.side_over = true;
-                                t.open_panel(RightPane::Plan, cx);
-                            })),
-                    )
-                })
-                .when(!steps.is_empty(), |bar| {
-                    let n = steps.len();
-                    bar.child(
-                        Button::new("plan-steps")
-                            .xsmall()
-                            .ghost()
-                            .label(format!("{n} step{} done ▾", if n == 1 { "" } else { "s" }))
-                            .tooltip("Each step's diff in Changes, By step, as the worktree was when its agent marked it done; or the steps made commits of their own")
-                            .dropdown_menu(menu),
-                    )
-                })
-                .into_any_element(),
-        )
+        let open = self.steps_view.plan_open;
+        let toggle = cx.listener(|t, _: &ClickEvent, _, cx| {
+            t.steps_view.plan_open = !t.steps_view.plan_open;
+            cx.notify();
+        });
+        let line = h_flex()
+            .gap_2()
+            .when(plan.is_empty(), |bar| bar.child(div().flex_1()))
+            .when(!plan.is_empty(), |bar| bar.child(plan_line(plan, open, toggle, cx)))
+            .when_some(review, |bar, (said, asks)| {
+                bar.child(
+                    div()
+                        .id("plan-bar-review")
+                        .flex_none()
+                        .cursor_pointer()
+                        .text_color(if asks { crate::theme::signals(cx).accent } else { muted })
+                        .child(said)
+                        .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("The reviews in the Plan panel").build(window, cx))
+                        .on_click(cx.listener(|t, _, _, cx| {
+                            t.side_over = true;
+                            t.open_panel(RightPane::Plan, cx);
+                        })),
+                )
+            })
+            .when(!steps.is_empty(), |bar| {
+                let n = steps.len();
+                bar.child(
+                    Button::new("plan-steps")
+                        .xsmall()
+                        .ghost()
+                        .label(format!("{n} step{} done ▾", if n == 1 { "" } else { "s" }))
+                        .tooltip("Each step's diff in Changes, By step, as the worktree was when its agent marked it done; or the steps made commits of their own")
+                        .dropdown_menu(menu),
+                )
+            });
+        Some(plan_frame(line, plan, open, cx))
     }
 
     /// The Plan panel's title has Commit by step while there are steps done.
@@ -630,8 +609,8 @@ impl TaskView {
                 .into_any_element();
         }
         if !plan.is_empty() {
-            let done = plan.iter().filter(|(_, s)| s == "completed").count();
-            panel = panel.child(head(format!("PLAN · {done}/{}", plan.len())));
+            let (done, all) = progress(plan);
+            panel = panel.child(head(format!("PLAN · {done}/{all}")));
             if !self.steps.file.is_empty() {
                 let file = self.root.join(&self.steps.file);
                 panel = panel.child(
@@ -647,21 +626,7 @@ impl TaskView {
                         .on_click(cx.listener(move |t, _, window, cx| t.open_file(file.clone(), 0, window, cx))),
                 );
             }
-            panel = panel.children(plan.iter().enumerate().map(|(i, (text, status))| {
-                let color = match status.as_str() {
-                    "completed" => muted,
-                    "in_progress" => crate::theme::signals(cx).accent,
-                    _ => cx.theme().foreground,
-                };
-                h_flex()
-                    .id(("plan-item", i))
-                    .px_3()
-                    .py(px(2.))
-                    .gap_2()
-                    .items_start()
-                    .child(div().flex_none().w(px(12.)).text_color(color).child(step_mark(status)))
-                    .child(div().flex_1().min_w_0().whitespace_normal().text_color(color).child(text.clone()))
-            }));
+            panel = panel.children(plan_steps(plan, cx).into_iter().map(|step| step.px_3()));
         }
         if !self.steps.done.is_empty() {
             panel = panel.child(head(format!("STEPS DONE · {}", self.steps.done.len())));
@@ -811,6 +776,78 @@ impl TaskView {
     }
 }
 
+/// Steps done of a plan's, those dropped left out.
+fn progress(plan: &[(String, String)]) -> (usize, usize) {
+    let kept = plan.iter().filter(|(_, s)| s != "cancelled");
+    kept.fold((0, 0), |(done, all), (_, s)| (done + usize::from(s == "completed"), all + 1))
+}
+
+/// The step in hand, else the next to do.
+fn step_in_hand(plan: &[(String, String)]) -> Option<&str> {
+    let of = |is: fn(&str) -> bool| plan.iter().find(|(_, s)| is(s)).map(|(t, _)| t.as_str());
+    of(|s| s == "in_progress").or_else(|| of(|s| s != "completed" && s != "cancelled"))
+}
+
+/// A plan in a line, the same for every agent: how far it is and its step in hand; a click has all of it under the line.
+fn plan_line(plan: &[(String, String)], open: bool, toggle: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static, cx: &App) -> impl IntoElement {
+    let (done, all) = progress(plan);
+    h_flex()
+        .id("plan-line")
+        .flex_1()
+        .min_w_0()
+        .gap_2()
+        .cursor_pointer()
+        .on_click(toggle)
+        .child(div().flex_none().text_color(cx.theme().muted_foreground).child(format!("{} Plan {done}/{all}", if open { "▾" } else { "▸" })))
+        .child(div().flex_1().min_w_0().truncate().child(step_in_hand(plan).unwrap_or("all done").to_string()))
+        .when(!open, |line| {
+            let text = plan.iter().map(|(t, s)| format!("{} {t}", step_mark(s))).collect::<Vec<_>>().join("\n");
+            line.tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(text.clone()).build(window, cx))
+        })
+        .test_support()
+}
+
+/// What `line` stands in over an agent's words, with the plan's steps under it while it is `open`.
+fn plan_frame(line: Div, plan: &[(String, String)], open: bool, cx: &App) -> AnyElement {
+    v_flex()
+        .id("plan-bar")
+        .flex_none()
+        .px_3()
+        .py_1()
+        .text_xs()
+        .border_b_1()
+        .border_color(cx.theme().border)
+        .child(line)
+        .when(open && !plan.is_empty(), |bar| {
+            bar.child(v_flex().id("plan-bar-steps").test_support().pt_1().max_h(px(240.)).overflow_y_scroll().children(plan_steps(plan, cx)))
+        })
+        .into_any_element()
+}
+
+/// A plan over a chat that is not the task's own agent's (a question's, a subagent's): its own errand, not followed by the task.
+pub(super) fn plan_aside(plan: &[(String, String)], open: bool, toggle: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static, cx: &App) -> AnyElement {
+    plan_frame(h_flex().child(plan_line(plan, open, toggle, cx)), plan, open, cx)
+}
+
+/// A plan's steps, a line each: its mark, in the color of its status.
+pub(super) fn plan_steps(plan: &[(String, String)], cx: &App) -> Vec<Stateful<Div>> {
+    let steps = plan.iter().enumerate().map(|(i, (text, status))| {
+        let color = match status.as_str() {
+            "completed" | "cancelled" => cx.theme().muted_foreground,
+            "in_progress" => crate::theme::signals(cx).accent,
+            _ => cx.theme().foreground,
+        };
+        h_flex()
+            .id(("plan-item", i))
+            .py(px(2.))
+            .gap_2()
+            .items_start()
+            .child(div().flex_none().w(px(12.)).text_color(color).child(step_mark(status)))
+            .child(div().flex_1().min_w_0().whitespace_normal().text_color(color).child(text.clone()))
+    });
+    steps.collect()
+}
+
 /// A step's mark, by its status.
 fn step_mark(status: &str) -> &'static str {
     match status {
@@ -891,6 +928,8 @@ pub(crate) struct StepsView {
     pub(super) step_shown: steps::StepShown,
     /// Which plan By step reads: an earlier one (its place in `steps.past`), or the plan now.
     pub(crate) step_plan: Option<usize>,
+    /// The plan unfolded in the line over its agent.
+    pub(super) plan_open: bool,
     /// The earlier plan unfolded in the Plan panel.
     pub(super) past_open: Option<usize>,
     /// The last snapshot of a step asked for: the next waits for it, so
@@ -907,9 +946,18 @@ pub(crate) struct StepsView {
 
 #[cfg(test)]
 mod tests {
-    use super::{commit_steps, newly_done};
+    use super::{commit_steps, newly_done, progress, step_in_hand};
     use ideae_core::plan::of_json as plan_of;
     use crate::state::{StepDone, Steps};
+
+    #[test]
+    fn a_step_dropped_is_neither_done_nor_in_hand() {
+        let plan = |steps: &[(&str, &str)]| steps.iter().map(|(t, s)| (t.to_string(), s.to_string())).collect::<Vec<_>>();
+        let going = plan(&[("a", "completed"), ("b", "cancelled"), ("c", "pending"), ("d", "in_progress")]);
+        assert_eq!((progress(&going), step_in_hand(&going)), ((1, 3), Some("d")));
+        assert_eq!(step_in_hand(&going[..3]), Some("c"), "the next to do, not the one dropped");
+        assert_eq!((progress(&going[..2]), step_in_hand(&going[..2])), ((1, 1), None));
+    }
 
     #[test]
     fn a_step_done_is_one_completed_since() {

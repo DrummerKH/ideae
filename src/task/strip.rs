@@ -541,21 +541,17 @@ impl TaskView {
     fn locate_path(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
         let Ok(relative) = path.strip_prefix(&self.root).map(|path| path.to_string_lossy().replace('\\', "/")) else { return };
         for (slash, _) in relative.match_indices('/') {
-            self.files_tree.expanded.insert(format!("{}/", &relative[..slash]).into());
+            let folder: SharedString = format!("{}/", &relative[..slash]).into();
+            self.files_tree.expanded.insert(folder.clone());
+            // What an ignored folder holds is read off the UI thread, again each time: the file may be new there.
+            if self.in_ignored(&folder) {
+                self.list_ignored(folder, cx);
+            }
         }
+        self.files_tree.locating = Some(relative.into());
         self.files_tree.tree_stale = true;
         self.fill_tree(cx);
-        let found = gpui_kit::component::tree::TreeItem::new(relative.clone(), relative);
-        self.tree.update(cx, |tree, cx| {
-            // Chosen already, it was opened from here: the tree stays as it is under the pointer.
-            if tree.selected_item().is_some_and(|chosen| chosen.id == found.id) {
-                return;
-            }
-            tree.set_selected_item(Some(&found), cx);
-            if let Some(ix) = tree.selected_index() {
-                tree.scroll_to_item(ix, ScrollStrategy::Center);
-            }
-        });
+        self.choose_located(cx);
         cx.notify();
     }
 

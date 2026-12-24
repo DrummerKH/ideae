@@ -219,11 +219,12 @@ pub(super) fn linked_image(
         })
 }
 
-/// ideae patch: the buttons that follow a link. A link answers the release,
+/// ideae patch: the buttons a link answers. A link answers the release,
 /// and the mouse's Back goes to a page while it is held: let go, it would
 /// follow whatever link of that page is now under the pointer.
+/// The right one is told to a handler alone, for a menu of its own.
 pub(crate) fn follows_links(button: MouseButton) -> bool {
-    matches!(button, MouseButton::Left | MouseButton::Middle)
+    matches!(button, MouseButton::Left | MouseButton::Middle | MouseButton::Right)
 }
 
 pub(crate) fn handle_link_click(
@@ -234,7 +235,10 @@ pub(crate) fn handle_link_click(
     cx: &mut App,
 ) {
     let follows = match &event {
-        ClickEvent::Mouse(click) => follows_links(click.up.button),
+        ClickEvent::Mouse(click) => {
+            follows_links(click.up.button)
+                && (handler.is_some() || click.up.button != MouseButton::Right)
+        }
         ClickEvent::Keyboard(_) => true,
         ClickEvent::Touch(click) => !click.long_press,
     };
