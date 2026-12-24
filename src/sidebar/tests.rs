@@ -245,6 +245,7 @@ fn paused_tasks_wait_folded_latest_first(cx: &mut gpui_kit::TestAppContext) {
         ..Default::default()
     };
     let mut tasks = vec![task(0, 10, false), task(1, 30, false), task(2, 20, true), task(3, 5, false), task(4, 5, false), task(5, 5, false), task(6, 25, false), task(7, 1, false)];
+    tasks.extend([task(8, 2, false), task(9, 28, false), task(10, 4, false), task(11, 3, false), task(12, 3, false)]);
     let unread = |title: &str| vec![crate::state::QuestionState { id: 1, title: title.into(), unread: true, ..Default::default() }];
     // Paused all the same, these stay in the list: one whose question has answered unread, and a task
     // with one its agent started that waits so. A task and the one its agent started, both waiting, go
@@ -253,6 +254,13 @@ fn paused_tasks_wait_folded_latest_first(cx: &mut gpui_kit::TestAppContext) {
     tasks[5].spawned_by = Some(tasks[4].path.clone());
     tasks[5].questions = unread("How?");
     tasks[7].spawned_by = Some(tasks[6].path.clone());
+    // One started by a task last worked in long before it; one by the main checkout, one by a variant,
+    // which never go under the Paused line themselves.
+    tasks[9].spawned_by = Some(tasks[8].path.clone());
+    tasks[10].spawned_by = Some(dir.join("repo"));
+    tasks[12].group = "tries".into();
+    tasks[11].spawned_by = Some(tasks[12].path.clone());
+    tasks.insert(0, TaskState { record: crate::state::TaskRecord { path: dir.join("repo"), main: true, ..Default::default() }, ..Default::default() });
     let saved = State { projects: vec![ProjectState { path: dir.join("repo"), tasks, ..Default::default() }], ..Default::default() };
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("state.json"), serde_json::to_string(&saved).unwrap()).unwrap();
@@ -262,7 +270,7 @@ fn paused_tasks_wait_folded_latest_first(cx: &mut gpui_kit::TestAppContext) {
         crate::theme::init(cx);
     });
     let (handle, workspace) = crate::testing::open_window(cx, |cx| {
-        let bounds = Bounds { origin: Point::default(), size: size(px(1000.), px(800.)) };
+        let bounds = Bounds { origin: Point::default(), size: size(px(1000.), px(1200.)) };
         let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
         gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(Vec::new(), Some(None), None, window, cx)))
     });
@@ -274,11 +282,13 @@ fn paused_tasks_wait_folded_latest_first(cx: &mut gpui_kit::TestAppContext) {
         assert!(window.try_find(row(0)).is_none(), "folded, no paused task in the list");
         assert!([3, 4, 5].into_iter().all(|i| window.try_find(row(i)).is_some()), "an answer unread, a task and the one its agent started stay");
         assert!([6, 7].into_iter().all(|i| window.try_find(row(i)).is_none()), "a task and the one its agent started, both waiting, are folded together");
+        assert!([10, 11].into_iter().all(|i| window.try_find(row(i)).is_none()), "started by the main checkout or a variant, folded on their own");
         window.click(paused.clone(), cx);
         window.render_frame(cx);
         let y = |i: usize| window.find(row(i)).bounds().origin.y;
         assert!(y(1) < y(2) && y(2) < y(0), "the latest first, the starred one too: {:?}", (y(0), y(1), y(2)));
         assert!(y(1) < y(6) && y(6) < y(7) && y(7) < y(2), "the one its agent started under it, older as it is: {:?}", (y(6), y(7)));
+        assert!(y(1) < y(8) && y(8) < y(9) && y(9) < y(6), "as late as the one its agent started: {:?}", (y(8), y(9)));
         // The sidebar's size, as Ctrl+wheel over it sets it: the rows grow with their text.
         let height = window.find(row(0)).bounds().size.height;
         crate::zoom::set(crate::zoom::Kind::Sidebar, Some(crate::zoom::SIDEBAR * 2.), cx);
@@ -287,6 +297,23 @@ fn paused_tasks_wait_folded_latest_first(cx: &mut gpui_kit::TestAppContext) {
         assert!(twice > height * 1.8, "a row twice as high: {height:?} → {twice:?}");
     })
     .unwrap();
+    // The rail folds the same ones: a waiting task stays while the one its agent started does.
+    workspace.update(cx, |w, _| {
+        let folded = w.under_paused(0);
+        let mut titles: Vec<String> = folded.iter().map(|&ti| w.projects[0].tasks[ti].title.replace("Task ", "")).collect();
+        titles.sort_by_key(|t| t.parse::<u32>().unwrap());
+        assert_eq!(titles, ["0", "1", "2", "6", "7", "8", "9", "10", "11"]);
+        w.sidebar.open_paused.clear();
+        w.sidebar.sidebar_rail = true;
+    });
+    let rail = |i: usize| gpui_kit::SharedString::from(format!("rail-project-{}", dir.join(format!("t{i}")).display()));
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!([3, 4, 5].into_iter().all(|i| window.try_find(rail(i)).is_some()), "in the rail as in the list");
+        assert!([6, 7, 10].into_iter().all(|i| window.try_find(rail(i)).is_none()), "folded in the rail too");
+    })
+    .unwrap();
+    workspace.update(cx, |w, _| w.sidebar.sidebar_rail = false);
     // Fold: nothing is at work here, the project folds and its Paused line closes; again, unfolded, the line closed.
     let folded = |cx: &mut gpui_kit::TestAppContext| workspace.update(cx, |w, _| (w.projects[0].collapsed, w.sidebar.open_paused.is_empty()));
     workspace.update(cx, |w, cx| w.fold_idle_projects(cx));

@@ -290,8 +290,9 @@ checkout's Pause takes it out of the list, as before). A variant, a task
 back from deferred, one an agent's worktree is under and one whose question
 answered unread stay in the list. A task and those its agent started stay
 together: they go under the Paused line, the started ones under it there too,
-only when all of them would. The list keeps the order tasks were made in, or
-dragged to; a star
+only when all of them would, placed by the one last worked in. One started
+by the main checkout's agent or a variant's goes there on its own, as those
+two never do. The list keeps the order tasks were made in, or dragged to; a star
 does not move one up, it marks it ★ and lists it under Starred too. The fold
 button over the list folds the projects where nothing is at work (an agent
 working or asking, a task being made, the one in view) and closes the Paused

@@ -547,17 +547,10 @@ impl Workspace {
             let mut tasks: Vec<usize> = if query.is_empty() { tasks } else { tasks.into_iter().chain(sides.iter().copied()).collect() };
             // The main checkout, then the rest in their order: as made, or as dragged.
             tasks.sort_by_key(|&ti| !p.tasks[ti].main);
-            // Paused, they wait folded under the project's Paused line; a search finds them in
-            // the list. A task and those its agent started stay together: under the Paused line
-            // once all of them wait there, in the list till then. Not one an agent's worktree is under.
-            let rows: std::collections::HashSet<&std::path::Path> = tasks.iter().map(|&ti| p.tasks[ti].path.as_path()).collect();
-            let started_here = |ti: usize| p.tasks[ti].spawned_by.as_deref().filter(|by| rows.contains(by));
-            let with = |ti: usize| started_here(ti).unwrap_or(p.tasks[ti].path.as_path());
-            let sided: std::collections::HashSet<&std::path::Path> = sides.iter().filter_map(|&s| p.tasks[s].live.side.as_ref().and_then(|s| s.parent.as_deref())).collect();
-            let stay: std::collections::HashSet<&std::path::Path> =
-                tasks.iter().filter(|&&ti| !self.waits_paused(pi, ti) || sided.contains(p.tasks[ti].path.as_path())).map(|&ti| with(ti)).collect();
+            // Paused, they wait folded under the project's Paused line; a search finds them in the list.
             let (paused, tasks): (Vec<usize>, Vec<usize>) = if query.is_empty() {
-                tasks.iter().copied().partition(|&ti| !stay.contains(with(ti)))
+                let folded = self.under_paused(pi);
+                tasks.into_iter().partition(|ti| folded.contains(ti))
             } else {
                 (Vec::new(), tasks)
             };
