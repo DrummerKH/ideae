@@ -7,7 +7,7 @@ use gpui_kit::component::menu::PopupMenuItem;
 
 use super::*;
 use crate::db::config::{self, Bastion, Connection, Driver, SshHop, Tls, TlsMode};
-use crate::db::mask;
+use crate::db::{mask, seen::{self, Seen}};
 
 pub type Saved = Rc<dyn Fn(String, &mut Window, &mut App)>;
 
@@ -59,6 +59,12 @@ impl Source {
 
 #[derive(Clone)]
 struct Fields {
+    /// Pasted, its parts fill the fields below (`db::url`).
+    url: Entity<InputState>,
+    /// The name a URL gave it: another URL gives another.
+    named: Rc<RefCell<String>>,
+    /// What is seldom changed is shown.
+    advanced: Rc<std::cell::Cell<bool>>,
     name: Entity<InputState>,
     host: Entity<InputState>,
     port: Entity<InputState>,
@@ -84,11 +90,14 @@ struct Fields {
     mask: Rc<std::cell::Cell<Option<bool>>>,
     /// The columns masked whole, a comma or a line apart: its server's list (`mask::columns_of`) until changed.
     masked_columns: Entity<TextareaState>,
+    seen: Rc<RefCell<Seen>>,
     said: Rc<RefCell<Option<(bool, String)>>>,
     /// Whether a password is kept for it, once the keyring has said.
     kept: Rc<RefCell<Option<crate::db::password::Kept>>>,
     /// The keyring may hold its password: it was kept there, or still is since it went to a store.
     keyring_may_hold: bool,
+    /// The connection this one is a copy of, whose password in the keyring is copied unless one is typed.
+    copied_from: Option<String>,
 }
 
 fn default_key() -> String {
@@ -100,6 +109,56 @@ fn default_key() -> String {
 }
 
 impl Fields {
+    /// All that was typed and chosen, to know whether closing would lose any of it.
+    fn typed(&self, cx: &App) -> String {
+        let inputs = [&self.name, &self.host, &self.port, &self.user, &self.password, &self.secret, &self.kdbx_file, &self.kdbx_entry, &self.database, &self.ca];
+        let mut out: String = inputs.iter().map(|i| format!("{}\0", i.read(cx).value())).collect();
+        out.push_str(&self.masked_columns.read(cx).value());
+        let chosen = (self.driver.get().name(), self.bastion.borrow().clone(), self.tls.get().name(), self.color.get(), self.production.get(), self.agents.get(), self.mask.get(), self.source.get().word());
+        out.push_str(&format!("{chosen:?}{:?}", self.seen.borrow()));
+        out
+    }
+
+    /// The parts of a URL into the fields; what it does not say stays.
+    fn fill(&self, parts: crate::db::url::Parts, window: &mut Window, cx: &mut App) {
+        let set = |field: &Entity<InputState>, value: String, window: &mut Window, cx: &mut App| field.update(cx, |i, cx| i.set_value(value, window, cx));
+        self.choose_driver(parts.driver, window, cx);
+        // Named after where it is, unless it has a name.
+        if self.name.read(cx).value().trim().is_empty() || *self.named.borrow() == self.name.read(cx).value().as_ref() {
+            let name = parts.database.clone().filter(|_| parts.driver != Driver::Redis).unwrap_or_else(|| parts.host.clone());
+            *self.named.borrow_mut() = name.clone();
+            set(&self.name, name, window, cx);
+        }
+        set(&self.host, parts.host, window, cx);
+        set(&self.port, parts.port.to_string(), window, cx);
+        if let Some(user) = parts.user {
+            set(&self.user, user, window, cx);
+        }
+        if let Some(password) = parts.password {
+            self.source.set(Source::Keychain);
+            set(&self.password, password, window, cx);
+        }
+        if let Some(database) = parts.database {
+            set(&self.database, database, window, cx);
+        }
+        if let Some(mode) = parts.tls {
+            self.tls.set(mode);
+        }
+        window.refresh();
+    }
+
+    fn choose_driver(&self, driver: Driver, window: &mut Window, cx: &mut App) {
+        let before = self.driver.replace(driver);
+        // A port that was the old server's own follows the new one; so do masked columns.
+        if self.port.read(cx).value().trim() == before.default_port().to_string() {
+            self.port.update(cx, |i, cx| i.set_value(driver.default_port().to_string(), window, cx));
+        }
+        if own_columns(&self.masked_columns.read(cx).value()).is_none() {
+            let list = mask::columns_of(driver, None).join(", ");
+            self.masked_columns.update(cx, |i, cx| i.set_value(list, window, cx));
+        }
+    }
+
     fn read(&self, id: String, cx: &App) -> Result<Connection, String> {
         let text = |field: &Entity<InputState>| field.read(cx).value().trim().to_string();
         let port = |field: &Entity<InputState>, name: &str, default: u16| {
@@ -134,6 +193,12 @@ impl Fields {
             }
         };
         let database = text(&self.database);
+        let seen = self.seen.borrow().clone();
+        match &seen {
+            Seen::Spaces(chosen) if chosen.is_empty() => return Err("Choose the spaces it is listed in, or Everywhere".into()),
+            Seen::Projects(chosen) if chosen.is_empty() => return Err("Choose the projects it is listed in, or Everywhere".into()),
+            _ => {}
+        }
         Ok(Connection {
             id,
             name: if name.is_empty() { host.clone() } else { name },
@@ -152,13 +217,27 @@ impl Fields {
             masked_columns: own_columns(&self.masked_columns.read(cx).value()),
             keyring_left: password_ref.is_some() && self.keyring_may_hold,
             password_ref,
+            seen,
         })
     }
 }
 
 /// Adds a connection (`id` none) or edits one; `saved` is told its id.
 pub fn connection_dialog(id: Option<String>, saved: Option<Saved>, window: &mut Window, cx: &mut App) {
-    let editing = id.as_deref().and_then(config::find);
+    connection_form(id, None, saved, window, cx);
+}
+
+/// A new connection with all that `of` has, its password too, to change what differs; `saved` is told its id.
+pub fn duplicate_dialog(of: &str, saved: Option<Saved>, window: &mut Window, cx: &mut App) {
+    let Some(of) = config::find(of) else { return };
+    connection_form(None, Some(of), saved, window, cx);
+}
+
+fn connection_form(id: Option<String>, copy_of: Option<Connection>, saved: Option<Saved>, window: &mut Window, cx: &mut App) {
+    // A password in a store of the user's goes with its reference: only the keyring's is to be copied.
+    let password_of = copy_of.clone().filter(|c| c.password_ref.is_none());
+    let copying = copy_of.is_some();
+    let editing = copy_of.map(|c| Connection { name: config::copy_name(&c.name), ..c }).or_else(|| id.as_deref().and_then(config::find));
     let input = |value: String, placeholder: &'static str, window: &mut Window, cx: &mut App| {
         let state = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
         state.update(cx, |i, cx| i.set_value(value, window, cx));
@@ -167,11 +246,15 @@ pub fn connection_dialog(id: Option<String>, saved: Option<Saved>, window: &mut 
     let e = editing.as_ref();
     let kdbx = e.and_then(|c| c.password_ref.as_deref()).and_then(crate::db::secret_ref::Kdbx::parse);
     let fields = Fields {
+        url: input(String::new(), "Optional: postgres://user:password@host/database", window, cx),
+        named: Rc::default(),
+        // Open where any of it is not as it comes.
+        advanced: Rc::new(std::cell::Cell::new(e.is_some_and(|c| c.agents || c.color.is_some() || c.tls != Tls::default()))),
         name: input(e.map(|c| c.name.clone()).unwrap_or_default(), "Stage", window, cx),
         host: input(e.map(|c| c.host.clone()).unwrap_or_default(), "db-internal", window, cx),
         port: input(e.map_or(3306, |c| c.port).to_string(), "3306", window, cx),
         user: input(e.map(|c| c.user.clone()).unwrap_or_default(), "user", window, cx),
-        password: input(String::new(), if e.is_some() { "Type to replace" } else { "Password" }, window, cx),
+        password: input(String::new(), if e.is_some_and(|c| c.password_ref.is_none()) || id.is_some() { "Type to replace" } else { "Password" }, window, cx),
         source: Rc::new(std::cell::Cell::new(Source::of(e.and_then(|c| c.password_ref.as_deref())))),
         secret: input(e.and_then(|c| c.password_ref.clone()).filter(|r| Source::of(Some(r)) == Source::OnePassword).unwrap_or_default(), "op://vault/item/password", window, cx),
         kdbx_file: input(kdbx.as_ref().map(|k| k.file.display().to_string()).unwrap_or_default(), "/path/to/file.kdbx", window, cx),
@@ -191,11 +274,13 @@ pub fn connection_dialog(id: Option<String>, saved: Option<Saved>, window: &mut 
             state.update(cx, |i, cx| i.set_value(columns, window, cx));
             state
         },
+        seen: Rc::new(RefCell::new(e.map(|c| c.seen.clone()).unwrap_or_default())),
         said: Rc::default(),
         kept: Rc::default(),
-        keyring_may_hold: e.is_some_and(|c| c.password_ref.is_none() || c.keyring_left),
+        copied_from: password_of.as_ref().map(|c| c.name.clone()),
+        keyring_may_hold: !copying && e.is_some_and(|c| c.password_ref.is_none() || c.keyring_left),
     };
-    if let Some(connection) = e {
+    if let Some(connection) = password_of.as_ref().or(e.filter(|_| !copying)) {
         let (asking, kept) = (crate::db::password::kept(&connection.id, &connection.name, cx), fields.kept.clone());
         window
             .spawn(cx, async move |cx| {
@@ -209,11 +294,22 @@ pub fn connection_dialog(id: Option<String>, saved: Option<Saved>, window: &mut 
     fields.password.update(cx, |i, cx| i.set_masked(true, window, cx));
     let the_id = id.clone().unwrap_or_else(config::new_id);
     let existing = id.is_some();
-    let first = fields.name.clone();
+    let first = if existing || copying { fields.name.clone() } else { fields.url.clone() };
+    let filling = fields.clone();
+    window
+        .subscribe(&fields.url, cx, move |url, event: &InputEvent, window, cx| {
+            if matches!(event, InputEvent::Change)
+                && let Some(parts) = crate::db::url::parse(&url.read(cx).value())
+            {
+                filling.fill(parts, window, cx);
+            }
+        })
+        .detach();
+    let opened_with = fields.typed(cx);
 
     window.open_dialog(cx, move |dialog, _, _| {
         let store = {
-            let (fields, the_id, saved, old_name) = (fields.clone(), the_id.clone(), saved.clone(), old_name.clone());
+            let (fields, the_id, saved, old_name, password_of) = (fields.clone(), the_id.clone(), saved.clone(), old_name.clone(), password_of.clone());
             Rc::new(move |window: &mut Window, cx: &mut App| {
                 let connection = match fields.read(the_id.clone(), cx) {
                     Ok(connection) => connection,
@@ -243,9 +339,10 @@ pub fn connection_dialog(id: Option<String>, saved: Option<Saved>, window: &mut 
                         })
                         .detach();
                 }
+                let copied = password_of.as_ref().filter(|_| password.is_empty() && !by_reference).map(|of| crate::db::password::read_for(of, cx));
                 // Read from the user's store each time: nothing to keep here.
-                if password.is_empty() || by_reference {
-                    if old_name.as_ref().is_some_and(|old| *old != name) {
+                if copied.is_none() && (password.is_empty() || by_reference) {
+                    if !copying && old_name.as_ref().is_some_and(|old| *old != name) {
                         crate::db::password::rename(&id, &name, cx).detach();
                     }
                     if let Some(saved) = saved {
@@ -254,13 +351,23 @@ pub fn connection_dialog(id: Option<String>, saved: Option<Saved>, window: &mut 
                     return;
                 }
                 // Told once the keyring has it: connecting reads it from there.
-                let writing = crate::db::password::write(&id, &name, &password, cx);
                 window
                     .spawn(cx, async move |cx| {
-                        let failed = writing.await.err();
+                        let password = match copied {
+                            Some(reading) => reading.await.map_err(|e| format!("The password was not copied. {}", crate::db::password::told(&e))),
+                            None => Ok(Some(password)),
+                        };
+                        let failed = match password {
+                            Ok(Some(password)) => match cx.update(|_, cx| crate::db::password::write(&id, &name, &password, cx)) {
+                                Ok(writing) => writing.await.err().map(|e| format!("The password was not saved: the system's keyring said {e}")),
+                                Err(_) => return,
+                            },
+                            Ok(None) => None,
+                            Err(why) => Some(why),
+                        };
                         let _ = cx.update(|window, cx| {
-                            if let Some(e) = failed {
-                                window.push_notification(format!("The password was not saved: the system's keyring said {e}"), cx);
+                            if let Some(why) = failed {
+                                window.push_notification(why, cx);
                             }
                             if let Some(saved) = saved {
                                 saved(id, window, cx);
@@ -270,23 +377,22 @@ pub fn connection_dialog(id: Option<String>, saved: Option<Saved>, window: &mut 
                     .detach();
             })
         };
-        // A production connection is changed, or made a development one, only unlocked; whether agents may ask is
-        // not a change of it (each query of theirs is the user's to run).
+        // Out of production's guard only once that is said; any other change is no danger to it.
         let save: Rc<dyn Fn(&mut Window, &mut App)> = {
-            let (store, fields, the_id) = (store.clone(), fields.clone(), the_id.clone());
+            let (store, fields, named) = (store.clone(), fields.clone(), old_name.clone().unwrap_or_default());
             Rc::new(move |window: &mut Window, cx: &mut App| {
-                let agents_alone = fields.password.read(cx).value().is_empty()
-                    && fields.read(the_id.clone(), cx).ok().zip(config::find(&the_id)).is_some_and(|(now, was)| Connection { agents: was.agents, ..now } == was);
-                if was_production && !agents_alone {
+                if was_production && !fields.production.get() {
                     let store = store.clone();
-                    super::sql_guard::production_gate(Rc::new(move |window, cx| store(window, cx)), window, cx);
+                    let ask = crate::dialogs::Ask::new(format!("Make {named} a development connection?"), "Make it development", crate::dialogs::Danger::GoneForGood)
+                        .told("Statements that change data will run on it without asking.");
+                    crate::dialogs::ask(window, cx, ask, move |window, cx| store(window, cx));
                 } else {
                     store(window, cx);
                 }
             })
         };
         let test = {
-            let (fields, the_id) = (fields.clone(), the_id.clone());
+            let (fields, the_id, password_of) = (fields.clone(), the_id.clone(), password_of.clone());
             move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
                 let connection = match fields.read(the_id.clone(), cx) {
                     Ok(connection) => connection,
@@ -298,7 +404,11 @@ pub fn connection_dialog(id: Option<String>, saved: Option<Saved>, window: &mut 
                 *fields.said.borrow_mut() = Some((true, "Connecting…".into()));
                 window.refresh();
                 let typed = fields.password.read(cx).value().to_string();
-                let stored = (connection.password_ref.is_some() || (typed.is_empty() && existing)).then(|| crate::db::password::read_for(&connection, cx));
+                // A copy's is still the first one's, read as that one's: production's only while unlocked.
+                let stored = match &password_of {
+                    Some(of) if typed.is_empty() && connection.password_ref.is_none() => Some(crate::db::password::read_for(of, cx)),
+                    _ => (connection.password_ref.is_some() || (typed.is_empty() && existing)).then(|| crate::db::password::read_for(&connection, cx)),
+                };
                 let said = fields.said.clone();
                 window
                     .spawn(cx, async move |cx| {
@@ -326,8 +436,21 @@ pub fn connection_dialog(id: Option<String>, saved: Option<Saved>, window: &mut 
         };
         let content_fields = fields.clone();
         dialog
-            .title(if existing { "Edit connection" } else { "New connection" })
+            .title(if existing { "Edit connection" } else if copying { "Duplicate connection" } else { "New connection" })
             .w(px(560.))
+            // What was typed is not lost to a click beside it, nor to an Escape without a question.
+            .overlay_closable(false)
+            .on_cancel({
+                let (fields, opened_with) = (fields.clone(), opened_with.clone());
+                move |_, window, cx| {
+                    if fields.typed(cx) == opened_with {
+                        return true;
+                    }
+                    let ask = crate::dialogs::Ask::new("Discard what you changed?", "Discard", crate::dialogs::Danger::GoneForGood).cancel("Keep editing");
+                    crate::dialogs::ask(window, cx, ask, |window, cx| window.defer(cx, |window, cx| window.close_dialog(cx)));
+                    false
+                }
+            })
             .on_ok({
                 let save = save.clone();
                 move |_, window, cx| {
@@ -351,18 +474,11 @@ pub fn connection_dialog(id: Option<String>, saved: Option<Saved>, window: &mut 
                 content.child(
                     v_flex()
                         .gap_2()
+                        .child(row("URL", &f.url))
                         .child(h_flex().gap_1().items_center().child(label("Server")).children(Driver::ALL.into_iter().enumerate().map(|(ix, driver)| {
-                            let (chosen, port, columns) = (f.driver.clone(), f.port.clone(), f.masked_columns.clone());
-                            Button::new(("sql-driver", ix)).xsmall().ghost().label(driver.name()).selected(chosen.get() == driver).on_click(move |_, window, cx| {
-                                let before = chosen.replace(driver);
-                                // A port that was the old server's own follows the new one; so do masked columns.
-                                if port.read(cx).value().trim() == before.default_port().to_string() {
-                                    port.update(cx, |i, cx| i.set_value(driver.default_port().to_string(), window, cx));
-                                }
-                                if own_columns(&columns.read(cx).value()).is_none() {
-                                    let list = mask::columns_of(driver, None).join(", ");
-                                    columns.update(cx, |i, cx| i.set_value(list, window, cx));
-                                }
+                            let fields = f.clone();
+                            Button::new(("sql-driver", ix)).xsmall().ghost().label(driver.name()).selected(f.driver.get() == driver).on_click(move |_, window, cx| {
+                                fields.choose_driver(driver, window, cx);
                                 window.refresh();
                             })
                         })))
@@ -393,6 +509,9 @@ pub fn connection_dialog(id: Option<String>, saved: Option<Saved>, window: &mut 
                                     let typed = !f.password.read(cx).value().is_empty();
                                     let (text, warn) = match f.kept.borrow().clone() {
                                         _ if typed => (format!("Saved in {} when you press Save, never in a file.", keyring_name()), false),
+                                        Some(Kept::As(_) | Kept::Unknown) if f.copied_from.is_some() => {
+                                            (format!("The password of “{}” is copied on Save, unless you type another.", f.copied_from.as_deref().unwrap_or_default()), false)
+                                        }
                                         Some(Kept::As(item)) => (format!("Saved in {} as “{item}”.", keyring_name()), false),
                                         Some(Kept::Nothing) => (format!("No password saved. One typed here goes to {}.", keyring_name()), true),
                                         Some(Kept::Unavailable(why)) => (format!("{} cannot be reached: {why}", keyring_name()), true),
@@ -435,6 +554,41 @@ pub fn connection_dialog(id: Option<String>, saved: Option<Saved>, window: &mut 
                             }
                         })
                         .child(row("Database", &f.database))
+                        .child(h_flex().gap_2().items_center().child(label("Connect")).child({
+                            let (pick, new, picked) = (f.bastion.clone(), f.bastion.clone(), chosen.clone());
+                            let shown = through.as_ref().map_or_else(|| "Directly".to_string(), |b| format!("Through {}", b.name));
+                            Button::new("sql-bastion").small().outline().label(format!("{shown} ▾")).dropdown_menu(move |mut menu, _, _| {
+                                let direct = pick.clone();
+                                menu = menu.item(PopupMenuItem::new("Directly").checked(picked.is_none()).on_click(move |_, window, _| {
+                                    *direct.borrow_mut() = None;
+                                    window.refresh();
+                                }));
+                                let bastions = config::bastions();
+                                if !bastions.is_empty() {
+                                    menu = menu.separator();
+                                }
+                                for bastion in bastions {
+                                    let (choose, id) = (pick.clone(), bastion.id.clone());
+                                    menu = menu.item(PopupMenuItem::new(bastion.name.clone()).checked(picked.as_deref() == Some(bastion.id.as_str())).on_click(move |_, window, _| {
+                                        *choose.borrow_mut() = Some(id.clone());
+                                        window.refresh();
+                                    }));
+                                }
+                                let new = new.clone();
+                                menu.separator().item(PopupMenuItem::new("New bastion…").on_click(move |_, window, cx| {
+                                    let new = new.clone();
+                                    bastion_dialog(None, Some(Rc::new(move |id, window, _| {
+                                        *new.borrow_mut() = Some(id);
+                                        window.refresh();
+                                    })), window, cx);
+                                }))
+                            })
+                        }).when_some(chosen.clone(), |row, id| {
+                            row.child(Button::new("sql-bastion-edit").xsmall().ghost().label("Edit bastion…").on_click(move |_, window, cx| {
+                                bastion_dialog(Some(id.clone()), Some(Rc::new(|_, window, _| window.refresh())), window, cx);
+                            }))
+                        }))
+                        .when(on, |this| this.child(div().text_xs().text_color(muted).child("The host above is as the bastion knows it.")))
                         .child(h_flex().gap_1().items_center().child(label("Profile")).children([(false, "Development"), (true, "Production")].into_iter().map(|(on, name)| {
                             let production = f.production.clone();
                             Button::new(SharedString::from(format!("sql-profile-{name}")))
@@ -450,10 +604,19 @@ pub fn connection_dialog(id: Option<String>, saved: Option<Saved>, window: &mut 
                         })))
                         .when(f.production.get(), |this| {
                             this.child(h_flex().gap_2().child(div().w(px(96.)).flex_none()).child(div().flex_1().min_w_0().text_xs().text_color(muted).child(format!(
-                                "Locked: nothing runs on it until you unlock production, which asks first; then {}.",
+                                "What reads runs at once, in a session the server keeps read-only. What changes something is shown and asked first; the connection then takes changes {}.",
                                 crate::db::guard::lasts()
                             ))))
                         })
+                        .children(seen_row(&f.seen, label("Listed in"), cx))
+                        .child({
+                            let advanced = f.advanced.clone();
+                            Button::new("sql-advanced").xsmall().ghost().self_start().label(if f.advanced.get() { "▾ Agents, color, encryption" } else { "▸ Agents, color, encryption" }).on_click(move |_, window, _| {
+                                advanced.set(!advanced.get());
+                                window.refresh();
+                            })
+                        })
+                        .when(f.advanced.get(), |this| this
                         // Redis takes no statements: nothing for agents to ask.
                         .when(f.driver.get() != Driver::Redis, |this| this.child(h_flex().gap_1().items_center().child(label("Agents")).children([(false, "Not allowed"), (true, "May ask")].into_iter().map(|(on, name)| {
                             let agents = f.agents.clone();
@@ -506,41 +669,6 @@ pub fn connection_dialog(id: Option<String>, saved: Option<Saved>, window: &mut 
                                 window.refresh();
                             })
                         })))
-                        .child(h_flex().gap_2().items_center().child(label("Connect")).child({
-                            let (pick, new, picked) = (f.bastion.clone(), f.bastion.clone(), chosen.clone());
-                            let shown = through.as_ref().map_or_else(|| "Directly".to_string(), |b| format!("Through {}", b.name));
-                            Button::new("sql-bastion").small().outline().label(format!("{shown} ▾")).dropdown_menu(move |mut menu, _, _| {
-                                let direct = pick.clone();
-                                menu = menu.item(PopupMenuItem::new("Directly").checked(picked.is_none()).on_click(move |_, window, _| {
-                                    *direct.borrow_mut() = None;
-                                    window.refresh();
-                                }));
-                                let bastions = config::bastions();
-                                if !bastions.is_empty() {
-                                    menu = menu.separator();
-                                }
-                                for bastion in bastions {
-                                    let (choose, id) = (pick.clone(), bastion.id.clone());
-                                    menu = menu.item(PopupMenuItem::new(bastion.name.clone()).checked(picked.as_deref() == Some(bastion.id.as_str())).on_click(move |_, window, _| {
-                                        *choose.borrow_mut() = Some(id.clone());
-                                        window.refresh();
-                                    }));
-                                }
-                                let new = new.clone();
-                                menu.separator().item(PopupMenuItem::new("New bastion…").on_click(move |_, window, cx| {
-                                    let new = new.clone();
-                                    bastion_dialog(None, Some(Rc::new(move |id, window, _| {
-                                        *new.borrow_mut() = Some(id);
-                                        window.refresh();
-                                    })), window, cx);
-                                }))
-                            })
-                        }).when_some(chosen.clone(), |row, id| {
-                            row.child(Button::new("sql-bastion-edit").xsmall().ghost().label("Edit bastion…").on_click(move |_, window, cx| {
-                                bastion_dialog(Some(id.clone()), Some(Rc::new(|_, window, _| window.refresh())), window, cx);
-                            }))
-                        }))
-                        .when(on, |this| this.child(div().text_xs().text_color(muted).child("The host above is as the bastion knows it.")))
                         .child(h_flex().gap_1().items_center().child(label("Encryption")).children(TlsMode::ALL.into_iter().enumerate().map(|(ix, option)| {
                             let tls = f.tls.clone();
                             Button::new(("sql-tls", ix)).xsmall().ghost().label(option.name()).selected(mode == option).on_click(move |_, window, _| {
@@ -556,7 +684,11 @@ pub fn connection_dialog(id: Option<String>, saved: Option<Saved>, window: &mut 
                             TlsMode::Require => "Always encrypted; the server's certificate is not checked.",
                             TlsMode::Verify => "Always encrypted, and the certificate has to be this server's.",
                         }))
-                        .when_some(said, |this, (good, text)| this.child(div().id("sql-test-said").test_support().text_xs().text_color(if good { crate::theme::signals(cx).good } else { crate::theme::signals(cx).bad }).child(text))),
+                        )
+                        // Its room is there before it is said: the buttons stay under the pointer.
+                        .child(div().id("sql-test-said").test_support().h(px(34.)).overflow_y_scroll().text_xs().when_some(said, |this, (good, text)| {
+                            this.text_color(if good { crate::theme::signals(cx).good } else { crate::theme::signals(cx).bad }).child(crate::copying::text("sql-test-text", text))
+                        })),
                 )
             })
             .footer(
@@ -775,9 +907,6 @@ pub fn import_dialog(window: &mut Window, cx: &mut App) {
             .child(div().flex_1())
             .child(Button::new("sql-import-cancel").ghost().label("Cancel").on_click(|_, window, cx| window.close_dialog(cx))).child(
                 Button::new("sql-import-run").primary().label("Import").on_click(move |_, window, cx| {
-                    let held = taking.clone();
-                    let import: super::sql_guard::Then = Rc::new(move |window: &mut Window, cx: &mut App| {
-                        let taking = held.clone();
                         if let Some(items) = taking.borrow().as_ref() {
                             for (item, take) in items {
                                 if *take {
@@ -799,16 +928,6 @@ pub fn import_dialog(window: &mut Window, cx: &mut App) {
                         }
                         window.close_dialog(cx);
                         window.refresh();
-                    });
-                    // Over a production connection, as in its own form: only unlocked.
-                    let over_production = taking.borrow().as_ref().is_some_and(|items| {
-                        items.iter().any(|(item, take)| *take && config::find(&item.connection.id).is_some_and(|here| here.production))
-                    });
-                    if over_production {
-                        super::sql_guard::production_gate(import, window, cx);
-                    } else {
-                        import(window, cx);
-                    }
                 }),
             ))
     });
@@ -880,4 +999,185 @@ pub fn ask_master_password(file: PathBuf, waiting: Rc<std::cell::Cell<usize>>, c
         });
     });
     rx
+}
+
+/// Where the connection is listed: everywhere, or in the spaces or projects marked. Nothing to choose where there is
+/// one project and no space.
+fn seen_row(seen: &Rc<RefCell<Seen>>, label: Div, cx: &App) -> Option<AnyElement> {
+    let (spaces, projects) = (seen::spaces(), seen::projects());
+    let now = seen.borrow().clone();
+    if now == Seen::Everywhere && spaces.is_empty() && projects.len() < 2 {
+        return None;
+    }
+    let kind = |id: &'static str, name: &'static str, on: bool, to: Seen| {
+        let seen = seen.clone();
+        Button::new(id).xsmall().ghost().label(name).selected(on).on_click(move |_, window, _| {
+            if !on {
+                *seen.borrow_mut() = to.clone();
+            }
+            window.refresh();
+        })
+    };
+    let choices: Vec<(String, bool, Seen)> = match &now {
+        Seen::Everywhere => Vec::new(),
+        Seen::Spaces(chosen) => spaces.iter().map(|(id, name)| (name.clone(), chosen.contains(id), Seen::Spaces(toggled(chosen, id)))).collect(),
+        Seen::Projects(chosen) => projects.iter().map(|p| (p.name.clone(), chosen.contains(&p.path), Seen::Projects(toggled(chosen, &p.path)))).collect(),
+    };
+    let row = h_flex()
+        .gap_1()
+        .items_center()
+        .child(label)
+        .child(kind("sql-seen-everywhere", "Everywhere", now == Seen::Everywhere, Seen::Everywhere))
+        .when(!spaces.is_empty(), |row| row.child(kind("sql-seen-spaces", "Some spaces", matches!(now, Seen::Spaces(_)), Seen::Spaces(Vec::new()))))
+        .child(kind("sql-seen-projects", "Some projects", matches!(now, Seen::Projects(_)), Seen::Projects(Vec::new())));
+    let marks = choices.into_iter().enumerate().map(|(ix, (name, on, to))| {
+        let seen = seen.clone();
+        Button::new(("sql-seen", ix)).xsmall().outline().label(if on { format!("✓ {name}") } else { name }).selected(on).on_click(move |_, window, _| {
+            *seen.borrow_mut() = to.clone();
+            window.refresh();
+        })
+    });
+    let chosen = now != Seen::Everywhere;
+    Some(
+        v_flex()
+            .gap_1()
+            .child(row)
+            .when(chosen, |this| {
+                this.child(
+                    h_flex().gap_2().items_start().child(div().w(px(96.)).flex_none()).child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_1()
+                            .child(div().id("sql-seen-list").max_h(px(96.)).overflow_y_scroll().child(h_flex().flex_wrap().gap_1().children(marks)))
+                            .child(div().text_xs().text_color(cx.theme().muted_foreground).child("Elsewhere it is behind the line “more from other projects”.")),
+                    ),
+                )
+            })
+            .into_any_element(),
+    )
+}
+
+/// With `one` where it was not, without it where it was.
+fn toggled<T: Clone + PartialEq>(chosen: &[T], one: &T) -> Vec<T> {
+    let mut out: Vec<T> = chosen.iter().filter(|c| *c != one).cloned().collect();
+    if out.len() == chosen.len() {
+        out.push(one.clone());
+    }
+    out
+}
+
+/// Removes a connection once that is said: its password, history and what was read of it go too.
+pub fn remove_connection(id: &str, window: &mut Window, cx: &mut App) {
+    let Some(connection) = config::find(id) else { return };
+    let production = if connection.production { "It is a production connection. " } else { "" };
+    let ask = crate::dialogs::Ask::new(format!("Remove {}?", connection.name), "Remove", crate::dialogs::Danger::GoneForGood)
+        .told(format!("{production}Its password saved here and its history of statements go with it. Nothing changes on the server."));
+    let id = connection.id;
+    crate::dialogs::ask(window, cx, ask, move |window, cx| {
+        config::remove(&id);
+        crate::task::forget_in_panel(&id, cx);
+        crate::db::guard::lock(&id);
+        crate::db::password::delete(&id, cx).detach();
+        crate::db::history::clear(Some(id.clone()));
+        crate::db::schema_cache::forget(&id);
+        let gone = id.clone();
+        cx.background_spawn(async move { crate::db::table_tab::forget(&gone) }).detach();
+        window.refresh();
+    });
+}
+
+/// The connections, by name, production ones last and red, with a search over them: `then` with the one chosen.
+/// Enter takes the first found, unless that is production: it takes the pointer. Those listed in other projects than
+/// `task`'s are under a line that shows them, `all` at once.
+pub fn choose_connection_dialog(title: &'static str, task: PathBuf, all: bool, then: Rc<dyn Fn(String, &mut Window, &mut App)>, window: &mut Window, cx: &mut App) {
+    let search = cx.new(|cx| InputState::new(window, cx).placeholder("Find by name or host"));
+    window.subscribe(&search, cx, |_, event: &InputEvent, window, _| if matches!(event, InputEvent::Change) { window.refresh() }).detach();
+    let focused = search.clone();
+    let all = Rc::new(std::cell::Cell::new(all));
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let (muted, bad) = (cx.theme().muted_foreground, crate::theme::signals(cx).bad);
+        let words = search.read(cx).value().trim().to_lowercase();
+        let hit = |c: &Connection| c.name.to_lowercase().contains(&words) || c.host.to_lowercase().contains(&words);
+        let (mut found, mut others) = seen::parted(&task);
+        found.retain(hit);
+        others.retain(hit);
+        let (all, here, more) = (all.clone(), found.len(), if all.get() { 0 } else { others.len() });
+        if all.get() {
+            found.extend(others);
+        }
+        let first = found.first().filter(|c| !c.production).map(|c| c.id.clone());
+        let (enter, click, field) = (then.clone(), then.clone(), search.clone());
+        dialog
+            .title(title)
+            .w(px(520.))
+            .on_ok(move |_, window, cx| {
+                if let Some(id) = first.clone() {
+                    window.close_dialog(cx);
+                    enter(id, window, cx);
+                }
+                false
+            })
+            .content(move |content, _, _| {
+                let mut production = false;
+                let mut rows: Vec<AnyElement> = Vec::new();
+                for (ix, c) in found.iter().enumerate() {
+                    if ix == here {
+                        production = false;
+                        rows.push(div().pt_2().px_2().text_xs().text_color(muted).child("FROM OTHER PROJECTS").into_any_element());
+                    }
+                    if c.production && !std::mem::replace(&mut production, true) {
+                        rows.push(div().pt_2().px_2().text_xs().text_color(bad).child("PRODUCTION").into_any_element());
+                    }
+                    let (click, id) = (click.clone(), c.id.clone());
+                    let about = format!("{} · {}@{}:{}{}", c.driver.name(), c.user, c.host, c.port, c.ssh.as_ref().map(|h| format!(" · through {}", h.host)).unwrap_or_default());
+                    rows.push(
+                        h_flex()
+                            .id(("sql-which-row", ix))
+                            .test_support()
+                            .gap_2()
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .hover(|row| row.bg(muted.opacity(0.15)))
+                            .child(div().size(px(8.)).flex_none().rounded_full().when_some(config::hue(c.color), |dot, color| dot.bg(color)))
+                            .child(v_flex().flex_1().min_w_0().child(div().text_sm().when(c.production, |name| name.text_color(bad)).child(c.name.clone())).child(div().text_xs().text_color(muted).truncate().child(about)))
+                            .on_click(move |_, window, cx| {
+                                window.close_dialog(cx);
+                                click(id.clone(), window, cx);
+                            })
+                            .into_any_element(),
+                    );
+                }
+                if more > 0 {
+                    let all = all.clone();
+                    rows.push(
+                        div()
+                            .id("sql-which-more")
+                            .test_support()
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .text_sm()
+                            .text_color(muted)
+                            .cursor_pointer()
+                            .hover(|row| row.bg(muted.opacity(0.15)))
+                            .child(seen::more(more))
+                            .on_click(move |_, window, _| {
+                                all.set(true);
+                                window.refresh();
+                            })
+                            .into_any_element(),
+                    );
+                }
+                content.child(
+                    v_flex()
+                        .gap_2()
+                        .child(Input::new(&field))
+                        .child(v_flex().id("sql-which").h(px(380.)).overflow_y_scroll().gap_1().children(rows).when(found.is_empty() && more == 0, |list| list.child(div().px_2().text_sm().text_color(muted).child("No such connection")))),
+                )
+            })
+    });
+    focused.update(cx, |i, cx| i.focus(window, cx));
 }

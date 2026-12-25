@@ -238,6 +238,10 @@ impl FileView {
 
     /// The keyboard to the file: its text, or, drawn alone, the drawing (a picture's zoom keys).
     pub(super) fn focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A table's tab has no text to type in.
+        if self.is_table_tab() {
+            return self.preview.focus.get_or_insert_with(|| cx.focus_handle()).focus(window, cx);
+        }
         if self.preview.look != Look::Preview || self.preview_kind().is_none() {
             return self.editor.read(cx).focus_handle(cx).focus(window, cx);
         }

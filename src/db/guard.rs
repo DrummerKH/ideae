@@ -1,50 +1,78 @@
-//! Production connections: a safety catch. Nothing runs on one until
-//! production is unlocked, which asks first; unlocked, all of them run for
-//! a while and lock again by themselves. It keeps a statement from going to
-//! production by mistake; it is no secret, and keeps nothing from a program
-//! that has the connection's login.
+//! Production connections: a safety catch on what writes. What only reads runs
+//! at once, in a session the server itself keeps read-only; anything else asks
+//! first, and then that one connection is open for a while and locks again by
+//! itself. It keeps a statement from changing production by mistake; it is no
+//! secret, and keeps nothing from a program that has the connection's login.
 
 use std::{
+    collections::BTreeMap,
     sync::Mutex,
     time::{Duration, Instant, SystemTime},
 };
 
-use super::config::{self, Connection};
+use super::config::{self, Connection, Driver};
 
-pub const LOCKED: &str = "Production is locked: unlock it to run this";
-/// How long production stays unlocked; [`MANUAL`] until it is locked again by hand.
+pub const LOCKED: &str = "Production is locked: only what reads runs until you unlock it";
+/// How long a production connection stays unlocked; [`MANUAL`] until it is locked again by hand.
 pub const MINUTES: [u32; 7] = [5, 10, 15, 30, 60, 120, MANUAL];
 pub const MANUAL: u32 = 0;
+/// Requests of `.http` files to a production environment: no connection, unlocked as one of their own.
+pub const HTTP: &str = "http:production";
 
-struct Open {
-    /// When it locks again by itself, and the same moment on the clock, to
-    /// show; never when unlocked by hand.
-    until: Option<(Instant, SystemTime)>,
-}
+/// When it locks again by itself, and the same moment on the clock, to show; none when unlocked by hand.
+type Until = Option<(Instant, SystemTime)>;
 
-static OPEN: Mutex<Option<Open>> = Mutex::new(None);
+/// What is unlocked, by the connection's id.
+static OPEN: Mutex<BTreeMap<String, Until>> = Mutex::new(BTreeMap::new());
 
-/// Locked again once its time is up. Both clocks are asked: `Instant`
-/// stands still while the machine sleeps, the wall clock does not.
-pub fn is_open() -> bool {
+/// What is unlocked now. Both clocks are asked: `Instant` stands still while
+/// the machine sleeps, the wall clock does not.
+fn open_now<T>(read: impl FnOnce(&mut BTreeMap<String, Until>) -> T) -> T {
     let mut open = OPEN.lock().unwrap_or_else(|e| e.into_inner());
-    if open.as_ref().and_then(|o| o.until).is_some_and(|(until, clock)| Instant::now() >= until || SystemTime::now() >= clock) {
-        *open = None;
-    }
-    open.is_some()
+    open.retain(|_, until| !until.is_some_and(|(until, clock)| Instant::now() >= until || SystemTime::now() >= clock));
+    read(&mut open)
 }
 
-/// Until when it is unlocked, on the clock; none while locked or unlocked by hand.
-pub fn open_until() -> Option<SystemTime> {
-    is_open().then(|| OPEN.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|o| o.until).map(|(_, clock)| clock)).flatten()
+pub fn is_open(id: &str) -> bool {
+    open_now(|open| open.contains_key(id))
+}
+
+fn said(until: Until) -> String {
+    match until {
+        Some((_, clock)) => format!("until {}", crate::local_time::hour_minute(clock)),
+        None => "until you lock it".into(),
+    }
 }
 
 /// While unlocked, until when: "until 14:30", or until it is locked by hand.
-pub fn unlocked_until() -> Option<String> {
-    is_open().then(|| match open_until() {
-        Some(until) => format!("until {}", crate::local_time::hour_minute(until)),
-        None => "until you lock it".into(),
-    })
+pub fn unlocked_until(id: &str) -> Option<String> {
+    open_now(|open| open.get(id).copied()).map(said)
+}
+
+/// One that is unlocked, as the title bar and Settings tell it.
+pub struct Opened {
+    pub id: String,
+    pub name: String,
+    /// "until 14:30", or until locked by hand.
+    pub until: String,
+}
+
+/// All that is unlocked, by name.
+pub fn opened() -> Vec<Opened> {
+    let open = open_now(|open| open.iter().map(|(id, until)| (id.clone(), *until)).collect::<Vec<_>>());
+    let name = |id: &str| if id == HTTP { "Production requests".to_string() } else { config::find(id).map_or_else(|| "Production".to_string(), |c| c.name) };
+    let mut opened: Vec<Opened> = open.into_iter().map(|(id, until)| Opened { name: name(&id), until: said(until), id }).collect();
+    opened.sort_by_cached_key(|o| o.name.to_lowercase());
+    opened
+}
+
+/// The same in a few words: the one by its name, several by their number.
+pub fn unlocked() -> Option<String> {
+    match opened().as_slice() {
+        [] => None,
+        [one] => Some(format!("{} unlocked {}", one.name, one.until)),
+        several => Some(format!("{} production connections unlocked", several.len())),
+    }
 }
 
 /// How long an unlock lasts, as a choice says it: "10 min", "1 h", "Manual".
@@ -71,31 +99,29 @@ pub fn lasts_for(minutes: u32) -> String {
     }
 }
 
-/// How long until it locks again by itself.
+/// How long until the next of them locks again by itself.
 pub fn left() -> Option<Duration> {
-    is_open()
-        .then(|| {
-            OPEN.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|o| o.until).map(|(until, clock)| {
-                let by_clock = clock.duration_since(SystemTime::now()).unwrap_or_default();
-                until.saturating_duration_since(Instant::now()).min(by_clock)
-            })
-        })
-        .flatten()
+    open_now(|open| open.values().flatten().map(|(until, clock)| until.saturating_duration_since(Instant::now()).min(clock.duration_since(SystemTime::now()).unwrap_or_default())).min())
 }
 
-pub(super) fn unlock_for(lasts: Option<Duration>) {
+pub(super) fn unlock_for(id: &str, lasts: Option<Duration>) {
     let until = lasts.map(|lasts| (Instant::now() + lasts, SystemTime::now() + lasts));
-    *OPEN.lock().unwrap_or_else(|e| e.into_inner()) = Some(Open { until });
+    open_now(|open| open.insert(id.to_string(), until));
 }
 
-/// Unlocked for the time chosen, or until locked by hand. Each start of the app is locked.
-pub fn unlock() {
+/// This connection unlocked for the time chosen, or until locked by hand. Each start of the app is locked.
+pub fn unlock(id: &str) {
     let minutes = config::production_minutes();
-    unlock_for((minutes != MANUAL).then(|| Duration::from_secs(u64::from(minutes) * 60)));
+    unlock_for(id, (minutes != MANUAL).then(|| Duration::from_secs(u64::from(minutes) * 60)));
 }
 
-pub fn lock() {
-    *OPEN.lock().unwrap_or_else(|e| e.into_inner()) = None;
+pub fn lock(id: &str) {
+    open_now(|open| open.remove(id));
+    LOCKS.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+}
+
+pub fn lock_all() {
+    open_now(BTreeMap::clear);
     LOCKS.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
 }
 
@@ -136,11 +162,36 @@ impl Unlock {
     }
 }
 
-/// Whether statements may go to this connection now. Its profile as it is
+/// Whether what writes may go to this connection now. Its profile as it is
 /// now, not as it was when a session took its copy.
-pub fn may_run(connection: &Connection) -> Result<(), String> {
+pub fn may_write(connection: &Connection) -> Result<(), String> {
     let production = config::find(&connection.id).map_or(connection.production, |now| now.production);
-    if production && !is_open() { Err(LOCKED.into()) } else { Ok(()) }
+    if production && !is_open(&connection.id) { Err(LOCKED.into()) } else { Ok(()) }
+}
+
+/// Whether this statement may go to this connection now.
+pub fn may_run(connection: &Connection, sql: &str) -> Result<(), String> {
+    may_write(connection).or_else(|locked| if reads(sql, connection.driver) { Ok(()) } else { Err(locked) })
+}
+
+/// Whether a statement only reads. What is not known to counts as a write.
+pub fn reads(sql: &str, driver: Driver) -> bool {
+    match driver {
+        Driver::Redis => super::redis_backend::reads(sql),
+        // Neither which database is used nor taking back changes anything in one.
+        _ => harmless(sql) || super::for_agents::only_reads(sql, driver).is_ok(),
+    }
+}
+
+/// `USE x`, and a `ROLLBACK` of this session's own: `ROLLBACK PREPARED` throws away another's, read-only or not.
+fn harmless(sql: &str) -> bool {
+    let words = super::statement::top_words(sql);
+    let one = !sql.trim().trim_end_matches(';').contains(';') && !["/*!", "/*M!", "/*m!"].iter().any(|c| sql.contains(c));
+    one && match words.first().map(String::as_str) {
+        Some("use") => true,
+        Some("rollback") => !words.iter().any(|w| w == "prepared"),
+        _ => false,
+    }
 }
 
 /// Tests that lock or unlock hold this: the state is the process's.
@@ -172,20 +223,36 @@ mod tests {
             masked_columns: None,
             password_ref: None,
             keyring_left: false,
+            seen: Default::default(),
         };
-        lock();
-        assert_eq!(may_run(&connection(true)), Err(LOCKED.into()));
-        assert_eq!(may_run(&connection(false)), Ok(()));
-        unlock_for(Some(Duration::from_secs(60)));
-        assert!(may_run(&connection(true)).is_ok() && open_until().is_some() && left().is_some());
-        unlock_for(Some(Duration::ZERO));
-        assert_eq!(may_run(&connection(true)), Err(LOCKED.into()));
+        lock_all();
+        assert_eq!(may_write(&connection(true)), Err(LOCKED.into()));
+        assert_eq!(may_write(&connection(false)), Ok(()));
+        // What reads runs all the same; what is not known to read does not.
+        let locked = connection(true);
+        for sql in ["select 1", "with a as (select 1) select * from a", "show tables", "explain select 1", "use app;", "rollback", "select * from t where a like '%delete%'"] {
+            assert_eq!(may_run(&locked, sql), Ok(()), "{sql}");
+        }
+        for sql in ["delete from t where id = 1", "with a as (delete from t) select 1", "select 1 into t2", "select * from t for update", "call p()", "set x = 1", "use app; drop table t", "drop table t"] {
+            assert!(may_run(&locked, sql).is_err() && may_run(&connection(false), sql).is_ok(), "{sql}");
+        }
+        unlock_for("other", Some(Duration::from_secs(60)));
+        assert_eq!(may_write(&connection(true)), Err(LOCKED.into()), "another's unlock is not its own");
+        unlock_for("c", None);
+        assert_eq!(opened().into_iter().map(|o| o.id).collect::<Vec<_>>(), ["c", "other"]);
+        lock("c");
+        assert_eq!(opened().into_iter().map(|o| o.id).collect::<Vec<_>>(), ["other"], "one locked, the other as it was");
+        lock("other");
+        unlock_for("c", Some(Duration::from_secs(60)));
+        assert!(may_write(&connection(true)).is_ok() && left().is_some());
+        unlock_for("c", Some(Duration::ZERO));
+        assert_eq!(may_write(&connection(true)), Err(LOCKED.into()));
         // By hand: open with no end, until locked.
-        unlock_for(None);
-        assert!(may_run(&connection(true)).is_ok() && open_until().is_none() && left().is_none());
-        assert_eq!(unlocked_until().as_deref(), Some("until you lock it"));
-        lock();
-        assert_eq!(may_run(&connection(true)), Err(LOCKED.into()));
+        unlock_for("c", None);
+        assert!(may_write(&connection(true)).is_ok() && left().is_none());
+        assert_eq!(unlocked_until("c").as_deref(), Some("until you lock it"));
+        lock_all();
+        assert_eq!(may_write(&connection(true)), Err(LOCKED.into()));
         assert_eq!((lasts_label(5), lasts_label(60), lasts_label(120), lasts_label(MANUAL)), ("5 min".into(), "1 h".into(), "2 h".into(), "Manual".into()));
     }
 
@@ -193,12 +260,22 @@ mod tests {
     #[test]
     fn a_task_s_unlock_is_its_own() {
         let _one = TESTS.lock().unwrap_or_else(|e| e.into_inner());
-        lock();
+        lock_all();
         let unlock = Unlock::now();
-        assert!(unlock.is_open() && !is_open(), "production stays locked for the rest");
+        assert!(unlock.is_open() && !is_open("c"), "production stays locked for the rest");
         let over = Unlock { until: Some((Instant::now(), SystemTime::now())), ..unlock };
         assert!(!over.is_open(), "its time is up");
-        lock();
+        lock_all();
         assert!(!unlock.is_open(), "locked by hand: every task's too");
+    }
+
+    #[test]
+    fn only_this_session_s_rollback_goes_by_itself() {
+        for sql in ["ROLLBACK", "rollback work;", "ROLLBACK TO SAVEPOINT a", "USE shop"] {
+            assert!(reads(sql, Driver::Postgres), "{sql}");
+        }
+        for sql in ["ROLLBACK PREPARED 'order-42'", "rollback /* x */ prepared 'a'", "ROLLBACK; DELETE FROM t", "ROLLBACK /*! AND CHAIN */"] {
+            assert!(!reads(sql, Driver::Postgres), "{sql}");
+        }
     }
 }

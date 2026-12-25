@@ -97,6 +97,7 @@ impl Workspace {
                 }
             }
         }
+        crate::db::seen::tell(self.places());
         *crate::sysmon::OUT_OF_WINDOW.lock().unwrap() = hidden;
         *crate::sysmon::TASK_NAMES.lock().unwrap() = Some(names);
         // The tasks the sums are of, as they choose them (of the space, whatever a presentation keeps).
@@ -108,6 +109,20 @@ impl Workspace {
         let counted: Vec<PathBuf> = counted.cloned().collect();
         self.used.usage_seen = counted;
         self.recount_usage()
+    }
+
+    /// The spaces, projects and tasks, for what is listed by them (`db::seen`).
+    fn places(&self) -> crate::db::seen::Known {
+        use crate::db::seen::{Known, Place, Project};
+        let place = |p: &super::Project, t: &super::TaskEntry| match p.chats {
+            true => Place { project: None, space: t.chat_space.clone() },
+            false => Place { project: Some(p.path.clone()), space: p.space.clone() },
+        };
+        Known {
+            spaces: self.spaces.iter().map(|s| (s.id.clone(), s.name.clone())).collect(),
+            projects: self.projects.iter().filter(|p| !p.chats).map(|p| Project { path: p.path.clone(), name: p.name.clone(), space: p.space.clone() }).collect(),
+            tasks: self.projects.iter().flat_map(|p| p.tasks.iter().map(move |t| (t.path.clone(), place(p, t)))).collect(),
+        }
     }
 
     /// The first project of the space in the window: where a new task

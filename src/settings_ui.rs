@@ -1076,34 +1076,25 @@ fn databases_page() -> SettingPage {
         let empty = connections.is_empty();
         let rows = connections.into_iter().enumerate().map(|(ix, c)| {
             let through = c.ssh.as_ref().map(|hop| format!(" · through {}", hop.host)).unwrap_or_default();
-            let about = format!("{} · {}@{}:{}{through}", c.driver.name(), c.user, c.host, c.port);
-            let (edit, remove, production) = (c.id.clone(), c.id.clone(), c.production);
+            let listed = c.seen.told().map(|names| format!(" · in {names}")).unwrap_or_default();
+            let about = format!("{} · {}@{}:{}{through}{listed}", c.driver.name(), c.user, c.host, c.port);
+            let (edit, copy, remove, production) = (c.id.clone(), c.id.clone(), c.id.clone(), c.production);
+            let name = h_flex().gap_2().text_sm().child(c.name).when(production, |name| name.child(div().text_xs().text_color(crate::theme::signals(cx).bad).child("PRODUCTION")));
             h_flex()
                 .id(SharedString::from(format!("db-connection-{ix}")))
                 .test_support()
                 .gap_2()
                 .py_1()
                 .items_center()
-                .child(gpui_kit::component::v_flex().flex_1().min_w_0().child(div().text_sm().child(c.name)).child(div().text_xs().text_color(muted).truncate().child(about)))
+                .child(gpui_kit::component::v_flex().flex_1().min_w_0().child(name).child(div().text_xs().text_color(muted).truncate().child(about)))
                 .child(Button::new(SharedString::from(format!("db-edit-{ix}"))).xsmall().ghost().label("Edit…").on_click(move |_, window, cx| {
                     crate::task::connection_dialog(Some(edit.clone()), Some(Rc::new(|_, window, _| window.refresh())), window, cx);
                 }))
-                .child(Button::new(SharedString::from(format!("db-remove-{ix}"))).xsmall().ghost().label("Remove").on_click(move |_, window, cx| {
-                    let remove = remove.clone();
-                    let go: Rc<dyn Fn(&mut Window, &mut App)> = Rc::new(move |window, cx| {
-                        crate::db::config::remove(&remove);
-                        crate::task::forget_in_panel(&remove, cx);
-                        crate::db::password::delete(&remove, cx).detach();
-                        crate::db::history::clear(Some(remove.clone()));
-                        crate::db::schema_cache::forget(&remove);
-                        window.refresh();
-                    });
-                    // A production connection goes only unlocked, as it is changed.
-                    if production {
-                        crate::task::production_gate(go, window, cx);
-                    } else {
-                        go(window, cx);
-                    }
+                .child(Button::new(SharedString::from(format!("db-duplicate-{ix}"))).xsmall().ghost().label("Duplicate…").on_click(move |_, window, cx| {
+                    crate::task::duplicate_dialog(&copy, Some(Rc::new(|_, window, _| window.refresh())), window, cx);
+                }))
+                .child(Button::new(SharedString::from(format!("db-remove-{ix}"))).xsmall().ghost().label("Remove…").on_click(move |_, window, cx| {
+                    crate::task::remove_connection(&remove, window, cx);
                 }))
         });
         gpui_kit::component::v_flex()
@@ -1127,7 +1118,7 @@ fn databases_page() -> SettingPage {
         let rows = list.into_iter().enumerate().map(|(ix, b)| {
             let uses = crate::db::config::bastion_uses(&b.id);
             let about = format!("{}@{}:{} · {}", b.hop.user, b.hop.host, b.hop.port, if uses == 1 { "1 connection".to_string() } else { format!("{uses} connections") });
-            let (edit, remove) = (b.id.clone(), b.id.clone());
+            let (edit, remove, name) = (b.id.clone(), b.id.clone(), b.name.clone());
             h_flex()
                 .id(SharedString::from(format!("db-bastion-{ix}")))
                 .gap_2()
@@ -1137,9 +1128,13 @@ fn databases_page() -> SettingPage {
                 .child(Button::new(SharedString::from(format!("db-bastion-edit-{ix}"))).xsmall().ghost().label("Edit…").on_click(move |_, window, cx| {
                     crate::task::bastion_dialog(Some(edit.clone()), Some(Rc::new(|_, window, _| window.refresh())), window, cx);
                 }))
-                .child(Button::new(SharedString::from(format!("db-bastion-remove-{ix}"))).xsmall().ghost().label("Remove").disabled(uses > 0).tooltip("Only when no connection goes through it").on_click(move |_, window, _| {
-                    crate::db::config::remove_bastion(&remove);
-                    window.refresh();
+                .child(Button::new(SharedString::from(format!("db-bastion-remove-{ix}"))).xsmall().ghost().label("Remove").disabled(uses > 0).tooltip("Only when no connection goes through it").on_click(move |_, window, cx| {
+                    let remove = remove.clone();
+                    let ask = crate::dialogs::Ask::new(format!("Remove the bastion {name}?"), "Remove", crate::dialogs::Danger::GoneForGood);
+                    crate::dialogs::ask(window, cx, ask, move |window, _| {
+                        crate::db::config::remove_bastion(&remove);
+                        window.refresh();
+                    });
                 }))
         });
         gpui_kit::component::v_flex()
@@ -1152,17 +1147,18 @@ fn databases_page() -> SettingPage {
     });
     let production = SettingItem::render(|_, _, cx| {
         let muted = cx.theme().muted_foreground;
-        let until = crate::db::guard::unlocked_until();
+        let open = crate::db::guard::unlocked();
         let minutes = crate::db::config::production_minutes();
         let count = crate::db::config::list().iter().filter(|c| c.production).count();
-        let state = match &until {
-            Some(until) => format!("Unlocked {until}. {count} production connections."),
-            None => format!("Locked. {count} production connections."),
+        let state = match &open {
+            Some(what) => format!("{what}."),
+            None if count == 1 => "1 production connection, locked.".to_string(),
+            None => format!("{count} production connections, all locked."),
         };
         gpui_kit::component::v_flex()
             .gap_2()
             .child(div().text_xs().text_color(muted).child(
-                "A connection with the Production profile runs nothing until production is unlocked, which asks first, and then for a while only: a statement does not go there by mistake. Manual: unlocked until you lock it. Each start of the app is locked.",
+                "On a connection with the Production profile what reads runs at once, in a session its server keeps read-only. What changes something is shown and asked first; that connection then takes changes without asking for a while. Manual: until you lock it. Each start of the app is locked.",
             ))
             .child(div().text_sm().child(state))
             .child(
@@ -1177,14 +1173,7 @@ fn databases_page() -> SettingPage {
                         })
                     })),
             )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(Button::new("prod-lock").small().outline().label("Lock now").disabled(until.is_none()).on_click(|_, _, cx| crate::task::lock_now(cx)))
-                    .when(until.is_none() && count > 0, |row| {
-                        row.child(Button::new("prod-unlock-now").small().outline().label("Unlock…").on_click(|_, window, cx| crate::task::production_gate(Rc::new(|_, _| {}), window, cx)))
-                    }),
-            )
+            .child(h_flex().child(Button::new("prod-lock").small().outline().label("Lock all now").disabled(open.is_none()).on_click(|_, _, cx| crate::task::lock_now(cx))))
     });
     let keepass = SettingItem::render(|_, _, cx| {
         use crate::db::secret_ref::{Kdbx, unlocked};
@@ -1221,7 +1210,7 @@ fn databases_page() -> SettingPage {
                 cx.refresh_windows();
             })))
     });
-    SettingPage::new("Databases").default_open(true).groups([
+    SettingPage::new("Databases").default_open(true).description("What you change here is kept at once: it does not wait for Save.").groups([
         SettingGroup::new().title("Connections").item(list),
         SettingGroup::new().title("Production").item(production),
         SettingGroup::new().title("KeePass").item(keepass),
@@ -1234,6 +1223,7 @@ pub const KEYS_PAGE: usize = 7;
 pub const AGENTS_PAGE: usize = 1;
 pub const LSP_PAGE: usize = 6;
 pub const BROWSER_PAGE: usize = 3;
+pub const DATABASES_PAGE: usize = 10;
 pub const INTEGRATIONS_PAGE: usize = 11;
 
 /// The Agents page: the profiles, the default, the one for quick questions.
@@ -1991,6 +1981,7 @@ fn open_layered(
     cx: &mut App,
     save: impl Fn(state::Settings, Appearance, Layers, &mut Window, &mut App) + 'static,
 ) {
+    let opened = Rc::new((current.clone(), layers.clone(), appearance, crate::zoom::current(cx)));
     let draft: Draft = Rc::new(RefCell::new(current));
     let layers: LayersDraft = Rc::new(RefCell::new(layers));
     let scope = Rc::new(Cell::new(scope));
@@ -2020,6 +2011,9 @@ fn open_layered(
         // Room for the longer titles of the pages' list, as the window allows.
         let wide = (window.viewport_size().width - px(64.)).clamp(px(640.), px(1000.));
         let (draft, layers, scope, look, sizes, recording, catcher) = (draft.clone(), layers.clone(), scope.clone(), look.clone(), sizes.clone(), recording.clone(), catcher.clone());
+        // With nothing waiting for Save it is Close: a Cancel would promise to take back what is
+        // kept at once (Databases).
+        let waits = *draft.borrow() != opened.0 || *layers.borrow() != opened.1 || look.get() != opened.2 || sizes.get() != opened.3;
         let save = {
             let (draft, layers, look, sizes, save) = (draft.clone(), layers.clone(), look.clone(), sizes.clone(), save.clone());
             move |window: &mut Window, cx: &mut App| {
@@ -2086,7 +2080,7 @@ fn open_layered(
                 h_flex()
                     .justify_end()
                     .gap_2()
-                    .child(Button::new("settings-cancel").ghost().label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
+                    .child(Button::new("settings-cancel").ghost().label(if waits { "Cancel" } else { "Close" }).on_click(|_, window, cx| window.close_dialog(cx)))
                     .child(Button::new("settings-save").primary().label("Save").on_click(move |_, window, cx| save(window, cx))),
             )
     });

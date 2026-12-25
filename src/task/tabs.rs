@@ -427,6 +427,8 @@ pub(super) struct TabItem {
     pub(super) used: u64,
     /// The agent it runs: its terminal or its chat.
     pub(super) agent: Option<Who>,
+    /// A database table's rows, not a file as the name would tell.
+    pub(super) table: bool,
 }
 
 pub(super) fn use_tick() -> u64 {
@@ -449,6 +451,7 @@ impl TabItem {
             pinned: false,
             used: use_tick(),
             agent: None,
+            table: false,
         }
     }
 }

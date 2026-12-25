@@ -1361,13 +1361,14 @@ impl FileView {
     /// server. `card`: the head of its tab, in its pane's card (Air), the whole path and no line of its own.
     pub(super) fn render_header(&mut self, card: bool, cx: &mut Context<Self>) -> AnyElement {
         let scratch = crate::db::scratch::is_scratch(&self.path);
+        let table = self.is_table_tab();
         let within = self.path.strip_prefix(&self.root).unwrap_or(&self.path);
         let name = self.path.file_name().unwrap_or_default().to_string_lossy().to_string();
-        let folders = match (scratch, within.parent()) {
+        let folders = match (scratch || table, within.parent()) {
             (false, Some(dir)) if !dir.as_os_str().is_empty() => Some(format!("{}/", dir.display())),
             _ => None,
         };
-        let path = if scratch { format!("Scratch: {name}") } else { name };
+        let path = if let Some(name) = self.table_name(cx) { name } else if scratch { format!("Scratch: {name}") } else { name };
         let muted = cx.theme().muted_foreground;
         h_flex()
             .justify_between()
@@ -1407,7 +1408,7 @@ impl FileView {
             .children(self.render_look_switch(cx))
             .children(self.render_page_button())
             // A file on another machine is not here for its programs to open.
-            .when(!crate::hosts::is_remote(&self.path), |header| {
+            .when(!table && !crate::hosts::is_remote(&self.path), |header| {
                 let path = self.path.clone();
                 let line = self.cursor_line + 1;
                 header.child(
@@ -1643,7 +1644,7 @@ impl Render for FileView {
             .on_action(cx.listener(|this, _: &super::sql::ExplainStatement, window, cx| this.explain_statement(window, cx)))
             .on_action(cx.listener(|this, _: &super::sql::SqlDefinition, window, cx| this.sql_definition(window, cx)))
             .on_action(cx.listener(|this, _: &super::sql::ShowTableData, window, cx| this.show_table_data(window, cx)))
-            .on_action(cx.listener(|this, _: &super::sql::ShowTableDefinition, _, cx| this.show_ddl_at_cursor(cx)))
+            .on_action(cx.listener(|this, _: &super::sql::ShowTableDefinition, window, cx| this.show_ddl_at_cursor(window, cx)))
             .on_action(cx.listener(|this, _: &super::sql::StopStatement, _, cx| this.stop_statement(cx)))
             .on_action(cx.listener(|this, _: &super::http::RunRequest, window, cx| this.run_request(window, cx)))
             .on_action(cx.listener(|this, _: &super::http::RunAllRequests, window, cx| this.run_all_requests(window, cx)))
@@ -1651,7 +1652,7 @@ impl Render for FileView {
             .on_action(cx.listener(|this, _: &NextBookmark, window, cx| this.go_to_bookmark(false, window, cx)))
             .on_action(cx.listener(|this, _: &PrevBookmark, window, cx| this.go_to_bookmark(true, window, cx)))
             // Air: in its pane's card, as its tab's head (`TaskView::render_head`).
-            .when(!crate::style::look().tab_heads, |this| this.child(self.render_header(false, cx)))
+            .when(!crate::style::look().tab_heads && !self.is_table_tab(), |this| this.child(self.render_header(false, cx)))
             .when(self.conflict, |this| {
                 this.child(
                     h_flex()
@@ -1699,6 +1700,16 @@ impl Render for FileView {
                 )
             })
             .when(!veil, |this| {
+                if self.is_table_tab() {
+                    let focus = self.preview.focus.get_or_insert_with(|| cx.focus_handle()).clone();
+                    let content = div().id("table-tab").test_support().track_focus(&focus).key_context(super::sql::SQL_CONTEXT).flex_1().min_h_0();
+                    if let Some(key) = self.key() {
+                        return this.child(content.child(key.clone()));
+                    }
+                    return this
+                        .children(self.render_sql_bar(cx))
+                        .child(content.children(self.render_sql_results(cx)));
+                }
                 let look = if self.preview_kind().is_some() { self.preview.look } else { super::preview::Look::Code };
                 let preview = (look != super::preview::Look::Code).then(|| self.render_preview(window, cx));
                 let minimap = self.render_minimap(cx);

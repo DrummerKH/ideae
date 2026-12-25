@@ -62,6 +62,18 @@ pub fn read(connection: &str, database: &str) -> Option<(String, Schema)> {
     if cfg!(test) { None } else { read_in(&dir(), connection, database) }
 }
 
+/// All that is kept of these connections, for a search over them.
+pub fn read_all(connections: &[String]) -> Vec<(String, Schema)> {
+    if cfg!(test) { Vec::new() } else { read_all_in(&dir(), connections) }
+}
+
+fn read_all_in(dir: &Path, connections: &[String]) -> Vec<(String, Schema)> {
+    let files = connections.iter().flat_map(|id| std::fs::read_dir(connection_dir(dir, id)).into_iter().flatten().flatten().map(move |file| (id.clone(), file.path())));
+    let mut all: Vec<(String, Schema)> = files.filter_map(|(id, path)| Some((id, serde_json::from_slice::<Cached>(&std::fs::read(path).ok()?).ok()?.schema))).collect();
+    all.sort_by(|a, b| (&a.0, a.1.database.to_lowercase()).cmp(&(&b.0, b.1.database.to_lowercase())));
+    all
+}
+
 pub fn write(connection: &str, database: &str, stamp: &str, schema: &Schema) {
     if !cfg!(test) {
         write_in(&dir(), connection, database, stamp, schema);
@@ -84,6 +96,7 @@ mod tests {
         let schema = Schema::from_rows("shop".into(), [row]);
         write_in(&dir, "c1", "shop", "stamp", &schema);
         assert_eq!(read_in(&dir, "c1", "shop"), Some(("stamp".to_string(), schema)));
+        assert_eq!(read_all_in(&dir, &["c0".into(), "c1".into()]).into_iter().map(|(id, s)| (id, s.database)).collect::<Vec<_>>(), [("c1".to_string(), "shop".to_string())]);
         assert_eq!(read_in(&dir, "c1", "other"), None);
         assert_eq!(read_in(&dir, "c2", "shop"), None);
         std::fs::remove_dir_all(dir).unwrap();

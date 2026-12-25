@@ -106,6 +106,7 @@ mod minimap;
 mod preview;
 mod http;
 mod sql;
+mod key_tab;
 mod sql_dialog;
 mod sql_guard;
 mod sql_grid;
@@ -161,9 +162,9 @@ pub use annotate::ToggleBlame;
 pub use preview::{CycleLook, PREVIEW_CONTEXT};
 pub use http::{HTTP_INPUT_CONTEXT, RunAllRequests, RunRequest};
 pub use sql::{RunFile, RunStatement, SQL_INPUT_CONTEXT, SqlDefinition, StopStatement};
-pub use sql_dialog::{ask_master_password, bastion_dialog, connection_dialog, import_dialog};
-pub use sql_guard::{lock_now, production_gate};
-pub use db_panel::{forget_in_panel, reload_locked};
+pub use sql_dialog::{ask_master_password, bastion_dialog, connection_dialog, duplicate_dialog, import_dialog, remove_connection};
+pub use sql_guard::{lock_now, unlocked_button};
+pub use db_panel::{forget_in_panel, keys_read, schemas_read};
 pub use db_ask::DbAsk;
 pub use over_tab::TabAsk;
 pub use git_ui::GitCommand;
@@ -607,6 +608,7 @@ pub struct TaskView {
     plan_scroll: ScrollHandle,
     http_scroll: ScrollHandle,
     db_scroll: UniformListScrollHandle,
+    db: db_panel::DbView,
     /// Whether the side panel holds the keyboard, set each render.
     side_has_focus: std::cell::Cell<bool>,
     files_tree: file_tree::Tree,
@@ -877,6 +879,7 @@ impl TaskView {
             plan_scroll: ScrollHandle::new(),
             http_scroll: ScrollHandle::new(),
             db_scroll: UniformListScrollHandle::new(),
+            db: Default::default(),
             side_has_focus: Default::default(),
             files_tree: Default::default(),
             tree,
@@ -1811,7 +1814,15 @@ impl TaskView {
             RightPane::Structure if self.agent_in_view().is_some() => self.structure_prompts(cx).len(),
             RightPane::Structure => self.structure_items(cx).len(),
             RightPane::Tabs => self.listed_tabs().len(),
-            RightPane::Files | RightPane::Run | RightPane::Database | RightPane::Http | RightPane::Plan => return,
+            RightPane::Database if event.keystroke.key != "escape" => {
+                // Not a letter typed into its search.
+                if self.side_has_focus.get() && self.db_key(&event.keystroke.key, window, cx) {
+                    cx.stop_propagation();
+                }
+                return;
+            }
+            RightPane::Database => 0,
+            RightPane::Files | RightPane::Run | RightPane::Http | RightPane::Plan => return,
         };
         match event.keystroke.key.as_str() {
             "down" if len > 0 => self.side_selected = (self.side_selected + 1).min(len - 1),
@@ -1922,6 +1933,7 @@ impl TaskView {
 impl Render for TaskView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.side_has_focus.set(self.side_focus.is_focused(window) || self.peek_focus.is_focused(window));
+        self.db_lines(cx);
         self.keys_to_tab_asks(window, cx);
         self.settle_side(cx);
         if !std::mem::replace(&mut self.tabs_placed, true) {
@@ -2122,6 +2134,10 @@ mod slashed_tests;
 #[cfg(all(test, unix))]
 #[path = "tests/switched.rs"]
 mod switched_tests;
+
+#[cfg(all(test, unix))]
+#[path = "tests/databases.rs"]
+mod databases_tests;
 
 #[cfg(all(test, unix))]
 #[path = "tests/versions.rs"]

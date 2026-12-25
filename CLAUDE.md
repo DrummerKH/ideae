@@ -44,10 +44,16 @@ src/task/          one task, a module: what is private to it is seen by all of i
   activity.rs      the status of an agent that reports little, guessed from its terminal
   open.rs          opening a file and giving it its language server
   http.rs          a `.http` file that sends its requests: Run and the environment over its text, the answer under it; the HTTP panel
-  sql.rs           a `.sql` or `.redis` file that runs: its line of connection and database, Output, results, transactions, export, filter and pages, editing a cell
+  sql.rs           a `.sql` or `.redis` file that runs, and a table's own tab: its state, where a result is read from (Origin); its parts in sql/:
+  sql/run.rs       a statement on its way: its connection, production asked first, parameters, transactions, what the server says back
+  sql/results.rs   results: pages, the WHERE line, count, order, search, export, one row; Output. sql/cells.rs cells changed and saved, a CSV in; sql/bar.rs the line over the text
+  sql/names.rs     the table or alias at the cursor; sql/scratches.rs scratch files and History
   sql_grid.rs      a result's typed rows for the table
-  sql_schema.rs    its Schema tab and the editor's completions from it
-  sql_dialog.rs    a connection's form, import from DataGrip
+  sql_schema.rs    the editor's completions from its database's schema, the statement that reads a table
+  sql_dialog.rs    a connection's form (a URL fills it), a copy of one, removing one, the list to choose from; import from DataGrip
+  sql_guard.rs     the question before anything writes to production, its statements shown
+  db_panel.rs      the Database panel: its keys, search, a table's tab, DDL, import; db_panel/tree.rs what is read and the lines it makes, db_panel/draw.rs a line drawn, db_panel/keys.rs Redis's keys read in portions, folded by their colons, searched on the server
+  key_tab.rs       a Redis key's tab: its type, time to live, size and value, changed there
   db_ask.rs        a query the task's agent asks to have run: a question over that agent's tab, Run or Decline, its rows told; production unlocked for its agent queries alone, a bar with Lock
   over_tab.rs      over a tab's content: its bars under its head, all at once in the order they came (`bar` their look); a question that holds that tab alone (`TabAsk`: dimmed, a card, its keys), the rest of the window free
   preview.rs       a file drawn beside or instead of its text: Markdown, SVG, CSV/TSV; HTML in a Web tab
@@ -107,7 +113,7 @@ src/command_dialog.rs  the palette's, Search everywhere's and the finder's list 
 src/menu.rs        the macOS menu bar, kept short: tasks, git and the window, not the editor's commands
 src/global_menu.rs Linux: the same menus on the session bus as GTK exports an app's (org.gtk.Menus, org.gtk.Actions), for GNOME Shell's global menu; where they are, told with each window by gpui-fast-linux (gtk_shell1 on Wayland, _GTK_* on X11)
 src/commands.rs    the commands on a task, its project, its variants, its git: names and what allows them, for the menu bar, the sidebar and the palette
-src/everywhere.rs  Search everywhere (Shift twice): classes, files, other declarations and the palette's commands in one list, each kind under its heading; Tab narrows to a kind, and to the files' text
+src/everywhere.rs  Search everywhere (Shift twice): classes, files, other declarations, tables of the databases and the palette's commands in one list, each kind under its heading; Tab narrows to a kind, and to the files' text
 src/file_icons.rs  file and folder icons (assets/file-icons, JetBrains' new UI), by name
 src/state.rs       state.json; APP_ID (ideae vs ideae-dev); Settings declared with their defaults (`with_defaults!`), a task's saved fields (`TaskRecord`)
 src/ui_scale.rs    the interface text (Settings, Ctrl+Alt+=/-/0, at first the system's text scale): gpui's platform wrapped, each window told it is
@@ -149,8 +155,12 @@ src/db/            databases, no UI: connections (connections.json), passwords i
   secret_ref.rs    a connection's password read from a store of the user's by a reference, none kept: `op://` 1Password (its CLI, reads at once in one call), `kdbx://` a KeePass file (its master password asked once a file, held a while: unlocked.rs); password.rs reads them, one question at a time, none in the background
   for_agents.rs    an agent's query (MCP `databases`, `run_sql`): only on connections open to agents (one, or several tenants), one statement that reads, run read-only on a connection of its own once the user said Run (task/db_ask.rs, workspace/db_ui.rs)
   mask.rs          personal data out of what an agent is told: a person's columns by name or source, emails, IBANs, cards anywhere, JSON keys; keyed tokens
+  guard.rs         production: what reads runs, in a session its server keeps read-only; what writes only while that connection is unlocked
+  url.rs table_tab.rs   a connection's URL taken apart; the file behind a table's or a key's tab
+  seen.rs          where a connection is listed: everywhere, some spaces or projects (told by workspace/spaces.rs)
+  redis_keys.rs    Redis's keys: portions of a SCAN, a key's value in pages, its changes under WATCH, names that are no text
   statement.rs value.rs schema.rs schema_cache.rs export.rs csv.rs format.rs history.rs import.rs scratch.rs tls.rs   statements and parameters, typed cells, completions, what a schema held, writers, CSV, layout, what ran, DataGrip's sources, files of no project, what an encrypted connection trusts
-  fake.rs live.rs  a stand-in server and ssh for the check; real servers behind a real bastion, by hand
+  fake.rs fake_redis.rs live.rs  stand-in servers and ssh for the check; real servers behind a real bastion, by hand
 src/machine.rs     this machine's store, kept by the daemon for its windows (by the window where there is none): at the start
                    its projects and tasks are the store's (made of state.json the first time, again when an older build wrote
                    it since), the window's own from state.json; at each save what the window changed since it last took the
@@ -264,7 +274,7 @@ scripts/           Xvfb driver for UI checks, ui-scale-traits.py (in check.sh), 
 - And build folders cloned into a new task (`clone = ["target"]`): `cargo test -- --ignored a_new_task_s_build_is_cloned` after changing core/src/clone or where a worktree is made; `cargo test -p ideae-core clone` builds real cargo projects and fails loudly when cargo lays out its fingerprints otherwise.
 - And Web tabs (needs Chrome): `cargo test -- --ignored a_page_tells_the_tab a_task_s_browser_wakes_when_called a_user_browser_has_no_port a_new_task_is_signed_in_to_its_stands_only a_page_opened_by_a_user_tab_goes_to_its_task devtools_without_a_port` after changing browser.rs: a page's dialog, select, pickers, cursor, errors, title, user agent, DevTools and the pages it opens; a task's Chrome started again by a call at its port; the user's Chrome over its pipe, two pages on one connection, no port listening; a new task's Chrome given a stand's logins, not a company's; a page a user's tab opened going to that tab's task; DevTools of a user's page carried over the pipe, kept from its other pages.
 - And tasks sharing a language server: `cargo test -- --ignored two_tasks_share_one_rust_analyzer` after changing lsp_share.rs or how a task holds its servers; `an_agent_asks_the_language_server` after changing the MCP server's code questions (tell.rs); `a_review_s_language_servers_start_before_a_file` after changing when a review's servers start ahead of its files (`warm_language_servers`). All need rust-analyzer.
-- And databases: `cargo test -- --ignored a_sql_file_runs` after changing `src/db` (a stand-in MySQL and ssh). Against real servers: `a_real_` with `IDEAE_LIVE_SSH_PORT`, `IDEAE_LIVE_SSH_KEY`, `IDEAE_LIVE_SSH_PROGRAM` (see `src/db/live.rs`).
+- And databases: `cargo test -- --ignored a_sql_file_runs task::databases_tests` after changing `src/db` or its UI (a stand-in MySQL, Redis and ssh). Against a real Redis: `IDEAE_LIVE_REDIS_PORTS="6379"` with `a_real_redis_s_keys` (its database 9 is emptied). Against real servers: `a_real_` with `IDEAE_LIVE_SSH_PORT`, `IDEAE_LIVE_SSH_KEY`, `IDEAE_LIVE_SSH_PROGRAM` (see `src/db/live.rs`).
 - What grows over hours (memory, threads, open files of the window, the daemon and all they started): `scripts/soak.py --hours N` (throwaway repos, tasks switched, files opened and closed, terminals, agent-like edits and commits; samples.csv and the growth per hour). By hand, now and then, never in check.sh.
 - `scripts/check.sh` runs all of these and the Windows check: before every push, and again after merging main. A new end-to-end test goes into it; none of them waits on real time except for a timeout it is about, and together they stay under two minutes (an agent runs it before every push).
 - UI can be tested without a display: `#[gpui_kit::test]` with `gpui_kit::test` (find, click, scroll by element id; mark elements with `.test_support()`), as `settings_ui.rs` does.

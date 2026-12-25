@@ -10,14 +10,33 @@ use redis::Value;
 use super::{
     backend::{Backend, ColumnInfo, DbError, DbResult, Flow, Sink, Stop, address},
     config::{Connection, TlsMode},
+    redis_keys,
     schema::{ColumnMeta, Schema, TableMeta},
     tunnel::Tunnel,
     value::{Cell, Kind, Row},
 };
 
 const CONNECT_WITHIN: Duration = Duration::from_secs(15);
-/// Keys listed in the Schema tab.
+/// A server far away, through a bastion, still answers a `PING` in this.
+const ANSWERS_WITHIN: Duration = Duration::from_secs(3);
+/// Keys a `.redis` file's completions have; the Database panel reads all, a portion at a time.
 const KEYS_LISTED: usize = 2000;
+
+/// Whether this server answers what is not encrypted. One that does leaves a TLS greeting without an answer, and
+/// finding that out by waiting takes all of `CONNECT_WITHIN`. Nothing secret is sent: a `PING`.
+pub fn speaks_plain(host: &str, port: u16) -> bool {
+    use std::{io::{Read as _, Write as _}, net::ToSocketAddrs as _};
+    let ask = |address: &std::net::SocketAddr| -> std::io::Result<u8> {
+        let mut stream = std::net::TcpStream::connect_timeout(address, CONNECT_WITHIN)?;
+        stream.set_read_timeout(Some(ANSWERS_WITHIN))?;
+        stream.write_all(b"PING\r\n")?;
+        let mut first = [0];
+        stream.read_exact(&mut first)?;
+        Ok(first[0])
+    };
+    // `+PONG`, or `-NOAUTH`; a TLS server says an alert, or closes.
+    (host, port).to_socket_addrs().ok().into_iter().flatten().find_map(|address| ask(&address).ok()).is_some_and(|first| matches!(first, b'+' | b'-'))
+}
 
 pub struct Redis {
     conn: redis::Connection,
@@ -41,7 +60,7 @@ impl Stop for Unblocker {
     }
 }
 
-fn error(e: redis::RedisError) -> DbError {
+pub(super) fn error(e: redis::RedisError) -> DbError {
     if e.to_string().contains("UNBLOCKED") {
         return DbError::Interrupted;
     }
@@ -95,6 +114,35 @@ pub fn words(line: &str) -> Result<Vec<Vec<u8>>, String> {
     }
     out.extend(word);
     Ok(out)
+}
+
+/// Commands that only read. Redis has no session that cannot write: on locked production nothing else is sent.
+const READING: &[&str] = &[
+    "GET", "MGET", "GETRANGE", "SUBSTR", "STRLEN", "EXISTS", "TYPE", "TTL", "PTTL", "EXPIRETIME", "PEXPIRETIME", "KEYS", "SCAN", "RANDOMKEY", "DBSIZE", "HGET", "HMGET", "HGETALL", "HKEYS", "HVALS", "HLEN",
+    "HEXISTS", "HSTRLEN", "HSCAN", "HRANDFIELD", "LRANGE", "LLEN", "LINDEX", "LPOS", "SMEMBERS", "SCARD", "SISMEMBER", "SMISMEMBER", "SRANDMEMBER", "SSCAN", "SINTER", "SUNION", "SDIFF", "SINTERCARD", "ZRANGE",
+    "ZREVRANGE", "ZRANGEBYSCORE", "ZREVRANGEBYSCORE", "ZRANGEBYLEX", "ZREVRANGEBYLEX", "ZCARD", "ZCOUNT", "ZLEXCOUNT", "ZSCORE", "ZMSCORE", "ZRANK", "ZREVRANK", "ZSCAN", "ZRANDMEMBER", "ZINTER", "ZUNION", "ZDIFF",
+    "ZINTERCARD", "XRANGE", "XREVRANGE", "XLEN", "XREAD", "XPENDING", "BITCOUNT", "BITPOS", "GETBIT", "BITFIELD_RO", "GEOPOS", "GEODIST", "GEOHASH", "GEOSEARCH", "SORT_RO", "DUMP", "INFO", "TIME", "PING", "ECHO",
+    "LASTSAVE", "SELECT",
+];
+/// And those of a family.
+const READING_OF: &[(&str, &[&str])] = &[
+    ("CONFIG", &["GET"]),
+    ("CLIENT", &["LIST", "INFO", "ID", "GETNAME"]),
+    ("MEMORY", &["USAGE", "STATS", "DOCTOR"]),
+    ("OBJECT", &["ENCODING", "FREQ", "IDLETIME", "REFCOUNT"]),
+    ("XINFO", &["STREAM", "GROUPS", "CONSUMERS"]),
+    ("SLOWLOG", &["GET", "LEN"]),
+    ("CLUSTER", &["INFO", "NODES", "SLOTS", "SHARDS", "KEYSLOT", "COUNTKEYSINSLOT"]),
+    ("COMMAND", &["COUNT", "DOCS", "INFO", "LIST"]),
+    ("ACL", &["WHOAMI", "LIST", "CAT", "USERS"]),
+];
+
+/// Whether a command only reads: one not in these lists is not known to.
+pub fn reads(line: &str) -> bool {
+    let Ok(words) = words(line) else { return false };
+    let word = |ix: usize| words.get(ix).map(|w| String::from_utf8_lossy(w).to_ascii_uppercase()).unwrap_or_default();
+    let name = word(0);
+    READING.contains(&name.as_str()) || READING_OF.iter().any(|(of, kinds)| *of == name && kinds.contains(&word(1).as_str()))
 }
 
 fn cell(value: &Value) -> Cell {
@@ -176,24 +224,14 @@ impl Backend for Redis {
     }
 
     fn schema(&mut self, database: &str) -> DbResult<Schema> {
-        let mut names: Vec<String> = Vec::new();
-        let mut cursor: u64 = 0;
-        loop {
-            let (next, batch): (u64, Vec<String>) = redis::cmd("SCAN").arg(cursor).arg("COUNT").arg(500).query(&mut self.conn).map_err(error)?;
-            names.extend(batch);
-            cursor = next;
-            if cursor == 0 || names.len() >= KEYS_LISTED {
-                break;
-            }
+        let (mut keys, mut next) = (Vec::new(), Some(0));
+        while let Some(from) = next.filter(|_| keys.len() < KEYS_LISTED) {
+            let portion = redis_keys::portion(&mut self.conn, None, from)?;
+            keys = redis_keys::merged(&keys, portion.keys);
+            next = portion.next;
         }
-        names.sort();
-        names.dedup();
-        names.truncate(KEYS_LISTED);
-        let mut tables = Vec::with_capacity(names.len());
-        for name in names {
-            let kind: String = redis::cmd("TYPE").arg(&name).query(&mut self.conn).map_err(error)?;
-            tables.push(TableMeta { columns: vec![ColumnMeta { name: "type".into(), kind, nullable: true, key: String::new() }], name, view: false });
-        }
+        keys.truncate(KEYS_LISTED);
+        let tables = keys.into_iter().map(|key| TableMeta { columns: vec![ColumnMeta { name: "type".into(), kind: key.kind, nullable: true, key: String::new() }], name: key.name, view: false }).collect();
         Ok(Schema { database: database.to_string(), tables, ..Default::default() })
     }
 
@@ -224,6 +262,11 @@ impl Backend for Redis {
 
     fn begin(&mut self) -> DbResult<()> {
         Err(DbError::Refused("Redis has no transactions to keep open: use MULTI and EXEC".into()))
+    }
+
+    /// None to set: what is sent is known to read (`reads`).
+    fn set_read_only(&mut self, _: bool) -> DbResult<()> {
+        Ok(())
     }
 
     fn ping(&mut self) -> bool {
@@ -264,6 +307,10 @@ impl Backend for Redis {
         Ok(())
     }
 
+    fn redis(&mut self) -> Option<&mut redis::Connection> {
+        Some(&mut self.conn)
+    }
+
     fn stopper(&self) -> Arc<dyn Stop> {
         self.stopper.clone()
     }
@@ -277,6 +324,25 @@ impl Backend for Redis {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_plain_server_is_told_from_one_that_wants_tls() {
+        use std::io::{Read as _, Write as _};
+        let server = |answer: &'static [u8]| {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let _ = stream.read(&mut [0; 16]);
+                let _ = stream.write_all(answer);
+            });
+            port
+        };
+        assert!(speaks_plain("127.0.0.1", server(b"+PONG\r\n")));
+        assert!(speaks_plain("127.0.0.1", server(b"-NOAUTH Authentication required.\r\n")));
+        assert!(!speaks_plain("127.0.0.1", server(&[0x15, 3, 1, 0, 2, 2, 70])), "a TLS alert");
+        assert!(!speaks_plain("127.0.0.1", server(b"")), "closed");
+    }
+
     fn parsed(line: &str) -> Vec<String> {
         words(line).unwrap().into_iter().map(|w| String::from_utf8(w).unwrap()).collect()
     }
@@ -287,6 +353,16 @@ mod tests {
         assert_eq!(parsed("  GET   k  "), ["GET", "k"]);
         assert_eq!(parsed("SET k \"\""), ["SET", "k", ""]);
         assert!(words("GET \"open").is_err());
+    }
+
+    #[test]
+    fn a_command_not_known_to_read_counts_as_a_write() {
+        for line in ["get k", "HGETALL h", "config get maxmemory", "SCAN 0"] {
+            assert!(reads(line), "{line}");
+        }
+        for line in ["SET k v", "DEL k", "CONFIG SET a b", "EVAL 'return 1' 0", "FLUSHALL", "GETDEL k", "GET \"open", ""] {
+            assert!(!reads(line), "{line}");
+        }
     }
 
     #[test]

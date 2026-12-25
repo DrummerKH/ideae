@@ -36,6 +36,7 @@ fn connection(driver: Driver, host: &str, user: &str, database: Option<&str>) ->
         masked_columns: None,
         password_ref: None,
         keyring_left: false,
+        seen: Default::default(),
     })
 }
 
@@ -110,7 +111,7 @@ fn sql_server(connection: Connection, sleep: &str, series: &str, big: &str) {
     let dir = std::env::temp_dir().join(format!("ideae-live-{}", super::config::new_id()));
     std::fs::create_dir_all(&dir).unwrap();
     let database = connection.database.clone().unwrap();
-    let (session, events, version) = start(connection);
+    let (session, events, version) = start(connection.clone());
     assert!(!version.is_empty());
     eprintln!("connected through the bastion: {version}");
 
@@ -139,8 +140,7 @@ fn sql_server(connection: Connection, sleep: &str, series: &str, big: &str) {
     let table = schema.table("ideae_live").expect("the table in the schema");
     assert_eq!(table.columns.iter().find(|c| c.key == "PRI").map(|c| c.name.as_str()), Some("id"));
 
-    session.show_create("ideae_live".into());
-    let text = wanted(&events, |e| if let Event::Definition { text, .. } = e { Some(text) } else { None });
+    let text = super::browse::definition(&connection, Some("secret".into()), &database, "ideae_live").unwrap();
     assert!(text.contains("CREATE TABLE") && text.contains("amount"), "{text}");
 
     session.set_manual(true);
@@ -215,6 +215,85 @@ fn a_real_postgres_through_a_bastion() {
     sql_server(connection, "SELECT pg_sleep(30)", "SELECT i FROM generate_series(1, 25000) AS i", "CREATE TABLE ideae_live (id BIGINT PRIMARY KEY, amount NUMERIC(20,2), note VARCHAR(50))");
 }
 
+/// Its keys and their changes, as the panel and a key's tab ask for them: `IDEAE_LIVE_REDIS_PORTS`, one or more servers
+/// of this machine without a password (their database 9 is emptied). Tried with Redis 5 and 7.
+#[test]
+#[ignore]
+fn a_real_redis_s_keys() {
+    use super::{browse, redis_keys::*};
+    for port in std::env::var("IDEAE_LIVE_REDIS_PORTS").unwrap_or_default().split_whitespace() {
+        let c: Connection = serde_json::from_value(serde_json::json!({ "id": "live-keys", "name": "r", "driver": "redis", "host": "127.0.0.1", "port": port.parse::<u16>().unwrap(), "user": "" })).unwrap();
+        let mut conn = redis::Client::open(format!("redis://127.0.0.1:{port}/9")).unwrap().get_connection().unwrap();
+        let mut send = |line: &str| {
+            let words = super::redis_backend::words(line).unwrap();
+            let mut command = redis::Cmd::new();
+            words.iter().for_each(|w| {
+                command.arg(w.as_slice());
+            });
+            command.query::<redis::Value>(&mut conn).unwrap()
+        };
+        send("FLUSHDB");
+        send("EVAL \"for i=1,2500 do redis.call('SET','item:'..i,'x') end\" 0");
+        send("EVAL \"for i=1,1200 do redis.call('HSET','h','f'..i,i); redis.call('ZADD','z',i,'m'..i); redis.call('RPUSH','l',i); redis.call('SADD','s',i); redis.call('XADD','x',i..'-0','n',i) end\" 0");
+        send("SET text one EX 5000");
+        send(r#"SET "\xac\xed\x00k" v"#);
+
+        let (names, counts) = browse::databases(&c, None).unwrap();
+        assert_eq!((names.len(), counts.unwrap()["9"]), (16, 2507));
+        let (mut keys, mut next) = (Vec::new(), Some(0));
+        while let Some(from) = next {
+            let portion = browse::keys(&c, None, "9", None, from).unwrap();
+            (keys, next) = (merged(&keys, portion.keys), portion.next);
+        }
+        assert_eq!(keys.len(), 2507);
+        let find = |typed: &str| browse::find_keys(&c, None, &["9".into()], &pattern(typed)).unwrap()[0].1.keys.len();
+        assert_eq!((find("ITEM:249"), find("item:24?"), find("item:*")), (11, 10, 1000.max(find("item:*"))));
+        assert_eq!(browse::key(&c, None, "9", &raw(r#""\xac\xed\x00k""#), PAGE).unwrap().unwrap().kind, "string");
+
+        let read = |key: &str, most: usize| browse::key(&c, None, "9", key.as_bytes(), most).unwrap().unwrap();
+        for (key, kind) in [("h", "hash"), ("z", "zset"), ("l", "list"), ("s", "set"), ("x", "stream")] {
+            let told = read(key, PAGE);
+            assert_eq!((told.kind.as_str(), told.length, told.ttl), (kind, 1200, None));
+            assert!(told.size.is_some());
+            let Held::Entries { mut entries, mut next } = told.held else { panic!("{key}") };
+            while let Some(after) = next {
+                let (more, after) = browse::key_page(&c, None, "9", key.as_bytes(), kind, after).unwrap();
+                add(&mut entries, more);
+                next = after;
+            }
+            assert_eq!(entries.len(), 1200, "{kind}: every entry once");
+            let Held::Entries { entries, .. } = read(key, 1200).held else { panic!() };
+            assert_eq!(entries.len(), 1200, "{kind}: as many as were read before");
+        }
+
+        let entry = |at: &str, value: &str| Entry { at: at.into(), value: value.into() };
+        let change = |key: &str, change: Change| browse::change_key(&c, None, "9", key.as_bytes(), &change);
+        let put = |key: &str, kind: &str, was: Option<Entry>, now: Entry| change(key, Change::Put { kind: kind.into(), was, now });
+        put("h", "hash", Some(entry("f1", "1")), entry("f0", "0")).unwrap();
+        assert!(put("h", "hash", Some(entry("f1", "1")), entry("f0", "0")).is_err(), "gone by now");
+        put("z", "zset", Some(entry("m1", "1")), entry("m1", "2.5")).unwrap();
+        assert!(put("z", "zset", None, entry("m2", "7")).is_err(), "there already");
+        put("l", "list", Some(entry("0", "1")), entry("0", "first")).unwrap();
+        put("l", "list", None, entry("", "last")).unwrap();
+        change("l", Change::Remove { kind: "list".into(), was: entry("1", "2") }).unwrap();
+        put("s", "set", Some(entry("1", "")), entry("one", "")).unwrap();
+        change("x", Change::Remove { kind: "stream".into(), was: entry("1-0", "") }).unwrap();
+        assert_eq!(["h", "z", "l", "s", "x"].map(|key| read(key, PAGE).length), [1200, 1200, 1200, 1200, 1199]);
+        assert_eq!(send("LRANGE l 0 1"), redis::Value::Array(vec![redis::Value::BulkString(b"first".to_vec()), redis::Value::BulkString(b"3".to_vec())]));
+
+        let saved = change("text", Change::Text { was: b"one".to_vec(), now: "два\n".into() });
+        eprintln!("port {port}: a value with a time to live saved: {saved:?}");
+        saved.unwrap();
+        assert!(read("text", PAGE).ttl.is_some_and(|ms| ms > 4_000_000 && ms <= 5_000_000));
+        change("text", Change::Expire(None)).unwrap();
+        assert_eq!(read("text", PAGE).ttl, None);
+        assert!(change("h", Change::Text { was: Vec::new(), now: Vec::new() }).is_err(), "of another type");
+        change("text", Change::Delete).unwrap();
+        assert_eq!(browse::key(&c, None, "9", b"text", PAGE).unwrap(), None);
+        send("FLUSHDB");
+    }
+}
+
 #[test]
 #[ignore]
 fn a_real_redis_through_a_bastion() {
@@ -222,7 +301,7 @@ fn a_real_redis_through_a_bastion() {
         return;
     }
     let Some(connection) = connection(Driver::Redis, "redis", "", Some("1")) else { return };
-    let (session, events, version) = start(connection);
+    let (session, events, version) = start(connection.clone());
     eprintln!("connected through the bastion: redis {version}");
     ok(&session, &events, "FLUSHDB");
     assert_eq!(ok(&session, &events, "SET ideae:key \"a b\"").rows[0][0], Cell::Text("OK".into()));
@@ -242,8 +321,7 @@ fn a_real_redis_through_a_bastion() {
     session.load_schema("1".into());
     let schema = wanted(&events, |e| if let Event::Schema(s) = e { Some(s) } else { None });
     assert_eq!(schema.table("ideae:hash").map(|t| t.columns[0].kind.as_str()), Some("hash"));
-    session.show_create("ideae:key".into());
-    let text = wanted(&events, |e| if let Event::Definition { text, .. } = e { Some(text) } else { None });
+    let text = super::browse::definition(&connection, Some("secret".into()), "1", "ideae:key").unwrap();
     assert!(text.contains("string"), "{text}");
     ok(&session, &events, "FLUSHDB");
     drop(session);
@@ -272,6 +350,7 @@ fn direct(driver: Driver, port_env: &str, user: &str, database: Option<&str>, mo
         masked_columns: None,
         password_ref: None,
         keyring_left: false,
+        seen: Default::default(),
     })
 }
 
@@ -428,4 +507,58 @@ fn a_real_server_keeps_data_safe() {
     }
     safety(direct(Driver::MySql, "IDEAE_LIVE_MYSQL_PORT", "app", Some("app"), TlsMode::Prefer, false).unwrap(), "SELECT CONNECTION_ID()", "KILL {id}");
     safety(direct(Driver::Postgres, "IDEAE_LIVE_POSTGRES_PORT", "app", Some("app"), TlsMode::Prefer, false).unwrap(), "SELECT pg_backend_pid()", "SELECT pg_terminate_backend({id})");
+}
+
+/// Locked production: what reads runs, a function that writes does not, and nothing of it is left on the server's
+/// session, which a pooler lends to others.
+#[test]
+#[ignore = "needs IDEAE_LIVE_POSTGRES_PORT"]
+fn a_real_postgres_keeps_locked_production_read_only() {
+    let _one = super::guard::TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    super::guard::lock_all();
+    let Some(open) = direct(Driver::Postgres, "IDEAE_LIVE_POSTGRES_PORT", "app", Some("app"), TlsMode::Prefer, false) else { return };
+    let (session, events, _) = start(open.clone());
+    ok(&session, &events, "DROP TABLE IF EXISTS ideae_locked");
+    ok(&session, &events, "CREATE TABLE ideae_locked AS SELECT generate_series(1, 3) AS n");
+    ok(&session, &events, "CREATE OR REPLACE FUNCTION ideae_wipe() RETURNS bigint LANGUAGE sql AS 'WITH d AS (DELETE FROM ideae_locked RETURNING 1) SELECT count(*) FROM d'");
+    let (locked, told, _) = start(Connection { id: "locked".into(), production: true, ..open });
+    for manual in [false, true] {
+        if manual {
+            locked.set_manual(true);
+            wanted(&told, |e| if let Event::Manual(on) = e { Some(on) } else { None });
+        }
+        assert!(run(&locked, &told, "SELECT ideae_wipe()").failed.is_some_and(|e| e.contains("read-only")), "manual: {manual}");
+        if manual {
+            locked.rollback();
+            wanted(&told, |e| if let Event::TransactionEnded = e { Some(()) } else { None });
+        }
+        if manual {
+            // Another database is another connection: read-only too.
+            locked.use_database("app".into());
+            assert!(run(&locked, &told, "SELECT ideae_wipe()").failed.is_some_and(|e| e.contains("read-only")));
+            locked.rollback();
+            wanted(&told, |e| if let Event::TransactionEnded = e { Some(()) } else { None });
+        }
+        assert_eq!(ok(&locked, &told, "SELECT count(*) FROM ideae_locked").rows[0][0], Cell::Int(3));
+        assert_eq!(ok(&locked, &told, "SELECT current_setting('default_transaction_read_only')").rows[0][0], Cell::Text("off".into()), "the session itself is as it was");
+    }
+    // Unlocked, what only read is let go when it locks again; what a function wrote waits for its Commit.
+    let minute = Some(std::time::Duration::from_secs(60));
+    for (sql, waits) in [("SELECT 1", false), ("SELECT ideae_wipe()", true)] {
+        super::guard::unlock_for("locked", minute);
+        ok(&locked, &told, sql);
+        super::guard::lock("locked");
+        locked.commit();
+        let refused = std::iter::from_fn(|| told.recv_blocking().ok()).find_map(|e| if let Event::Note { failed, .. } = e { Some(failed) } else { None }).unwrap();
+        assert_eq!(refused, waits, "{sql}");
+    }
+    super::guard::unlock_for("locked", minute);
+    locked.commit();
+    wanted(&told, |e| if let Event::TransactionEnded = e { Some(()) } else { None });
+    assert_eq!(ok(&session, &events, "SELECT count(*) FROM ideae_locked").rows[0][0], Cell::Int(0), "committed, not rolled back");
+    super::guard::lock_all();
+    // Its open transaction holds the table.
+    drop((locked, told));
+    ok(&session, &events, "DROP FUNCTION ideae_wipe()");
+    ok(&session, &events, "DROP TABLE ideae_locked");
 }

@@ -93,6 +93,11 @@ impl SqlRows {
         self.rows.len()
     }
 
+    /// Those the server gave: without the ones added here and not saved.
+    pub(super) fn read_len(&self) -> usize {
+        self.rows.len() - self.added.len()
+    }
+
     /// Rows shown, a search leaving some out.
     pub(super) fn shown_len(&self) -> usize {
         self.order.len()
@@ -408,12 +413,12 @@ impl TableDelegate for SqlRows {
                 .id("sql-cell-editor")
                 .test_support()
                 .size_full()
-                .capture_key_down(cx.listener(|table, event: &KeyDownEvent, _, cx| {
-                    if event.keystroke.key == "escape" {
-                        table.delegate_mut().end_edit();
-                        cx.stop_propagation();
-                        cx.notify();
-                    }
+                // The action, not the key: a key bound to one never comes as a key.
+                .capture_action(cx.listener(|table, _: &gpui_kit::component::input::Escape, window, cx| {
+                    table.delegate_mut().end_edit();
+                    table.focus_handle(cx).focus(window, cx);
+                    cx.stop_propagation();
+                    cx.notify();
                 }))
                 .child(Input::new(&input).xsmall())
                 .into_any_element();

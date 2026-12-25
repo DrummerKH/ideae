@@ -31,6 +31,7 @@ trap 'rm -f "$ran"' EXIT
 cargo test -- --ignored \
   an_acp_agent \
   a_sql_file_runs \
+  task::databases_tests \
   an_open_file \
   two_variants \
   two_agents \

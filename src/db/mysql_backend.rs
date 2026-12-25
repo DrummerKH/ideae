@@ -195,6 +195,12 @@ impl Backend for MySql {
         self.conn.query_drop("START TRANSACTION").map_err(error)
     }
 
+    fn set_read_only(&mut self, on: bool) -> DbResult<()> {
+        // For the transactions to come: the one open now, if any, ends first.
+        self.rollback()?;
+        self.conn.query_drop(if on { "SET SESSION TRANSACTION READ ONLY" } else { "SET SESSION TRANSACTION READ WRITE" }).map_err(error)
+    }
+
     fn ping(&mut self) -> bool {
         self.conn.ping().is_ok()
     }

@@ -751,7 +751,7 @@ all: what is removed stays under `refs/ideae/variants` for two weeks.
   palette; Settings → Keys changes or clears it): one list as you type, a
   few of each kind under its heading, classes first, then files, the other
   declarations (the language servers', or the files' own where they find
-  none) and the commands. Tab narrows it to one kind (Shift+Tab back), and
+  none), the tables of your databases and the commands. Tab narrows it to one kind (Shift+Tab back), and
   to the files' text, looked through only there, each line with its file.
   With no task in view it finds commands; for a project on another machine,
   its files and the commands.
@@ -840,7 +840,8 @@ request sends none and keeps none.
 
 An environment that is production by its name (`prod…`, `live…`) is red over
 the text, is never the one chosen by itself, and a request goes there only
-after production is unlocked, with the same lock as the databases'.
+after production is unlocked for requests: a lock of their own, for as long as
+a database's.
 A server's certificate is checked, except where an environment's
 `"SSLConfiguration": {"verifyHostCertificate": false}` in the private file
 says not to, and for this machine's and a private network's hosts when

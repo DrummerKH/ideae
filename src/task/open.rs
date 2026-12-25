@@ -419,8 +419,12 @@ impl TaskView {
         self.attach_lsp(&path, text, &editor, &file, cx);
         self.use_search_definitions(&path, &editor, false, cx);
 
-        let title = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        self.place_tab(TabItem::new(title, TabKind::File(file)), how, window, cx);
+        let table = crate::db::table_tab::is_table(&path);
+        file.update(cx, |f, cx| f.show_key(cx));
+        let title = file.read(cx).table_name(cx).unwrap_or_else(|| path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+        let mut tab = TabItem::new(title, TabKind::File(file));
+        tab.table = table;
+        self.place_tab(tab, how, window, cx);
     }
 
     /// A new file tab goes in the place of the pane's preview tab when it is
