@@ -476,9 +476,14 @@ impl Workspace {
                     row.by_token = by_token;
                 }
                 // One not heard of: at work for an agent at work (its hooks
-                // came before ideae listened, or there are none).
+                // came before ideae listened, or there are none), unless its
+                // transcript ends its turn: then never shown, nor read again.
                 None if !child.finished && live.contains(&who) && !entry.live.children_gone.contains(&child.id) => {
-                    entry.live.children.push(ChildRow { by_token, ..ChildRow::of(who, child, ChildState::Running) });
+                    if readers.get(&child.id).is_some_and(|r| r.over == Some(true)) {
+                        entry.live.children_gone.insert(child.id);
+                    } else {
+                        entry.live.children.push(ChildRow { by_token, ..ChildRow::of(who, child, ChildState::Running) });
+                    }
                 }
                 None => {}
             }

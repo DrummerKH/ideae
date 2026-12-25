@@ -72,6 +72,13 @@ pub(super) fn line(r: &mut Reader, v: &Value, ops: &mut Vec<Op>) {
         return;
     }
     let content = &v["message"]["content"];
+    // Its turn over at an answer that ends it: Claude Code leaves `finished` out of the meta file of one started
+    // with no description (by a skill), though it ended.
+    match (v["type"].as_str(), v["message"]["stop_reason"].as_str()) {
+        (Some("user"), _) => r.over = Some(false),
+        (Some("assistant"), Some(stop)) => r.over = Some(matches!(stop, "end_turn" | "stop_sequence")),
+        _ => {}
+    }
     match v["type"].as_str() {
         Some("user") => {
             if let Some(text) = content.as_str() {
@@ -239,6 +246,26 @@ mod tests {
         assert_eq!((run.status.as_str(), run.output.as_str()), ("failed", "$ cargo test\n1 failed"));
         assert!(matches!(thread.entries.last(), Some(Entry::Agent { text }) if text == "The form is in src/form.rs."));
         assert_eq!(reader.doing, None);
+    }
+
+    #[test]
+    fn an_answer_that_ends_its_turn_ends_it() {
+        let mut reader = Reader::default();
+        let at = |reader: &mut Reader, v: Value| {
+            reader.feed(line(v).as_bytes());
+            reader.over
+        };
+        assert_eq!(reader.over, None);
+        assert_eq!(at(&mut reader, json!({"type":"user","message":{"content":"Review it"}})), Some(false));
+        assert_eq!(at(&mut reader, json!({"type":"assistant","message":{"stop_reason":"tool_use","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"git diff"}}]}})), Some(false));
+        assert_eq!(at(&mut reader, json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"diff"}]}})), Some(false));
+        // Its thinking, then its words, each a line of one answer that ends the turn.
+        assert_eq!(at(&mut reader, json!({"type":"assistant","message":{"stop_reason":"end_turn","content":[{"type":"thinking","thinking":""}]}})), Some(true));
+        assert_eq!(at(&mut reader, json!({"type":"assistant","message":{"stop_reason":"end_turn","content":[{"type":"text","text":"No findings."}]}})), Some(true));
+        // What is not of its turn changes nothing; a message sent to it later, at work again.
+        assert_eq!(at(&mut reader, json!({"type":"user","isMeta":true,"message":{"content":"<system-reminder>x</system-reminder>"}})), Some(true));
+        assert_eq!(at(&mut reader, json!({"type":"api-request","params":{}})), Some(true));
+        assert_eq!(at(&mut reader, json!({"type":"user","message":{"content":"And the tests?"}})), Some(false));
     }
 
     #[test]

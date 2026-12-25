@@ -40,6 +40,13 @@ fn agents_start_subagents(cx: &mut gpui_kit::TestAppContext) {
         serde_json::json!({"type":"assistant","isSidechain":true,"agentId":"c1","message":{"model":"claude-haiku-5-5","content":[{"type":"tool_use","id":"t1","name":"Read","input":{"file_path":repo.join("f.txt")}}]}}),
     ];
     std::fs::write(session.join("subagents/agent-c1.jsonl"), lines.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+    // One a skill started, long ended: its meta file never says so (Claude Code leaves `finished` out), its transcript does.
+    std::fs::write(session.join("subagents/agent-c0.meta.json"), r#"{"agentType":"general-purpose","requestShape":"foreground"}"#).unwrap();
+    let ended = [
+        serde_json::json!({"type":"user","isSidechain":true,"agentId":"c0","timestamp":"2026-12-10T10:00:00Z","message":{"role":"user","content":"Review the range"}}),
+        serde_json::json!({"type":"assistant","isSidechain":true,"agentId":"c0","message":{"stop_reason":"end_turn","content":[{"type":"text","text":"No findings."}]}}),
+    ];
+    std::fs::write(session.join("subagents/agent-c0.jsonl"), ended.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
 
     // A question of the task's whose agent is Codex: its subagents are found by their rollouts alone.
     let question = state::QuestionState { id: 4, title: "Why".into(), profile: "codex".into(), session: Some("t-q".into()), created: state::now(), ..Default::default() };
@@ -92,8 +99,9 @@ fn agents_start_subagents(cx: &mut gpui_kit::TestAppContext) {
     // Started: its row, what it was asked read from its files.
     step(cx, &mut |w, window, cx| w.on_hook(of("SubagentStart", "c1"), window, cx));
     wait(cx, "its files read", &mut |cx| rows(cx).first().is_some_and(|r| r.2.is_some()));
-    // What it does, from its transcript till its hooks say.
+    // What it does, from its transcript till its hooks say; the one long ended is not at work.
     assert_eq!(rows(cx), [("c1".to_string(), ChildState::Running, Some("Find the login form".to_string()), Some("Reading f.txt".to_string()))]);
+    assert!(workspace.update(cx, |w, _| w.projects[0].tasks[0].live.children_gone.contains("c0")), "not read again");
     assert!(workspace.update(cx, |w, _| w.polling.children_polling), "its files read again while it works");
     // Claude Code's own after a turn: of no kind, never started: no row. One known goes on without its kind.
     step(cx, &mut |w, window, cx| w.on_hook(HookEvent { sub: Sub { child: Some("a9f1".into()), ..Default::default() }, ..hook("SubagentStop") }, window, cx));
