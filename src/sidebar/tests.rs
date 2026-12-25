@@ -86,6 +86,24 @@ fn a_request_s_conflict_is_on_its_row_in_every_look(cx: &mut gpui_kit::TestAppCo
             assert_eq!(look(style, density, conflicts, cx), (false, false), "{style} {density}, the host's word {conflicts:?}: no conflict told");
         }
     }
+    // A base of a long name: cut within the row, not run off its edge.
+    for (style, density) in [("", "default"), ("", "comfortable"), ("air", "comfortable")] {
+        let (row, mark) = cx
+            .update_window(handle.into(), |_, window, cx| {
+                let mut settings = crate::state::settings();
+                (settings.style, settings.sidebar_density, settings.pr_status) = (style.into(), density.into(), true);
+                crate::state::set_settings(settings);
+                workspace.update(cx, |w, cx| {
+                    w.projects[0].tasks[0].live.pr = Some(Pr { target: "release/2026-december-with-a-long-name".into(), ..pr(Some(true)) });
+                    cx.notify();
+                });
+                window.render_frame(cx);
+                let mark = window.try_find(gpui_kit::SharedString::from(format!("clash-{}", task.display()))).expect("its words").bounds();
+                (workspace.read(cx).sidebar.sidebar_width, mark)
+            })
+            .unwrap();
+        assert!(mark.right() <= row && mark.size.width > px(60.), "{style} {density}: {mark:?} in a sidebar of {row:?}");
+    }
     cx.quit();
     let _ = std::fs::remove_dir_all(&dir);
 }

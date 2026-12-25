@@ -71,8 +71,6 @@ fn the_main_checkout_off_its_default_branch() {
     let _ = std::fs::remove_dir_all(dir.parent().unwrap());
 }
 
-/// A refresh of a real worktree: what it reads, and its patch of new
-/// files against the one git makes itself.
 /// Behind its upstream, the commit that one is at, as a request on the host names it; told again once a fetch moves it.
 #[test]
 fn a_copy_behind_its_upstream_knows_its_commit() {
@@ -96,6 +94,8 @@ fn a_copy_behind_its_upstream_knows_its_commit() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// A refresh of a real worktree: what it reads, and its patch of new
+/// files against the one git makes itself.
 #[test]
 fn a_refresh_reads_the_worktree_as_git_shows_it() {
     let base = std::env::temp_dir().join(format!("ideae-refresh-{}", std::process::id()));

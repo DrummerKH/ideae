@@ -3,6 +3,9 @@
 
 use super::*;
 
+/// How much sooner what a row is on shrinks than the conflict after it: to nothing before that one is cut.
+const GIVES_WAY: f32 = 1000.;
+
 impl Workspace {
     /// `alone`: Air, nothing under it in its block (folded, no question live).
     pub(super) fn render_project(&self, pi: usize, first: bool, alone: bool, cx: &mut Context<Self>) -> AnyElement {
@@ -1297,7 +1300,7 @@ impl Workspace {
             div()
                 .id(SharedString::from(format!("clash-{}", path.display())))
                 .test_support()
-                .flex_none()
+                .map(|s| if compact { s.flex_none() } else { s.min_w_0().truncate() })
                 .text_color(ink)
                 .child(mark)
                 .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(format!("Conflicts with {base}: a merge or a rebase would stop on the same lines")).build(window, cx))
@@ -1551,6 +1554,7 @@ impl Workspace {
                         .when(!fixed.is_empty() || clash_after.is_some(), |row| {
                             let on = h_flex()
                                 .min_w_0()
+                                .flex_shrink(GIVES_WAY)
                                 .gap(spx(3.))
                                 .text_color(muted)
                                 .when(branched, |on| on.child(svg().path("side-icons/git-branch.svg").size(spx(11.)).flex_none().text_color(muted)))
@@ -1625,7 +1629,7 @@ impl Workspace {
                 let tail = |row: Div| {
                     row.child(div().flex_1().min_w_0().truncate().text_color(muted).child(details.join(" · ")))
                         .when(!fixed.is_empty() || clash_after.is_some(), |row| {
-                            let on = div().min_w_0().truncate().text_color(muted).child(fixed.join(" · "));
+                            let on = div().min_w_0().flex_shrink(GIVES_WAY).truncate().text_color(muted).child(fixed.join(" · "));
                             row.child(h_flex().flex_none().max_w(relative(0.6)).min_w_0().gap_1p5().when(!fixed.is_empty(), |s| s.child(on)).children(clash_after))
                         })
                 };

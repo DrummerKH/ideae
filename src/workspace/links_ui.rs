@@ -668,7 +668,7 @@ impl Workspace {
                             let unseen = pr.as_ref().filter(|pr| pr.open_conflicts() == Some(false) && ![v.head_oid(), v.upstream_oid(), entry.live.fetched_for.as_str()].contains(&pr.head.as_str()));
                             if let Some(pr) = unseen.filter(|pr| !pr.head.is_empty() && !entry.review && v.base_clash().is_some() && v.all_pushed()) {
                                 entry.live.fetched_for = pr.head.clone();
-                                fetch.push(path.clone());
+                                fetch.push((path.clone(), pr.head.clone()));
                             }
                         }
                         entry.live.pr = pr;
@@ -680,15 +680,15 @@ impl Workspace {
             let Some(fetch) = fetch.ok().filter(|f| !f.is_empty()) else { return };
             let fetched = cx
                 .background_spawn(crate::procs::on_thread(move || {
-                    for task in &fetch {
-                        let _ = crate::git::fetch_upstream(task);
-                    }
-                    fetch
+                    fetch.into_iter().map(|(task, head)| (crate::git::fetch_upstream(&task).is_ok(), task, head)).collect::<Vec<_>>()
                 }))
                 .await;
             let _ = this.update(cx, |this, cx| {
-                for task in &fetched {
-                    if let Some(view) = this.entry(task).and_then(|e| e.live.view.as_ref()) {
+                for (ok, task, head) in &fetched {
+                    let Some(entry) = this.entry_mut(task) else { continue };
+                    if !ok {
+                        entry.live.fetch_failed(head);
+                    } else if let Some(view) = &entry.live.view {
                         view.read(cx).wake_refresh();
                     }
                 }

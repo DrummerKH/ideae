@@ -41,7 +41,7 @@ pub struct TaskLive {
     /// Its pull request, and when `gh` was last asked.
     pub pr: Option<crate::pr::Pr>,
     /// The commit of its request's branch its own branch was last fetched for, where its own check and the host
-    /// disagreed: fetched once a commit.
+    /// disagreed: fetched once a commit, again where that failed.
     pub fetched_for: String,
     pub pr_checked: Option<std::time::Instant>,
     /// Locked worktree (`git worktree lock`) whose locker is gone.
@@ -66,6 +66,15 @@ pub struct TaskLive {
     pub child_plans: Vec<(String, std::time::Instant)>,
     /// Being made, or its host connected: what its view shows meanwhile (pending.rs).
     pub pending: Option<pending::Pending>,
+}
+
+impl TaskLive {
+    /// The fetch for that commit failed (offline, a host gone): the next look at its request tries again.
+    pub(super) fn fetch_failed(&mut self, head: &str) {
+        if self.fetched_for == head {
+            self.fetched_for.clear();
+        }
+    }
 }
 
 impl TaskEntry {
@@ -230,5 +239,17 @@ impl Project {
             chats: chats::is_root(&path),
             path,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_failed_fetch_is_tried_again() {
+        let mut live = super::TaskLive { fetched_for: "b2".into(), ..Default::default() };
+        live.fetch_failed("a1");
+        assert_eq!(live.fetched_for, "b2", "an earlier commit's: the later one's fetch stands");
+        live.fetch_failed("b2");
+        assert_eq!(live.fetched_for, "", "tried again");
     }
 }

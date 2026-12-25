@@ -724,8 +724,6 @@ pub fn refresh(root: &Path, picked: Option<String>, light: bool, known: &mut Kno
         info.base_conflicts = known.onto_base.3.clone();
     }
     let base = compared.filter(|_| history.fork.is_some());
-    // The log of the stash is there as long as something is stashed, and
-    // is written to whenever the list changes.
     if let Some(upstream) = info.upstream.clone().filter(|_| info.behind > 0) {
         let key = known.ref_stamps(&[Some(upstream.as_str())]).map(|stamps| (upstream, stamps));
         if key.is_none() || known.upstream_oid.0 != key {
@@ -733,6 +731,8 @@ pub fn refresh(root: &Path, picked: Option<String>, light: bool, known: &mut Kno
         }
         info.upstream_oid = known.upstream_oid.1.clone();
     }
+    // The log of the stash is there as long as something is stashed, and
+    // is written to whenever the list changes.
     let log = stamp(&known.refs.as_ref().and_then(|refs| refs.parent()).map(|common| common.join("logs/refs/stash")).unwrap_or_default());
     if known.stashes.0 != log {
         known.stashes = (log, if log.is_some() { stashes(root) } else { Vec::new() });
