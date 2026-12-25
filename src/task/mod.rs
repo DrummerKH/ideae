@@ -1604,6 +1604,21 @@ impl TaskView {
         self.branch_info.ahead
     }
 
+    /// The commit its upstream is at, as last fetched, where this copy is behind it; empty else.
+    pub fn upstream_oid(&self) -> &str {
+        &self.branch_info.upstream_oid
+    }
+
+    /// Nothing here its upstream lacks: no commit not pushed, no edit not committed.
+    pub fn all_pushed(&self) -> bool {
+        self.branch_info.ahead == 0 && self.change_count() == 0
+    }
+
+    /// HEAD's whole hash.
+    pub fn head_oid(&self) -> &str {
+        &self.branch_info.oid
+    }
+
     /// The shell that waited for the task to be seen.
     fn wake_shell(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ix) = self.tabs.iter().position(|t| matches!(t.kind, TabKind::ShellLater)) else { return };

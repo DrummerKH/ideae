@@ -465,7 +465,7 @@ mod base_hint_tests {
     /// default).
     #[test]
     fn a_task_s_base_is_its_request_s_then_its_project_s() {
-        let pr = |target: &str| Pr { number: 1, url: "u".into(), state: PrState::Open, checks: Checks::None, open_feedback: 0, open_threads: 0, review: Default::default(), asks: Vec::new(), conflicts: false, target: target.into(), failed: Vec::new() };
+        let pr = |target: &str| Pr { number: 1, url: "u".into(), state: PrState::Open, checks: Checks::None, open_feedback: 0, open_threads: 0, review: Default::default(), asks: Vec::new(), conflicts: None, target: target.into(), head: String::new(), failed: Vec::new() };
         assert_eq!(super::base_hint(Some(&pr("production")), "develop").as_deref(), Some("production"));
         assert_eq!(super::base_hint(Some(&pr("")), " develop ").as_deref(), Some("develop"), "a request that does not say");
         assert_eq!(super::base_hint(None, "develop").as_deref(), Some("develop"));

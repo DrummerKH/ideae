@@ -1003,9 +1003,10 @@ itself closes when the next one starts.
 - Safe pull: Pull is marked when what comes would conflict with your work,
   and is then not tried. So is the base branch, as last fetched: when it
   changed the same lines as the task, its Rebase button turns yellow with the
-  files, and the task's row says so (`⚠ conflicts with main`) where its open PR cannot: before there is one, or with
-  commits not pushed; else the PR's word alone (a copy here behind its branch may conflict where the PR does not).
-  Where a pull, rebase, pick or revert would conflict,
+  files, and the task's row says so (`⚠ conflicts with main`), before a PR would; so it does when the PR's host
+  says the PR conflicts. Where the host says the PR merges and the copy here is only behind its branch there (a
+  merge of the base there, not pulled; nothing here not pushed or not committed), the host's word stands: the branch
+  is fetched to learn that. Where a pull, rebase, pick or revert would conflict,
   nothing changes and the agent is asked to do it and resolve the conflicts.
 - A task's base branch is the one its request goes into (a fix for
   `production` is compared with `production`, not with `main`), else its

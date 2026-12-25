@@ -1033,7 +1033,7 @@ impl Workspace {
         if open {
             told.push_str(&format!(", {decided}"));
         }
-        if open && pr.conflicts {
+        if pr.conflicting() {
             told.push_str(", conflicts with its base");
         }
         if comments > 0 {
@@ -1042,6 +1042,7 @@ impl Workspace {
         let linked = |what: &str, mark: Div| {
             let (url, path, told) = (pr.url.clone(), path.to_path_buf(), told.clone());
             mark.id(SharedString::from(format!("pr{what}-{}", pr.url)))
+                .test_support()
                 .flex_none()
                 .hover(|s| s.opacity(0.8))
                 .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(told.clone()).build(window, cx))
@@ -1073,7 +1074,7 @@ impl Workspace {
         });
         let red = crate::theme::signals(cx).bad;
         let failed = failed.then(|| linked("-ci", div().text_color(red).child("✗ CI")));
-        let conflicts = (open && pr.conflicts).then(|| linked("-conflict", div().text_color(red).child("conflict")));
+        let conflicts = pr.conflicting().then(|| linked("-conflict", div().text_color(red).child("conflict")));
         PrMarks { mark, comments, failed, conflicts }
     }
 
@@ -1225,15 +1226,16 @@ impl Workspace {
             Some((bi, bt)) if in_active => details.push(format!("↳ by {}", self.projects[bi].tasks[bt].label())),
             _ => {}
         }
-        let mut clash: Option<String> = None;
+        let pr = t.live.pr.clone().filter(|_| pr_status);
+        // A conflict with its base: its own check's, else its open request's.
+        let own = t.live.view.as_ref().and_then(|view| {
+            let v = view.read(cx);
+            let (host, head) = pr.as_ref().map_or((None, ""), |p| (p.open_conflicts(), p.head.as_str()));
+            let hidden = super::own_clash_hidden(host, head, v.upstream_oid(), v.all_pushed());
+            v.base_clash().filter(|_| !hidden).map(str::to_string)
+        });
+        let clash = own.or_else(|| pr.as_ref().filter(|p| p.conflicting()).map(|p| if p.target.is_empty() { "its base".into() } else { p.target.clone() }));
         if let Some(view) = &t.live.view {
-            let told = super::own_clash_told(t.live.pr.as_ref().filter(|_| pr_status).map(|p| p.state), view.read(cx).unpushed());
-            if let Some(base) = view.read(cx).base_clash().filter(|_| told) {
-                match compact {
-                    true => clash = Some(base.to_string()),
-                    false => fixed.push(format!("⚠ conflicts with {base}")),
-                }
-            }
             for (name, port) in view.read(cx).running_services(cx) {
                 details.push(match port {
                     Some(port) => format!("▶ {name} :{port}"),
@@ -1280,23 +1282,28 @@ impl Workspace {
             let asks = matches!(agent.status, AgentStatus::NeedsInput(_));
             agent.shown_said().map(|said| (said.lead.clone(), asks))
         });
-        let pr = t.live.pr.clone().filter(|_| pr_status);
         let pr_marks = pr.as_ref().filter(|_| compact).map(|pr| self.pr_marks(pr, &path, muted, cx));
         let (pr_mark, pr_comments, pr_failed, pr_conflicts) = match pr_marks {
             Some(PrMarks { mark, comments, failed, conflicts }) => (Some(mark), comments, failed, conflicts),
             None => (None, None, None, None),
         };
-        // A compact card's conflict is one mark, the rarest, at the end: its request's (the host's) or its own
-        // with the base (found here before a request would).
+        // A compact card's conflict is one mark, the rarest, at the end: its request's (the request's mark tells it)
+        // or its own; a row's, words after what stays whole.
         let clash = clash.filter(|_| pr_conflicts.is_none()).map(|base| {
+            let (mark, ink): (SharedString, _) = match compact {
+                true => ("conflict".into(), crate::theme::signals(cx).bad),
+                false => (format!("⚠ conflicts with {base}").into(), muted),
+            };
             div()
                 .id(SharedString::from(format!("clash-{}", path.display())))
+                .test_support()
                 .flex_none()
-                .text_color(crate::theme::signals(cx).bad)
-                .child("conflict")
+                .text_color(ink)
+                .child(mark)
                 .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(format!("Conflicts with {base}: a merge or a rebase would stop on the same lines")).build(window, cx))
                 .into_any_element()
         });
+        let (clash, clash_after) = if compact { (clash, None) } else { (None, clash) };
         let overlaps = self.overlaps(&path);
         let whole_branch = t.branch.clone();
 
@@ -1540,18 +1547,15 @@ impl Workspace {
                                 .child(div().flex_1())
                         })
                         .when_some(ticket.clone().filter(|_| key_right), |row, ticket| row.child(ticket_chip(ticket)))
-                        .when(!fixed.is_empty() && !branched, |row| row.child(div().flex_none().max_w(relative(0.6)).truncate().text_color(muted).child(fixed.join(" · "))))
-                        .when(branched, |row| {
-                            row.child(
-                                h_flex()
-                                    .flex_none()
-                                    .max_w(relative(0.6))
-                                    .min_w_0()
-                                    .gap(spx(3.))
-                                    .text_color(muted)
-                                    .child(svg().path("side-icons/git-branch.svg").size(spx(11.)).flex_none().text_color(muted))
-                                    .child(div().min_w_0().truncate().child(fixed.join(" · "))),
-                            )
+                        // What stays whole: what it is on, then a conflict, which the branch's name gives way to.
+                        .when(!fixed.is_empty() || clash_after.is_some(), |row| {
+                            let on = h_flex()
+                                .min_w_0()
+                                .gap(spx(3.))
+                                .text_color(muted)
+                                .when(branched, |on| on.child(svg().path("side-icons/git-branch.svg").size(spx(11.)).flex_none().text_color(muted)))
+                                .child(div().min_w_0().truncate().child(fixed.join(" · ")));
+                            row.child(h_flex().flex_none().max_w(relative(0.6)).min_w_0().gap_1p5().when(!fixed.is_empty(), |s| s.child(on)).children(clash_after))
                         }),
                 )
             } else {
@@ -1620,7 +1624,10 @@ impl Workspace {
                 // What may be cut off, then what may not.
                 let tail = |row: Div| {
                     row.child(div().flex_1().min_w_0().truncate().text_color(muted).child(details.join(" · ")))
-                        .when(!fixed.is_empty(), |row| row.child(div().flex_none().max_w(relative(0.6)).truncate().text_color(muted).child(fixed.join(" · "))))
+                        .when(!fixed.is_empty() || clash_after.is_some(), |row| {
+                            let on = div().min_w_0().truncate().text_color(muted).child(fixed.join(" · "));
+                            row.child(h_flex().flex_none().max_w(relative(0.6)).min_w_0().gap_1p5().when(!fixed.is_empty(), |s| s.child(on)).children(clash_after))
+                        })
                 };
                 if density == Density::Comfortable {
                     s.child(tail(line())).when(links, |s| s.child(chips(line().mt_0p5())))

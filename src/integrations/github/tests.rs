@@ -2,7 +2,7 @@
 /// on the repository its URL names, not the checkout's own.
 #[test]
 fn a_review_goes_to_the_repository_of_the_request_s_url() {
-    let pr = |url: &str| super::Pr { number: 12, url: url.into(), state: super::PrState::Open, checks: super::Checks::None, failed: Default::default(), open_feedback: 0, open_threads: 0, review: Default::default(), asks: Vec::new(), conflicts: false, target: String::new() };
+    let pr = |url: &str| super::Pr { number: 12, url: url.into(), state: super::PrState::Open, checks: super::Checks::None, failed: Default::default(), open_feedback: 0, open_threads: 0, review: Default::default(), asks: Vec::new(), conflicts: None, target: String::new(), head: String::new() };
     let upstream = pr("https://github.com/upstream/proj/pull/12");
     assert_eq!(super::reviews_endpoint(&upstream).unwrap(), ("github.com".to_string(), "repos/upstream/proj/pulls/12/reviews".to_string()));
     let args = super::review_refs_args(&upstream).unwrap();
@@ -78,10 +78,13 @@ fn a_pr_s_review_and_conflicts() {
     assert_eq!(said(r#"{"state":"CHANGES_REQUESTED","author":{"login":"a"}},{"state":"APPROVED","author":{"login":"a"}}"#), Review::Approved, "the last say");
     assert_eq!(said(r#"{"state":"APPROVED","author":{"login":"a"}},{"state":"CHANGES_REQUESTED","author":{"login":"b"}}"#), Review::ChangesRequested, "one asks for changes");
     assert_eq!(said(r#"{"state":"CHANGES_REQUESTED","author":{"login":"a"}},{"state":"DISMISSED","author":{"login":"a"}}"#), Review::Waiting, "taken back");
-    assert!(pr(&open(r#","mergeable":"CONFLICTING""#)).conflicts);
-    assert!(!pr(&open(r#","mergeable":"UNKNOWN""#)).conflicts, "not known yet: none told");
+    assert_eq!(pr(&open(r#","mergeable":"CONFLICTING""#)).conflicts, Some(true));
+    assert_eq!(pr(&open(r#","mergeable":"MERGEABLE""#)).conflicts, Some(false));
+    assert_eq!(pr(&open(r#","mergeable":"UNKNOWN""#)).conflicts, None, "not known yet: not that it merges");
     // The branch it goes into.
     assert_eq!(pr(&open(r#","baseRefName":"production""#)).target, "production");
+    // The commit its branch is at there.
+    assert_eq!(pr(&open(r#","headRefOid":"c0ffee""#)).head, "c0ffee");
     assert_eq!(pr(&open("")).target, "", "not told");
 }
 
@@ -125,7 +128,7 @@ fn live_lookup_all() {
 #[test]
 #[ignore]
 fn live_feedback() {
-    let pr = super::Pr { number: 13400, url: "https://github.com/cli/cli/pull/13400".into(), state: PrState::Open, checks: Checks::None, open_feedback: 0, open_threads: 0, review: Default::default(), asks: Vec::new(), conflicts: false, target: String::new(), failed: Vec::new() };
+    let pr = super::Pr { number: 13400, url: "https://github.com/cli/cli/pull/13400".into(), state: PrState::Open, checks: Checks::None, open_feedback: 0, open_threads: 0, review: Default::default(), asks: Vec::new(), conflicts: None, target: String::new(), head: String::new(), failed: Vec::new() };
     let f = super::CodeHost::feedback(&super::GitHub, std::path::Path::new("."), &pr).expect("gh answered");
     assert!(f.len() > 0);
     println!("{}", f.message(&pr));
@@ -155,7 +158,7 @@ fn unresolved_threads_and_asking_reviews() {
     // On the file as a whole: no line, and not outdated.
     assert_eq!((f.threads[3].line, f.threads[3].outdated), (None, false));
     assert_eq!(f.reviews, vec![("rev".to_string(), "Needs tests".to_string())]);
-    let pr = super::Pr { number: 5, url: "https://github.com/o/r/pull/5".into(), state: PrState::Open, checks: Checks::None, open_feedback: 2, open_threads: 2, review: Default::default(), asks: Vec::new(), conflicts: false, target: String::new(), failed: Vec::new() };
+    let pr = super::Pr { number: 5, url: "https://github.com/o/r/pull/5".into(), state: PrState::Open, checks: Checks::None, open_feedback: 2, open_threads: 2, review: Default::default(), asks: Vec::new(), conflicts: None, target: String::new(), head: String::new(), failed: Vec::new() };
     let message = f.message(&pr);
     assert!(message.contains("b.rs:9 (outdated"), "{message}");
     assert!(message.contains("rev: rename this"));

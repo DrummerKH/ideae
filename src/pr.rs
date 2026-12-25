@@ -44,10 +44,13 @@ pub struct Pr {
     pub review: Review,
     /// What still asks, by id: the open threads and the reviews asking in words, where the host tells (GitHub).
     pub asks: Vec<String>,
-    /// It cannot be merged as it is: its branch and its base change the same lines.
-    pub conflicts: bool,
+    /// Whether it can be merged as it is: `Some(true)` its branch and its base change the same lines, `Some(false)`
+    /// they do not, `None` the host has not told (not checked yet).
+    pub conflicts: Option<bool>,
     /// The branch it goes into, as the host names it (`production`); empty when not told.
     pub target: String,
+    /// The commit its branch is at on the host; empty when not told.
+    pub head: String,
     /// The checks (jobs) that failed, by name, when its host tells.
     pub failed: Vec<String>,
 }
@@ -58,6 +61,15 @@ impl Pr {
     pub fn new_asks(&self, before: &Pr) -> Option<usize> {
         let new = self.asks.iter().filter(|id| !before.asks.contains(id)).count();
         Some(new.max(self.open_feedback.saturating_sub(before.open_feedback))).filter(|n| *n > 0)
+    }
+
+    /// Whether it conflicts with its base while it is open, as its host says; None closed, or not told.
+    pub fn open_conflicts(&self) -> Option<bool> {
+        self.conflicts.filter(|_| matches!(self.state, PrState::Open | PrState::Draft))
+    }
+
+    pub fn conflicting(&self) -> bool {
+        self.open_conflicts() == Some(true)
     }
 
     /// "PR #67 ✓", "#67 merged" and the like, for the task row.

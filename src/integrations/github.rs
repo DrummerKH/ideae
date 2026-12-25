@@ -272,7 +272,7 @@ fn repo_of_url(url: &str) -> Option<String> {
 }
 
 /// What `lookup` tells of a PR, asked for many branches at once.
-const PR_FIELDS: &str = "nodes{number url state isDraft reviewDecision mergeable baseRefName \
+const PR_FIELDS: &str = "nodes{number url state isDraft reviewDecision mergeable baseRefName headRefOid \
 commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){nodes{__typename ... on CheckRun{name status conclusion} ... on StatusContext{context state}}}}}}} \
 reviewThreads(first:100){nodes{id isResolved}} reviews(last:50){nodes{id state body author{login}}}}";
 
@@ -315,7 +315,12 @@ fn parse_listed(v: &Value) -> Option<Pr> {
         (pr.open_threads, pr.open_feedback) = (threads.len(), threads.len() + asked.len());
         pr.asks = threads.into_iter().chain(asked).filter_map(|a| a["id"].as_str().map(str::to_string)).collect();
         pr.review = review_of(v);
-        pr.conflicts = v["mergeable"].as_str() == Some("CONFLICTING");
+        // UNKNOWN while GitHub works it out: not known, not "merges".
+        pr.conflicts = match v["mergeable"].as_str() {
+            Some("CONFLICTING") => Some(true),
+            Some("MERGEABLE") => Some(false),
+            _ => None,
+        };
     }
     Some(pr)
 }
@@ -450,8 +455,9 @@ fn parse(v: &Value) -> Option<Pr> {
         open_threads: 0,
         review: Review::Waiting,
         asks: Vec::new(),
-        conflicts: false,
+        conflicts: None,
         target: v["baseRefName"].as_str().unwrap_or_default().to_string(),
+        head: v["headRefOid"].as_str().unwrap_or_default().to_string(),
         failed: failed_checks(&v["statusCheckRollup"]),
     })
 }

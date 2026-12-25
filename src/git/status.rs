@@ -11,6 +11,8 @@ pub struct BranchInfo {
     pub has_origin: bool,
     pub ahead: u32,
     pub behind: u32,
+    /// The commit its upstream is at, as last fetched, where this copy is behind it; empty else.
+    pub upstream_oid: String,
     /// The branch work starts from (origin/main), and the commits there
     /// this branch lacks.
     pub base: Option<String>,
@@ -225,6 +227,8 @@ pub(super) fn stamp(path: &Path) -> Stamp {
 pub struct Known {
     /// What a pull was last tried on in the mind, and how it came out.
     pub(super) pull: (String, Vec<String>),
+    /// The upstream's commit, by its name and the stamps of the refs it could be (a fetch that moves it changes them).
+    pub(super) upstream_oid: (Option<(String, Vec<Stamp>)>, String),
     /// The same for the base branch taken in (a rebase or a merge of it):
     /// HEAD and how far behind, what the worktree held, when, and the files.
     pub(super) onto_base: (String, u64, Option<std::time::Instant>, Vec<String>),
@@ -722,6 +726,13 @@ pub fn refresh(root: &Path, picked: Option<String>, light: bool, known: &mut Kno
     let base = compared.filter(|_| history.fork.is_some());
     // The log of the stash is there as long as something is stashed, and
     // is written to whenever the list changes.
+    if let Some(upstream) = info.upstream.clone().filter(|_| info.behind > 0) {
+        let key = known.ref_stamps(&[Some(upstream.as_str())]).map(|stamps| (upstream, stamps));
+        if key.is_none() || known.upstream_oid.0 != key {
+            known.upstream_oid = (key, git(root, &["rev-parse", "--verify", "-q", "@{u}"]).map(|oid| oid.trim().to_string()).unwrap_or_default());
+        }
+        info.upstream_oid = known.upstream_oid.1.clone();
+    }
     let log = stamp(&known.refs.as_ref().and_then(|refs| refs.parent()).map(|common| common.join("logs/refs/stash")).unwrap_or_default());
     if known.stashes.0 != log {
         known.stashes = (log, if log.is_some() { stashes(root) } else { Vec::new() });

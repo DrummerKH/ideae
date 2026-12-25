@@ -40,6 +40,9 @@ pub struct TaskLive {
     pub left_view: Option<std::time::Instant>,
     /// Its pull request, and when `gh` was last asked.
     pub pr: Option<crate::pr::Pr>,
+    /// The commit of its request's branch its own branch was last fetched for, where its own check and the host
+    /// disagreed: fetched once a commit.
+    pub fetched_for: String,
     pub pr_checked: Option<std::time::Instant>,
     /// Locked worktree (`git worktree lock`) whose locker is gone.
     pub locked: Option<String>,

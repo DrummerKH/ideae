@@ -628,7 +628,8 @@ impl Workspace {
                     found
                 }))
                 .await;
-            let _ = this.update_in(cx, |this, window, cx| {
+            let fetch = this.update_in(cx, |this, window, cx| {
+                let mut fetch = Vec::new();
                 // Fetched: the branch bar tells what came (Review again).
                 for task in &reviewed_now {
                     if let Some(view) = this.entry_mut(task).and_then(|e| e.live.view.clone()) {
@@ -660,11 +661,37 @@ impl Workspace {
                                 t.links = links;
                                 cx.notify();
                             });
+                            // Its own check says it conflicts where the host says it merges, at a commit this copy has
+                            // not seen, with nothing of its own: that branch may have taken in the base (Update
+                            // branch), fetched once a commit to tell whether this copy is only behind it.
+                            let v = view.read(cx);
+                            let unseen = pr.as_ref().filter(|pr| pr.open_conflicts() == Some(false) && ![v.head_oid(), v.upstream_oid(), entry.live.fetched_for.as_str()].contains(&pr.head.as_str()));
+                            if let Some(pr) = unseen.filter(|pr| !pr.head.is_empty() && !entry.review && v.base_clash().is_some() && v.all_pushed()) {
+                                entry.live.fetched_for = pr.head.clone();
+                                fetch.push(path.clone());
+                            }
                         }
                         entry.live.pr = pr;
                     }
                 }
                 cx.notify();
+                fetch
+            });
+            let Some(fetch) = fetch.ok().filter(|f| !f.is_empty()) else { return };
+            let fetched = cx
+                .background_spawn(crate::procs::on_thread(move || {
+                    for task in &fetch {
+                        let _ = crate::git::fetch_upstream(task);
+                    }
+                    fetch
+                }))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                for task in &fetched {
+                    if let Some(view) = this.entry(task).and_then(|e| e.live.view.as_ref()) {
+                        view.read(cx).wake_refresh();
+                    }
+                }
             });
         })
         .detach();

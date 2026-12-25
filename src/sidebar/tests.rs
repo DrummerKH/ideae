@@ -1,4 +1,4 @@
-use super::{branch_follows, own_clash_told};
+use super::{branch_follows, own_clash_hidden};
 
 #[core::prelude::v1::test]
 fn a_branch_named_after_its_task_is_not_shown() {
@@ -9,14 +9,85 @@ fn a_branch_named_after_its_task_is_not_shown() {
     assert!(!branch_follows("", "anything"));
 }
 
-/// A task's own conflict with its base, told where its request cannot tell: none open read, or commits not pushed.
+/// A task's own conflict with its base goes unsaid only where its request knows better: the host says it merges, and
+/// this copy is behind its branch there with nothing of its own.
 #[core::prelude::v1::test]
 fn a_task_s_own_conflict_where_its_request_cannot_tell() {
-    use crate::pr::PrState;
-    assert!(own_clash_told(None, 0), "no request read");
-    assert!(!own_clash_told(Some(PrState::Open), 0) && !own_clash_told(Some(PrState::Draft), 0), "the host's word alone");
-    assert!(own_clash_told(Some(PrState::Open), 2), "commits here it has not seen");
-    assert!(own_clash_told(Some(PrState::Merged), 0) && own_clash_told(Some(PrState::Closed), 0), "it tells no conflict once closed");
+    // (the host's word, the request's commit, the upstream's where this copy is behind it, all pushed)
+    assert!(own_clash_hidden(Some(false), "b2", "b2", true), "behind the request's branch, which took the base in: the host's word");
+    assert!(!own_clash_hidden(None, "b2", "b2", true), "no request, or the host has not told yet: not that it merges");
+    assert!(!own_clash_hidden(Some(true), "b2", "b2", true), "the host says so too");
+    assert!(!own_clash_hidden(Some(false), "b2", "", true), "not behind: the host and this copy disagree, this copy told");
+    assert!(!own_clash_hidden(Some(false), "c3", "b2", true), "the request is at another commit, or of another branch");
+    assert!(!own_clash_hidden(Some(false), "", "b2", true), "the host told no commit");
+    assert!(!own_clash_hidden(Some(false), "b2", "b2", false), "commits or edits here it has not seen");
+}
+
+/// A conflict its request's host tells is on the task's row in every look that has a second line: Classic's words,
+/// Air's comfortable card's, a compact card's mark of the request; none where the host says it merges or has not
+/// told yet.
+#[gpui_kit::test]
+fn a_request_s_conflict_is_on_its_row_in_every_look(cx: &mut gpui_kit::TestAppContext) {
+    use crate::pr::{Checks, Pr, PrState};
+    use crate::state::{ProjectState, State, TaskState};
+    use crate::workspace::Workspace;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{AppContext as _, Bounds, Point, WindowBounds, WindowOptions, px, size};
+    let _one = crate::workspace::variants::tests::ONE_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = std::env::temp_dir().join(format!("ideae-request-conflict-test-{}", std::process::id()));
+    // SAFETY: set before anything of the app reads them, one window at a time.
+    unsafe {
+        std::env::set_var("IDEAE_STATE", dir.join("state.json"));
+        std::env::set_var("IDEAE_NO_DAEMON", "1");
+    }
+    let (repo, task) = (dir.join("repo"), dir.join("fix"));
+    let fix = TaskState { record: crate::state::TaskRecord { path: task.clone(), branch: "fix".into(), title: "Fix the import".into(), ..Default::default() }, ..Default::default() };
+    let saved = State { projects: vec![ProjectState { path: repo.clone(), tasks: vec![fix], ..Default::default() }], ..Default::default() };
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("state.json"), serde_json::to_string(&saved).unwrap()).unwrap();
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        gpui_cn::init(cx);
+        crate::theme::init(cx);
+    });
+    let (handle, workspace) = crate::testing::open_window(cx, |cx| {
+        let bounds = Bounds { origin: Point::default(), size: size(px(1000.), px(500.)) };
+        let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
+        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(Vec::new(), Some(None), None, window, cx)))
+    });
+    let url = "https://example.com/o/r/pull/7";
+    let pr = |conflicts| Pr { number: 7, url: url.into(), state: PrState::Open, checks: Checks::None, open_feedback: 0, open_threads: 0, review: Default::default(), asks: Vec::new(), conflicts, target: "main".into(), head: String::new(), failed: Vec::new() };
+    // The look, the host's word, a frame and what it shows at once: other tests change the settings meanwhile.
+    // (the row's words, the compact card's mark of the request)
+    let look = |style: &str, density: &str, conflicts: Option<bool>, cx: &mut gpui_kit::TestAppContext| {
+        cx.update_window(handle.into(), |_, window, cx| {
+            let mut settings = crate::state::settings();
+            // Pull request status on: tests before may have left it off.
+            (settings.style, settings.sidebar_density, settings.pr_status) = (style.into(), density.into(), true);
+            crate::state::set_settings(settings);
+            workspace.update(cx, |w, cx| {
+                w.resolve_projects(cx);
+                w.projects[0].collapsed = false;
+                w.sidebar.open_paused.insert(repo.clone());
+                w.projects[0].tasks[0].live.pr = Some(pr(conflicts));
+                cx.notify();
+            });
+            window.render_frame(cx);
+            let words = window.try_find(gpui_kit::SharedString::from(format!("clash-{}", task.display()))).is_some();
+            (words, window.try_find(gpui_kit::SharedString::from(format!("pr-conflict-{url}"))).is_some())
+        })
+        .unwrap()
+    };
+    assert_eq!(look("", "default", Some(true), cx), (true, false), "Classic: its words");
+    assert_eq!(look("air", "comfortable", Some(true), cx), (true, false), "Air's comfortable card: its words");
+    assert_eq!(look("air", "default", Some(true), cx), (false, true), "a compact card: the request's mark");
+    for conflicts in [Some(false), None] {
+        for (style, density) in [("", "default"), ("air", "comfortable"), ("air", "default")] {
+            assert_eq!(look(style, density, conflicts, cx), (false, false), "{style} {density}, the host's word {conflicts:?}: no conflict told");
+        }
+    }
+    cx.quit();
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// More tasks than the window is high: each row keeps its height and
