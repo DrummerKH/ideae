@@ -310,9 +310,8 @@ fn parse_listed(v: &Value) -> Option<Pr> {
     (pr.checks, pr.failed) = (checks(rollup), failed_checks(rollup));
     if matches!(pr.state, PrState::Open | PrState::Draft) {
         let open = |thread: &&Value| thread["isResolved"].as_bool() != Some(true);
-        let asks = |review: &&Value| !review["body"].as_str().unwrap_or_default().trim().is_empty() && matches!(review["state"].as_str(), Some("CHANGES_REQUESTED" | "COMMENTED"));
         pr.open_threads = v["reviewThreads"]["nodes"].as_array().into_iter().flatten().filter(open).count();
-        pr.open_feedback = pr.open_threads + v["reviews"]["nodes"].as_array().into_iter().flatten().filter(asks).count();
+        pr.open_feedback = pr.open_threads + still_asked(&v["reviews"]).len();
         pr.review = review_of(v);
         pr.conflicts = v["mergeable"].as_str() == Some("CONFLICTING");
     }
@@ -407,13 +406,26 @@ fn parse_feedback(v: &Value) -> Option<Feedback> {
                 .collect(),
         });
     }
-    for r in pr["reviews"]["nodes"].as_array().into_iter().flatten() {
-        let body = r["body"].as_str().unwrap_or_default().trim();
-        if !body.is_empty() && matches!(r["state"].as_str(), Some("CHANGES_REQUESTED" | "COMMENTED")) {
-            feedback.reviews.push((r["author"]["login"].as_str().unwrap_or("someone").to_string(), body.to_string()));
+    feedback.reviews = still_asked(&pr["reviews"]).into_iter().map(|(who, body)| (who.to_string(), body.to_string())).collect();
+    Some(feedback)
+}
+
+/// What reviewers still ask in words: each one's last say (an approval, a request for changes, a dismissal; a
+/// comment says neither) where it asks for changes. An earlier request was answered by what came after it.
+fn still_asked(reviews: &Value) -> Vec<(&str, &str)> {
+    let mut last: Vec<(&str, &Value)> = Vec::new();
+    for r in reviews["nodes"].as_array().into_iter().flatten() {
+        let who = r["author"]["login"].as_str().unwrap_or("someone");
+        if matches!(r["state"].as_str(), Some("APPROVED" | "CHANGES_REQUESTED" | "DISMISSED")) {
+            last.retain(|(by, _)| *by != who);
+            last.push((who, r));
         }
     }
-    Some(feedback)
+    last.into_iter()
+        .filter(|(_, r)| r["state"].as_str() == Some("CHANGES_REQUESTED"))
+        .map(|(who, r)| (who, r["body"].as_str().unwrap_or_default().trim()))
+        .filter(|(_, body)| !body.is_empty())
+        .collect()
 }
 
 fn parse(v: &Value) -> Option<Pr> {

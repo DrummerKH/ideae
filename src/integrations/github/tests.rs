@@ -162,6 +162,29 @@ fn unresolved_threads_and_asking_reviews() {
     assert!(message.contains("Review by rev:\nNeeds tests"));
 }
 
+/// What reviewers still ask, to the agent and in the count alike: each one's last say where it asks for changes.
+#[test]
+fn each_reviewer_s_last_request_for_changes() {
+    let reviews = r#"{"nodes":[
+        {"state":"CHANGES_REQUESTED","body":"Needs tests","author":{"login":"a"}},
+        {"state":"APPROVED","body":"","author":{"login":"a"}},
+        {"state":"CHANGES_REQUESTED","body":"Rename it","author":{"login":"b"}},
+        {"state":"CHANGES_REQUESTED","body":"And the docs","author":{"login":"b"}},
+        {"state":"COMMENTED","body":"Nice","author":{"login":"c"}},
+        {"state":"CHANGES_REQUESTED","body":"Split it","author":{"login":"d"}},
+        {"state":"COMMENTED","body":"Still?","author":{"login":"d"}},
+        {"state":"CHANGES_REQUESTED","body":"No","author":{"login":"e"}},
+        {"state":"DISMISSED","body":"","author":{"login":"e"}},
+        {"state":"CHANGES_REQUESTED","body":" ","author":{"login":"f"}}]}"#;
+    let v: serde_json::Value = serde_json::from_str(&format!(r#"{{"data":{{"repository":{{"pullRequest":{{"headRefOid":"c0ffee","reviewThreads":{{"nodes":[]}},"reviews":{reviews}}}}}}}}}"#)).unwrap();
+    // a approved after asking, b asked again, c only commented, d's comment after asking leaves it asked, e's was
+    // dismissed, f said nothing in words.
+    let asked = [("b", "And the docs"), ("d", "Split it")].map(|(who, text)| (who.to_string(), text.to_string()));
+    assert_eq!(parse_feedback(&v).unwrap().reviews, asked);
+    let listed: serde_json::Value = serde_json::from_str(&format!(r#"{{"number":3,"url":"u","state":"OPEN","isDraft":false,"reviewThreads":{{"nodes":[{{"isResolved":false}}]}},"reviews":{reviews}}}"#)).unwrap();
+    assert_eq!(super::parse_listed(&listed).unwrap().open_feedback, 1 + asked.len(), "the open thread and what the agent is sent");
+}
+
 #[test]
 fn a_failed_log_keeps_its_lines_and_their_end() {
     let log = (0..300).map(|i| format!("build\tRun tests\t2024-05-01T10:00:00.1234567Z line {i}")).collect::<Vec<_>>().join("\n");

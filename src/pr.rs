@@ -37,7 +37,7 @@ pub struct Pr {
     pub url: String,
     pub state: PrState,
     pub checks: Checks,
-    /// Review threads nobody resolved yet, and reviews asking for changes.
+    /// Review threads nobody resolved yet, and each reviewer's last request for changes.
     pub open_feedback: usize,
     /// Of those, the threads alone: what is left to answer on lines (Air's mark of the request).
     pub open_threads: usize,
@@ -111,8 +111,8 @@ impl Thread {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Feedback {
     pub threads: Vec<Thread>,
-    /// (author, text) of reviews with a body that asked for changes or
-    /// commented.
+    /// (author, text) of each reviewer's last say where it asks for changes
+    /// in words.
     pub reviews: Vec<(String, String)>,
     /// The request's last commit, which the threads' lines are of.
     pub head: String,
@@ -183,7 +183,7 @@ pub fn by_number(root: &Path, number: u64) -> Option<(Pr, String)> {
     code_host(root).and_then(|host| host.pr(root, number)).ok()
 }
 
-/// Its unresolved review threads and asking reviews. Off the UI thread.
+/// Its unresolved review threads, and each reviewer's last request for changes. Off the UI thread.
 pub fn feedback(root: &Path, pr: &Pr) -> Option<Feedback> {
     code_host(root).and_then(|host| host.feedback(root, pr)).ok()
 }
