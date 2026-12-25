@@ -222,6 +222,7 @@ mod tests {
         let first = explain_ssh("hub>mac", &ssh("ssh: connect to host hub port 22: Connection refused"));
         assert!(first.starts_with("hub takes no ssh connections"), "{first}");
         assert!(explain_ssh("hub>mac", &format!("Host key verification failed.\n{BEYOND_FAILED}")).starts_with("hub has not met mac yet"));
+        assert!(explain_ssh("hub>mac", &format!("ssh: Could not resolve hostname mac: Name or service not known\n{BEYOND_FAILED}")).starts_with("no machine named mac is known"));
         assert!(explain_ssh("box", &ssh("channel 2: open failed: administratively prohibited: open failed")).starts_with("box does not allow forwarding ports"));
         assert_eq!(explain_ssh("box", &ssh("something else entirely")), "something else entirely");
     }
