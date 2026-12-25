@@ -183,6 +183,12 @@ fn branch_follows(title: &str, branch: &str) -> bool {
     !title.is_empty() && branch.starts_with(&title)
 }
 
+/// Whether a task's own conflict with its base is told: where its request cannot tell, none open read or commits
+/// here not pushed. A copy here behind its branch there conflicts where the request does not.
+fn own_clash_told(request: Option<crate::pr::PrState>, unpushed: u32) -> bool {
+    unpushed > 0 || !matches!(request, Some(crate::pr::PrState::Open | crate::pr::PrState::Draft))
+}
+
 /// A ring of 12 px, filled clockwise from the top by `fill` of a turn in
 /// `color`, on a faint whole ring of `ink`: a share of something, at a
 /// glance.

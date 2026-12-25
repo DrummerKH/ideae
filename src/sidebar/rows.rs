@@ -1227,7 +1227,8 @@ impl Workspace {
         }
         let mut clash: Option<String> = None;
         if let Some(view) = &t.live.view {
-            if let Some(base) = view.read(cx).base_clash() {
+            let told = super::own_clash_told(t.live.pr.as_ref().filter(|_| pr_status).map(|p| p.state), view.read(cx).unpushed());
+            if let Some(base) = view.read(cx).base_clash().filter(|_| told) {
                 match compact {
                     true => clash = Some(base.to_string()),
                     false => fixed.push(format!("⚠ conflicts with {base}")),

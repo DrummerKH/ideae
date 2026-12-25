@@ -1,4 +1,4 @@
-use super::branch_follows;
+use super::{branch_follows, own_clash_told};
 
 #[core::prelude::v1::test]
 fn a_branch_named_after_its_task_is_not_shown() {
@@ -7,6 +7,16 @@ fn a_branch_named_after_its_task_is_not_shown() {
     assert!(!branch_follows("Fix login", "DEV-123_fixLogin"), "named by hand, or from an issue");
     assert!(!branch_follows("Сборка приложения", "main"));
     assert!(!branch_follows("", "anything"));
+}
+
+/// A task's own conflict with its base, told where its request cannot tell: none open read, or commits not pushed.
+#[core::prelude::v1::test]
+fn a_task_s_own_conflict_where_its_request_cannot_tell() {
+    use crate::pr::PrState;
+    assert!(own_clash_told(None, 0), "no request read");
+    assert!(!own_clash_told(Some(PrState::Open), 0) && !own_clash_told(Some(PrState::Draft), 0), "the host's word alone");
+    assert!(own_clash_told(Some(PrState::Open), 2), "commits here it has not seen");
+    assert!(own_clash_told(Some(PrState::Merged), 0) && own_clash_told(Some(PrState::Closed), 0), "it tells no conflict once closed");
 }
 
 /// More tasks than the window is high: each row keeps its height and
