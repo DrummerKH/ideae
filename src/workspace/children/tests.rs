@@ -101,7 +101,7 @@ fn agents_start_subagents(cx: &mut gpui_kit::TestAppContext) {
     wait(cx, "its files read", &mut |cx| rows(cx).first().is_some_and(|r| r.2.is_some()));
     // What it does, from its transcript till its hooks say; the one long ended is not at work.
     assert_eq!(rows(cx), [("c1".to_string(), ChildState::Running, Some("Find the login form".to_string()), Some("Reading f.txt".to_string()))]);
-    assert!(workspace.update(cx, |w, _| w.projects[0].tasks[0].live.children_gone.contains("c0")), "not read again");
+    assert!(workspace.update(cx, |w, _| w.projects[0].tasks[0].live.children_ended.contains("c0")), "not read again");
     assert!(workspace.update(cx, |w, _| w.polling.children_polling), "its files read again while it works");
     // Claude Code's own after a turn: of no kind, never started: no row. One known goes on without its kind.
     step(cx, &mut |w, window, cx| w.on_hook(HookEvent { sub: Sub { child: Some("a9f1".into()), ..Default::default() }, ..hook("SubagentStop") }, window, cx));
@@ -176,6 +176,14 @@ fn agents_start_subagents(cx: &mut gpui_kit::TestAppContext) {
         });
     });
     wait(cx, "its tab back", &mut |cx| entries(cx) == Some(4));
+    // An answer of its that ends its turn (Claude Code may make it go on): one heard of is at work till its hooks
+    // or its meta file say, and still waited for.
+    let answer = serde_json::json!({"type":"assistant","message":{"stop_reason":"end_turn","content":[{"type":"text","text":"Found it in f.txt"}]}});
+    std::io::Write::write_all(&mut f, format!("{answer}\n").as_bytes()).unwrap();
+    let ended = |cx: &mut gpui_kit::TestAppContext| workspace.update(cx, |w, _| w.projects[0].tasks[0].live.child_readers.get("c1").is_some_and(|r| r.turn_ended));
+    wait(cx, "its answer read", &mut |cx| ended(cx));
+    assert_eq!(rows(cx)[0].1, ChildState::Running);
+    assert_eq!(status(cx), Some((AgentStatus::Working, Some("Waiting for 1 agent".into()))));
 
     // It ends, its report taken up by a turn of the harness's: not yours, and then the turn is over.
     step(cx, &mut |w, window, cx| w.on_hook(HookEvent { said: Some("In f.txt.".into()), ..of("SubagentStop", "c1") }, window, cx));
@@ -266,6 +274,20 @@ fn agents_start_subagents(cx: &mut gpui_kit::TestAppContext) {
         cx.notify();
     });
     assert!(found(cx, format!("child-{}-c4", repo.display())) && found(cx, format!("child-{}-c5", repo.display())), "opened");
+    // The one long ended, resumed: its hooks bring it back.
+    step(cx, &mut |w, window, cx| w.on_hook(of("SubagentStart", "c0"), window, cx));
+    assert!(rows(cx).iter().any(|r| r.0 == "c0" && r.1 == ChildState::Running), "{:?}", rows(cx));
+    // One at work its hooks never told of (they came before ideae listened): found in its files, at work, then over
+    // once its transcript's answer ends its turn.
+    std::fs::write(session.join("subagents/agent-c7.meta.json"), r#"{"agentType":"general-purpose","requestShape":"foreground"}"#).unwrap();
+    let call = serde_json::json!({"type":"assistant","message":{"stop_reason":"tool_use","content":[{"type":"tool_use","id":"b7","name":"Bash","input":{"command":"make"}}]}});
+    std::fs::write(session.join("subagents/agent-c7.jsonl"), format!("{}\n{call}\n", serde_json::json!({"type":"user","message":{"content":"Build it"}}))).unwrap();
+    let c7 = |cx: &mut gpui_kit::TestAppContext| rows(cx).into_iter().find(|r| r.0 == "c7").map(|r| r.1);
+    wait(cx, "the one not heard of found", &mut |cx| c7(cx).is_some());
+    assert_eq!(c7(cx), Some(ChildState::Running));
+    let mut f = std::fs::OpenOptions::new().append(true).open(session.join("subagents/agent-c7.jsonl")).unwrap();
+    std::io::Write::write_all(&mut f, format!("{}\n", serde_json::json!({"type":"assistant","message":{"stop_reason":"end_turn","content":[{"type":"text","text":"Built."}]}})).as_bytes()).unwrap();
+    wait(cx, "its turn over, as its transcript says", &mut |cx| c7(cx) == Some(ChildState::Done));
 
     // Codex tells nothing of its subagents till their turn ends: while its agent works, their rollouts are read.
     let now = state::now();

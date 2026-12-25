@@ -56,6 +56,9 @@ pub struct TaskLive {
     pub scanning_children: bool,
     /// Subagents put away (done before a prompt of yours): not listed again from their files.
     pub children_gone: std::collections::HashSet<String>,
+    /// Subagents not heard of whose transcript ended their turn: not listed again from their files; a hook of theirs,
+    /// resumed, brings them back.
+    pub children_ended: std::collections::HashSet<String>,
     /// Its listed subagents' transcripts, read as far as they were, by id.
     pub child_readers: std::collections::HashMap<String, ideae_core::children::Reader>,
     /// ideae's update_plan called by a subagent (its hook came first): the

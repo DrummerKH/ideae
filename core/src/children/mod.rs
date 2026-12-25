@@ -111,6 +111,12 @@ pub struct Reader {
     pub context: Option<(u64, u64)>,
     /// Its turn over (true) or under way (false), where its transcript says.
     pub over: Option<bool>,
+    /// Claude Code: its transcript's last word ended its turn (an answer that ends it, its handback taken), where its
+    /// meta file leaves `finished` out (one started with no description, by a skill). Weaker than `over`: Claude Code
+    /// may make it go on, so a word for one not heard of alone.
+    pub turn_ended: bool,
+    /// Claude Code: its handback's call, its result not read yet.
+    handback: Option<String>,
     /// Claude Code: the answer whose usage was counted last.
     counted: crate::transcript::ByMessage,
     /// A Codex rollout's totals so far.
