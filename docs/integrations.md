@@ -215,7 +215,10 @@ review it, not to commit.
 
 The poll of requests tells, as it happens: a task's request was merged
 (**Archive task**, **Open ticket**), its CI failed or new review comments
-came while the task was out of view.
+came (also when a reviewer asks again) while the task was out of view. What
+reviewers still ask in words, to the agent and on the row, is each review
+asking for changes or commenting with a text since its reviewer's last
+approval or review dismissed.
 
 ### From outside the window
 

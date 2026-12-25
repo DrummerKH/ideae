@@ -373,7 +373,7 @@ fn parse_listed(v: &Value) -> Option<Pr> {
         .filter(|j| j["allowFailure"].as_bool() != Some(true) && j["retried"].as_bool() != Some(true))
         .filter_map(|j| j["name"].as_str().map(str::to_string))
         .collect();
-    Some(Pr { number, url: v["webUrl"].as_str()?.to_string(), state, checks: checks(v["headPipeline"]["status"].as_str()), open_feedback, open_threads: open_feedback, review, conflicts, target: v["targetBranch"].as_str().unwrap_or_default().to_string(), failed })
+    Some(Pr { number, url: v["webUrl"].as_str()?.to_string(), state, checks: checks(v["headPipeline"]["status"].as_str()), open_feedback, open_threads: open_feedback, review, asks: Vec::new(), conflicts, target: v["targetBranch"].as_str().unwrap_or_default().to_string(), failed })
 }
 
 /// One as the REST API tells of it.
@@ -386,6 +386,7 @@ fn parse_rest(v: &Value) -> Option<Pr> {
         open_feedback: 0,
         open_threads: 0,
         review: if v["detailed_merge_status"].as_str() == Some("requested_changes") { Review::ChangesRequested } else { Review::Waiting },
+        asks: Vec::new(),
         conflicts: v["has_conflicts"].as_bool() == Some(true),
         target: v["target_branch"].as_str().unwrap_or_default().to_string(),
         failed: Vec::new(),

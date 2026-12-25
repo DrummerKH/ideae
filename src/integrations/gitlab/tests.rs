@@ -179,6 +179,7 @@ esac
         open_feedback: 0,
         open_threads: 0,
         review: crate::pr::Review::Waiting,
+        asks: Vec::new(),
         conflicts: false,
         target: "main".into(),
         failed: Vec::new(),
@@ -228,7 +229,7 @@ echo '{{}}'
         ),
     );
     let gl = GitLab { program: script.display().to_string(), host: "gitlab.example.com".into(), path: "g/a".into() };
-    let pr = Pr { number: 9, url: "https://gitlab.example.com/g/a/-/merge_requests/9".into(), state: crate::pr::PrState::Open, failed: Default::default(), checks: Checks::None, open_feedback: 0, open_threads: 0, review: crate::pr::Review::Waiting, conflicts: false, target: "main".into() };
+    let pr = Pr { number: 9, url: "https://gitlab.example.com/g/a/-/merge_requests/9".into(), state: crate::pr::PrState::Open, failed: Default::default(), checks: Checks::None, open_feedback: 0, open_threads: 0, review: crate::pr::Review::Waiting, asks: Vec::new(), conflicts: false, target: "main".into() };
     let refs = super::super::ReviewRefs { base: "b".into(), start: "s".into(), head: "h".into() };
     let comment = |line: usize, body: &str| super::super::ReviewComment { path: "a.rs".into(), line, body: body.into(), note: line, ..Default::default() };
     let comments = [comment(1, "first"), comment(2, "refused here"), comment(3, "third")];
