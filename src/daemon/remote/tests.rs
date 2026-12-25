@@ -214,6 +214,12 @@ fn a_failure_beyond_the_first_host_is_marked() {
     assert_eq!(out.status.code(), Some(255));
     let said = String::from_utf8_lossy(&out.stderr);
     assert!(said.contains(crate::hosts::BEYOND_FAILED), "{said}");
+    // A resolver that answers every name (a proxy's made-up addresses, 198.18.0.0/15) has ssh reach somewhere: the
+    // failure is then no unknown name, and only that it was beyond the first host is told.
+    if std::net::ToSocketAddrs::to_socket_addrs(&("no-such-machine.invalid", 22)).is_ok_and(|mut found| found.next().is_some()) {
+        eprintln!("no-such-machine.invalid has an address here: the resolver answers every name");
+        return;
+    }
     assert!(crate::hosts::explain_ssh("hub>no-such-machine.invalid", &said).starts_with("no machine named no-such-machine.invalid is known"), "{}", crate::hosts::explain_ssh("hub>no-such-machine.invalid", &said));
 }
 
