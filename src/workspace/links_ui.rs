@@ -512,8 +512,7 @@ impl Workspace {
             (format!("#{} closed: {label}", new.number), vec![("Archive task", Then::Archive)])
         } else if new.checks == Checks::Failed && old.checks != Checks::Failed && !in_view {
             (format!("#{} CI failed: {label}", new.number), vec![("Show task", Then::Show)])
-        } else if new.open_feedback > old.open_feedback && !in_view {
-            let n = new.open_feedback - old.open_feedback;
+        } else if !in_view && let Some(n) = new.new_asks(old) {
             (format!("#{} {n} new review comment{}: {label}", new.number, if n == 1 { "" } else { "s" }), vec![("Show task", Then::Show)])
         } else {
             return;

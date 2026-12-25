@@ -2,7 +2,7 @@
 /// on the repository its URL names, not the checkout's own.
 #[test]
 fn a_review_goes_to_the_repository_of_the_request_s_url() {
-    let pr = |url: &str| super::Pr { number: 12, url: url.into(), state: super::PrState::Open, checks: super::Checks::None, failed: Default::default(), open_feedback: 0, open_threads: 0, review: Default::default(), conflicts: false, target: String::new() };
+    let pr = |url: &str| super::Pr { number: 12, url: url.into(), state: super::PrState::Open, checks: super::Checks::None, failed: Default::default(), open_feedback: 0, open_threads: 0, review: Default::default(), asks: Vec::new(), conflicts: false, target: String::new() };
     let upstream = pr("https://github.com/upstream/proj/pull/12");
     assert_eq!(super::reviews_endpoint(&upstream).unwrap(), ("github.com".to_string(), "repos/upstream/proj/pulls/12/reviews".to_string()));
     let args = super::review_refs_args(&upstream).unwrap();
@@ -125,7 +125,7 @@ fn live_lookup_all() {
 #[test]
 #[ignore]
 fn live_feedback() {
-    let pr = super::Pr { number: 13400, url: "https://github.com/cli/cli/pull/13400".into(), state: PrState::Open, checks: Checks::None, open_feedback: 0, open_threads: 0, review: Default::default(), conflicts: false, target: String::new(), failed: Vec::new() };
+    let pr = super::Pr { number: 13400, url: "https://github.com/cli/cli/pull/13400".into(), state: PrState::Open, checks: Checks::None, open_feedback: 0, open_threads: 0, review: Default::default(), asks: Vec::new(), conflicts: false, target: String::new(), failed: Vec::new() };
     let f = super::CodeHost::feedback(&super::GitHub, std::path::Path::new("."), &pr).expect("gh answered");
     assert!(f.len() > 0);
     println!("{}", f.message(&pr));
@@ -155,34 +155,60 @@ fn unresolved_threads_and_asking_reviews() {
     // On the file as a whole: no line, and not outdated.
     assert_eq!((f.threads[3].line, f.threads[3].outdated), (None, false));
     assert_eq!(f.reviews, vec![("rev".to_string(), "Needs tests".to_string())]);
-    let pr = super::Pr { number: 5, url: "https://github.com/o/r/pull/5".into(), state: PrState::Open, checks: Checks::None, open_feedback: 2, open_threads: 2, review: Default::default(), conflicts: false, target: String::new(), failed: Vec::new() };
+    let pr = super::Pr { number: 5, url: "https://github.com/o/r/pull/5".into(), state: PrState::Open, checks: Checks::None, open_feedback: 2, open_threads: 2, review: Default::default(), asks: Vec::new(), conflicts: false, target: String::new(), failed: Vec::new() };
     let message = f.message(&pr);
     assert!(message.contains("b.rs:9 (outdated"), "{message}");
     assert!(message.contains("rev: rename this"));
     assert!(message.contains("Review by rev:\nNeeds tests"));
 }
 
-/// What reviewers still ask, to the agent and in the count alike: each one's last say where it asks for changes.
+/// What reviewers still ask, to the agent and in the count alike: each review asking in words since its reviewer's
+/// last approval or dismissal; what asks anew told, though the count stays.
 #[test]
-fn each_reviewer_s_last_request_for_changes() {
-    let reviews = r#"{"nodes":[
-        {"state":"CHANGES_REQUESTED","body":"Needs tests","author":{"login":"a"}},
-        {"state":"APPROVED","body":"","author":{"login":"a"}},
-        {"state":"CHANGES_REQUESTED","body":"Rename it","author":{"login":"b"}},
-        {"state":"CHANGES_REQUESTED","body":"And the docs","author":{"login":"b"}},
-        {"state":"COMMENTED","body":"Nice","author":{"login":"c"}},
-        {"state":"CHANGES_REQUESTED","body":"Split it","author":{"login":"d"}},
-        {"state":"COMMENTED","body":"Still?","author":{"login":"d"}},
-        {"state":"CHANGES_REQUESTED","body":"No","author":{"login":"e"}},
-        {"state":"DISMISSED","body":"","author":{"login":"e"}},
-        {"state":"CHANGES_REQUESTED","body":" ","author":{"login":"f"}}]}"#;
-    let v: serde_json::Value = serde_json::from_str(&format!(r#"{{"data":{{"repository":{{"pullRequest":{{"headRefOid":"c0ffee","reviewThreads":{{"nodes":[]}},"reviews":{reviews}}}}}}}}}"#)).unwrap();
-    // a approved after asking, b asked again, c only commented, d's comment after asking leaves it asked, e's was
-    // dismissed, f said nothing in words.
-    let asked = [("b", "And the docs"), ("d", "Split it")].map(|(who, text)| (who.to_string(), text.to_string()));
+fn what_reviewers_still_ask() {
+    use serde_json::{Value, json};
+    let review = |id: &str, state: &str, body: &str, who: &str| json!({"id": id, "state": state, "body": body, "author": {"login": who}});
+    let all = vec![
+        review("r1", "CHANGES_REQUESTED", "Needs tests", "a"),
+        review("r2", "APPROVED", "", "a"),
+        review("r3", "CHANGES_REQUESTED", "Rename it", "b"),
+        review("r4", "CHANGES_REQUESTED", "And the docs", "b"),
+        review("r5", "COMMENTED", "Why a thread here?", "c"),
+        review("r6", "CHANGES_REQUESTED", "Split it", "d"),
+        review("r7", "COMMENTED", "Still?", "d"),
+        // A review dismissed is told so where it is: taken back with what its reviewer asked before it.
+        review("r8", "COMMENTED", "And this?", "e"),
+        review("r9", "DISMISSED", "No", "e"),
+        review("r10", "CHANGES_REQUESTED", " ", "f"),
+        review("r11", "CHANGES_REQUESTED", "Redo it", "g"),
+        review("r12", "CHANGES_REQUESTED", "", "g"),
+        json!({"id": "r13", "state": "APPROVED", "body": "", "author": null}),
+    ];
+    let v = json!({"data": {"repository": {"pullRequest": {"headRefOid": "c0ffee", "reviewThreads": {"nodes": []}, "reviews": {"nodes": all}}}}});
+    // Its words on lines (g's second) take nothing of the first; one of no login (a deleted account's) clears nothing.
+    let asked = [("b", "Rename it"), ("b", "And the docs"), ("c", "Why a thread here?"), ("d", "Split it"), ("d", "Still?"), ("g", "Redo it")].map(|(who, text)| (who.to_string(), text.to_string()));
     assert_eq!(parse_feedback(&v).unwrap().reviews, asked);
-    let listed: serde_json::Value = serde_json::from_str(&format!(r#"{{"number":3,"url":"u","state":"OPEN","isDraft":false,"reviewThreads":{{"nodes":[{{"isResolved":false}}]}},"reviews":{reviews}}}"#)).unwrap();
-    assert_eq!(super::parse_listed(&listed).unwrap().open_feedback, 1 + asked.len(), "the open thread and what the agent is sent");
+    let listed = |threads: &[&str], reviews: &[Value]| {
+        let threads: Vec<Value> = threads.iter().map(|id| json!({"id": id, "isResolved": false})).collect();
+        super::parse_listed(&json!({"number": 3, "url": "u", "state": "OPEN", "isDraft": false, "reviewThreads": {"nodes": threads}, "reviews": {"nodes": reviews}})).unwrap()
+    };
+    let pr = listed(&["t1"], &all);
+    assert_eq!(pr.open_feedback, 1 + asked.len(), "the open thread and what the agent is sent");
+    assert_eq!(pr.asks, ["t1", "r3", "r4", "r5", "r6", "r7", "r11"]);
+    // Asked again after a push, the first answered by an approval: the count stays, and it is told.
+    let (asks, approves) = (review("r1", "CHANGES_REQUESTED", "Needs tests", "a"), review("r2", "APPROVED", "", "a"));
+    let before = listed(&["t1"], std::slice::from_ref(&asks));
+    let again = listed(&["t1"], &[asks.clone(), approves.clone(), review("r3", "CHANGES_REQUESTED", "Fix the race", "a")]);
+    assert_eq!((before.open_feedback, again.open_feedback, again.new_asks(&before)), (2, 2, Some(1)));
+    assert_eq!(before.new_asks(&before), None, "nothing new");
+    // A thread resolved and another opened: told.
+    assert_eq!(listed(&["t2"], std::slice::from_ref(&asks)).new_asks(&before), Some(1));
+    // Two reviewers ask, the newer approves: nothing new, nothing told.
+    let two = listed(&[], &[asks.clone(), review("r5", "CHANGES_REQUESTED", "Rename it", "b")]);
+    let one = listed(&[], &[asks.clone(), review("r5", "CHANGES_REQUESTED", "Rename it", "b"), review("r6", "APPROVED", "", "b")]);
+    assert_eq!((one.open_feedback, one.new_asks(&two)), (1, None));
+    let approved = listed(&["t1"], &[asks, approves]);
+    assert_eq!((approved.open_feedback, approved.new_asks(&before)), (1, None), "approved: nothing asked, nothing told");
 }
 
 #[test]

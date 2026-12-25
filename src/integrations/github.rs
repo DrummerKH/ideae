@@ -274,7 +274,7 @@ fn repo_of_url(url: &str) -> Option<String> {
 /// What `lookup` tells of a PR, asked for many branches at once.
 const PR_FIELDS: &str = "nodes{number url state isDraft reviewDecision mergeable baseRefName \
 commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){nodes{__typename ... on CheckRun{name status conclusion} ... on StatusContext{context state}}}}}}} \
-reviewThreads(first:100){nodes{isResolved}} reviews(last:50){nodes{state body author{login}}}}";
+reviewThreads(first:100){nodes{id isResolved}} reviews(last:50){nodes{id state body author{login}}}}";
 
 /// The most branches one query asks about.
 const BRANCHES_A_QUERY: usize = 20;
@@ -310,8 +310,10 @@ fn parse_listed(v: &Value) -> Option<Pr> {
     (pr.checks, pr.failed) = (checks(rollup), failed_checks(rollup));
     if matches!(pr.state, PrState::Open | PrState::Draft) {
         let open = |thread: &&Value| thread["isResolved"].as_bool() != Some(true);
-        pr.open_threads = v["reviewThreads"]["nodes"].as_array().into_iter().flatten().filter(open).count();
-        pr.open_feedback = pr.open_threads + still_asked(&v["reviews"]).len();
+        let threads: Vec<&Value> = v["reviewThreads"]["nodes"].as_array().into_iter().flatten().filter(open).collect();
+        let asked = still_asked(&v["reviews"]);
+        (pr.open_threads, pr.open_feedback) = (threads.len(), threads.len() + asked.len());
+        pr.asks = threads.into_iter().chain(asked).filter_map(|a| a["id"].as_str().map(str::to_string)).collect();
         pr.review = review_of(v);
         pr.conflicts = v["mergeable"].as_str() == Some("CONFLICTING");
     }
@@ -406,26 +408,30 @@ fn parse_feedback(v: &Value) -> Option<Feedback> {
                 .collect(),
         });
     }
-    feedback.reviews = still_asked(&pr["reviews"]).into_iter().map(|(who, body)| (who.to_string(), body.to_string())).collect();
+    feedback.reviews = still_asked(&pr["reviews"]).into_iter().map(|r| (author(r).unwrap_or("someone").to_string(), words(r).to_string())).collect();
     Some(feedback)
 }
 
-/// What reviewers still ask in words: each one's last say (an approval, a request for changes, a dismissal; a
-/// comment says neither) where it asks for changes. An earlier request was answered by what came after it.
-fn still_asked(reviews: &Value) -> Vec<(&str, &str)> {
-    let mut last: Vec<(&str, &Value)> = Vec::new();
+/// What reviewers still ask in words: each review with a text asking for changes or commenting, since its reviewer's
+/// last approval or review dismissed (GitHub marks it so in its place); a later request does not answer an earlier one.
+fn still_asked(reviews: &Value) -> Vec<&Value> {
+    let mut asked: Vec<&Value> = Vec::new();
     for r in reviews["nodes"].as_array().into_iter().flatten() {
-        let who = r["author"]["login"].as_str().unwrap_or("someone");
-        if matches!(r["state"].as_str(), Some("APPROVED" | "CHANGES_REQUESTED" | "DISMISSED")) {
-            last.retain(|(by, _)| *by != who);
-            last.push((who, r));
+        match (r["state"].as_str(), author(r)) {
+            (Some("APPROVED" | "DISMISSED"), Some(who)) => asked.retain(|a| author(a) != Some(who)),
+            (Some("CHANGES_REQUESTED" | "COMMENTED"), _) if !words(r).is_empty() => asked.push(r),
+            _ => {}
         }
     }
-    last.into_iter()
-        .filter(|(_, r)| r["state"].as_str() == Some("CHANGES_REQUESTED"))
-        .map(|(who, r)| (who, r["body"].as_str().unwrap_or_default().trim()))
-        .filter(|(_, body)| !body.is_empty())
-        .collect()
+    asked
+}
+
+fn author(review: &Value) -> Option<&str> {
+    review["author"]["login"].as_str()
+}
+
+fn words(review: &Value) -> &str {
+    review["body"].as_str().unwrap_or_default().trim()
 }
 
 fn parse(v: &Value) -> Option<Pr> {
@@ -443,6 +449,7 @@ fn parse(v: &Value) -> Option<Pr> {
         open_feedback: 0,
         open_threads: 0,
         review: Review::Waiting,
+        asks: Vec::new(),
         conflicts: false,
         target: v["baseRefName"].as_str().unwrap_or_default().to_string(),
         failed: failed_checks(&v["statusCheckRollup"]),

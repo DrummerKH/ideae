@@ -37,11 +37,13 @@ pub struct Pr {
     pub url: String,
     pub state: PrState,
     pub checks: Checks,
-    /// Review threads nobody resolved yet, and each reviewer's last request for changes.
+    /// Review threads nobody resolved yet, and reviews still asking in words.
     pub open_feedback: usize,
     /// Of those, the threads alone: what is left to answer on lines (Air's mark of the request).
     pub open_threads: usize,
     pub review: Review,
+    /// What still asks, by id: the open threads and the reviews asking in words, where the host tells (GitHub).
+    pub asks: Vec<String>,
     /// It cannot be merged as it is: its branch and its base change the same lines.
     pub conflicts: bool,
     /// The branch it goes into, as the host names it (`production`); empty when not told.
@@ -51,6 +53,13 @@ pub struct Pr {
 }
 
 impl Pr {
+    /// How much it asks that it did not `before`, to be told: what asks that was not there, though the count may
+    /// stay (one answered meanwhile); where the host tells no ids, how many more.
+    pub fn new_asks(&self, before: &Pr) -> Option<usize> {
+        let new = self.asks.iter().filter(|id| !before.asks.contains(id)).count();
+        Some(new.max(self.open_feedback.saturating_sub(before.open_feedback))).filter(|n| *n > 0)
+    }
+
     /// "PR #67 ✓", "#67 merged" and the like, for the task row.
     pub fn label(&self) -> String {
         match (self.state, self.checks) {
@@ -111,8 +120,8 @@ impl Thread {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Feedback {
     pub threads: Vec<Thread>,
-    /// (author, text) of each reviewer's last say where it asks for changes
-    /// in words.
+    /// (author, text) of the reviews still asking in words: since each
+    /// reviewer's last approval or dismissal.
     pub reviews: Vec<(String, String)>,
     /// The request's last commit, which the threads' lines are of.
     pub head: String,
@@ -183,7 +192,7 @@ pub fn by_number(root: &Path, number: u64) -> Option<(Pr, String)> {
     code_host(root).and_then(|host| host.pr(root, number)).ok()
 }
 
-/// Its unresolved review threads, and each reviewer's last request for changes. Off the UI thread.
+/// Its unresolved review threads, and the reviews still asking in words. Off the UI thread.
 pub fn feedback(root: &Path, pr: &Pr) -> Option<Feedback> {
     code_host(root).and_then(|host| host.feedback(root, pr)).ok()
 }
