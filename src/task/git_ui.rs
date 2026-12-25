@@ -23,10 +23,10 @@ impl GitCommand {
 pub(super) enum ChangeRow {
     Head { staged: bool, title: String },
     /// The heading of a section's files of a kind put apart (tests', translations'): how many.
-    Apart { kind: Kind, count: usize },
+    Apart { kind: Kind, count: usize, tick: Tick },
     Nothing,
     /// `group`: the kind of the heading it is under, Code above them all.
-    Dir { path: String, label: String, depth: usize, in_staged: bool, folded: bool, group: Kind },
+    Dir { path: String, label: String, depth: usize, in_staged: bool, folded: bool, group: Kind, tick: Tick },
     File { ix: usize, depth: usize, in_staged: bool },
     StashHead,
     Stash(usize),
@@ -78,13 +78,209 @@ pub(super) enum After {
     Worktrees,
 }
 
+/// Whether a file, or all of a folder, goes into the commit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Tick {
+    No,
+    Partly,
+    Whole,
+}
+
+impl Tick {
+    /// Of several files together.
+    pub(super) fn with(self, other: Self) -> Self {
+        if self == other { self } else { Self::Partly }
+    }
+}
+
+/// The boxes are a column of their own at the panel's edge, whatever the depth: the tree is this much to the right.
+const TICKS: f32 = 20.;
+
+/// A box to tick, as high as its row: what is around it is it too.
+pub(super) fn tick_box(id: ElementId, tick: Tick, tip: String, disabled: bool, cx: &App) -> Stateful<Div> {
+    let theme = cx.theme();
+    let filled = tick != Tick::No;
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .when(disabled, |cell| cell.opacity(0.5))
+        .child(
+            div()
+                .size(px(14.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(3.))
+                .border_1()
+                .border_color(if filled { theme.primary } else { theme.muted_foreground })
+                .when(filled, |b| {
+                    let mark = if tick == Tick::Whole { "side-icons/check.svg" } else { "side-icons/minus.svg" };
+                    b.bg(theme.primary).child(svg().path(mark).size(px(11.)).text_color(theme.primary_foreground))
+                }),
+        )
+        .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+}
+
 impl TaskView {
+    /// The Changes panel has what is staged and what is not as two lists, rather than one with a box before each
+    /// file. A chat's too: nothing of it is committed.
+    pub(super) fn two_lists(&self) -> bool {
+        self.chat || crate::state::with_settings(|s| s.changes_staged_lists)
+    }
+
+    /// The box of every file, in the panel's title.
+    pub(super) fn render_tick_all(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.diffs.files.is_empty() {
+            return None;
+        }
+        let tick = self.diffs.files.iter().filter(|f| !self.in_conflict(&f.path)).map(|f| self.tick_of(&f.path)).reduce(Tick::with).unwrap_or(Tick::No);
+        let tip = if tick == Tick::Whole { "Leave every file out of the commit" } else { "Take every file into the commit" };
+        let all = tick_box("tick-all".into(), tick, tip.to_string(), self.job.busy.is_some(), cx).w(px(12. + TICKS)).h_full().on_click(cx.listener(move |this, _, window, cx| {
+            this.tick_all_of(|_| true, tick != Tick::Whole, window, cx)
+        }));
+        Some(all.test_support().into_any_element())
+    }
+
+    /// Ticked whole, and so committed as it is by then, whatever of it is staged.
+    pub(super) fn ticked(&self, path: &str) -> bool {
+        !self.two_lists() && self.seen.ticked.contains(path)
+    }
+
+    fn ticked_paths(&self) -> Vec<String> {
+        if self.two_lists() { Vec::new() } else { self.seen.ticked.iter().cloned().collect() }
+    }
+
+    pub(super) fn tick_of(&self, path: &str) -> Tick {
+        let state = self.state_of(path);
+        // The name it had, whose deletion goes with it: not when that is staged nowhere and is no change.
+        let before = self.diffs.renamed.get(path).filter(|was| self.file_states.contains_key(was.as_str()) || self.job.ticking.contains_key(was.as_str())).map(|was| self.state_of(was));
+        match state {
+            _ if self.in_conflict(path) => Tick::No,
+            git::FileState { staged: false, .. } => Tick::No,
+            _ if self.ticked(path) => Tick::Whole,
+            git::FileState { unstaged: true, .. } => Tick::Partly,
+            _ if before.is_some_and(|before| before.unstaged) => Tick::Partly,
+            _ => Tick::Whole,
+        }
+    }
+
+    /// Both sides changed it: git has it as staged and not, and staging it says it is resolved. That is for its own
+    /// box alone, not for one of many files.
+    fn in_conflict(&self, path: &str) -> bool {
+        !self.job.ticking.contains_key(path) && self.file_states.get(path).is_some_and(|state| state.change == git::Change::Conflict)
+    }
+
+    /// The box of a folder, a heading or the panel.
+    fn tick_all_of(&mut self, under: impl Fn(&ChangedFile) -> bool, stage: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let paths = self.diffs.files.iter().filter(|f| under(f) && !self.in_conflict(&f.path)).map(|f| f.path.to_string()).collect();
+        self.tick(paths, stage, window, cx)
+    }
+
+    /// Does it once git has the boxes ticked: both write its index. One thing waits, as one runs at a time.
+    pub(super) fn after_ticks(&mut self, act: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static) {
+        self.job.after_ticks.get_or_insert(Box::new(act));
+    }
+
+    /// Ticks files or takes their ticks away: shown at once, git told after, one time after another, so several
+    /// can be ticked in a row.
+    pub(super) fn tick(&mut self, paths: Vec<String>, stage: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if paths.is_empty() || self.job.busy.is_some() {
+            return;
+        }
+        self.save_all_now(cx);
+        let before: Vec<String> = paths.iter().filter_map(|path| self.diffs.renamed.get(path).cloned()).collect();
+        let paths = [paths, before].concat();
+        for path in &paths {
+            if stage {
+                self.seen.ticked.insert(path.clone());
+            } else {
+                self.seen.ticked.remove(path);
+            }
+            self.job.ticking.insert(path.clone(), stage);
+        }
+        self.job.ticks += 1;
+        self.job.to_tick.push_back((paths, stage));
+        cx.emit(TaskEvent::Changed);
+        cx.notify();
+        if std::mem::replace(&mut self.job.tick_runs, true) {
+            return;
+        }
+        let root = self.root.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            while let Ok(Some((paths, stage))) = this.update(cx, |this, _| this.job.to_tick.pop_front()) {
+                let (root, told) = (root.clone(), paths.clone());
+                let result = cx.background_spawn(crate::procs::on_thread(move || if stage { git::stage_rest(&root, &paths) } else { git::unstage(&root, &paths) })).await;
+                let _ = this.update(cx, |this, cx| {
+                    if let Err(error) = result {
+                        for path in &told {
+                            this.job.ticking.remove(path);
+                            this.seen.ticked.remove(path);
+                        }
+                        this.job.after_ticks = None;
+                        this.job.action = Some((false, format!("{}: {error}", if stage { "Stage" } else { "Unstage" })));
+                        cx.notify();
+                    }
+                });
+            }
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.job.tick_runs = false;
+                this.job.ticks += 1;
+                let _ = this.refresh_tx.try_send(());
+                if let Some(act) = this.job.after_ticks.take() {
+                    act(this, window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Git was read after the last tick: what it says is what is shown, and a file staged no more (committed, or
+    /// taken out by someone else) is not ticked.
+    pub(super) fn ticks_read(&mut self, cx: &mut Context<Self>) {
+        if !self.job.ticking.is_empty() {
+            self.job.ticking.clear();
+            cx.notify();
+        }
+        if self.two_lists() {
+            self.seen.ticked.clear();
+        }
+        let states = &self.file_states;
+        self.seen.ticked.retain(|path| states.get(path).is_some_and(|state| state.staged));
+    }
+
+    /// The files that go in part, over the message: with a click they go whole.
+    fn render_partly(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        if self.two_lists() {
+            return None;
+        }
+        let count = self.diffs.files.iter().filter(|f| self.tick_of(&f.path) == Tick::Partly).count();
+        (count > 0).then(|| {
+            h_flex()
+                .gap_1()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(div().flex_1().min_w_0().child(if count == 1 { "1 file goes in part".to_string() } else { format!("{count} files go in part") }))
+                .child(Button::new("tick-whole").xsmall().outline().label("Take whole").disabled(self.job.busy.is_some()).tooltip("Commit all that changed in them, not only what is staged").on_click(cx.listener(|this, _, window, cx| {
+                    let paths = this.diffs.files.iter().filter(|f| this.tick_of(&f.path) == Tick::Partly).map(|f| f.path.to_string()).collect();
+                    this.tick(paths, true, window, cx)
+                })))
+        })
+    }
+
     pub(super) fn staged_paths(&self) -> Vec<String> {
         self.diffs.files.iter().filter(|f| self.state_of(&f.path).staged).map(|f| f.path.to_string()).collect()
     }
 
     pub(super) fn state_of(&self, path: &str) -> git::FileState {
-        self.file_states.get(path).copied().unwrap_or(git::FileState { staged: false, unstaged: true, ..Default::default() })
+        let state = self.file_states.get(path).copied().unwrap_or(git::FileState { staged: false, unstaged: true, ..Default::default() });
+        match self.job.ticking.get(path) {
+            Some(&stage) => git::FileState { staged: stage, unstaged: !stage, ..state },
+            None => state,
+        }
     }
 
     pub(super) fn render_commit_box(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -119,6 +315,7 @@ impl TaskView {
                     .child(format!("⚠ conflict left in {path}:{}", line + 1))
                     .on_click(cx.listener(move |this, _, window, cx| this.open_file(open.clone(), line, window, cx)))
             }))
+            .children(self.render_partly(cx))
             .when_some(self.job.busy, |this, label| {
                 this.child(div().text_xs().text_color(cx.theme().muted_foreground).child(format!("{label}…")))
             })
@@ -282,12 +479,19 @@ impl TaskView {
                     let row = match &rows[at] {
                         ChangeRow::Head { staged: true, title } => section("unstage-all", title.clone(), "Unstage all", false, cx).into_any_element(),
                         ChangeRow::Head { staged: false, title } => section("stage-all", title.clone(), "Stage all", true, cx).into_any_element(),
-                        ChangeRow::Apart { kind, count } => {
-                            let kind = *kind;
+                        ChangeRow::Apart { kind, count, tick } => {
+                            let (kind, tick, ticks) = (*kind, *tick, !this.two_lists());
                             div()
                                 .id(("apart", at))
+                                .relative()
                                 .px_3()
                                 .pb_1()
+                                .when(ticks, |row| {
+                                    row.pl(px(12. + TICKS)).child(this.tick_cell(format!("tick-apart-{kind:?}").into(), tick, "all under this heading", cx).on_click(cx.listener(move |this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        this.tick_all_of(|f| group_of(f.kind) == kind, tick != Tick::Whole, window, cx)
+                                    })).test_support())
+                                })
                                 .hover(|s| s.bg(cx.theme().accent))
                                 .child(apart_heading(kind, *count, cx.theme().muted_foreground))
                                 .on_click(move |_, _, cx| {
@@ -299,7 +503,7 @@ impl TaskView {
                         ChangeRow::Nothing => div().px_3().text_sm().text_color(cx.theme().muted_foreground).child("No uncommitted changes").into_any_element(),
                         ChangeRow::StashHead => div().px_3().text_xs().text_color(cx.theme().muted_foreground).child(format!("STASHES ({})", this.job.stashes.len())).into_any_element(),
                         ChangeRow::File { ix, depth, in_staged } if *ix < this.diffs.files.len() => this.render_change_row(*ix, *depth, *in_staged, cx),
-                        ChangeRow::Dir { path, label, depth, in_staged, folded, group } => this.render_change_dir(path, label, *depth, *in_staged, *folded, *group, cx),
+                        ChangeRow::Dir { path, label, depth, in_staged, folded, group, tick } => this.render_change_dir(path, label, *depth, *in_staged, *folded, *group, *tick, cx),
                         ChangeRow::Stash(i) if *i < this.job.stashes.len() => this.render_stash_row(*i, cx),
                         _ => div().into_any_element(),
                     };
@@ -334,9 +538,14 @@ impl TaskView {
     /// The rows of the Changes panel, top to bottom.
     fn change_rows(&self, staged: &[usize], unstaged: &[usize]) -> Vec<ChangeRow> {
         let mut rows = Vec::new();
+        let one = !self.two_lists();
+        if one {
+            let all: Vec<usize> = (0..self.diffs.files.len()).collect();
+            self.change_tree_rows(&mut rows, &all, false);
+        }
         // The two are told apart when there are both: one alone is what the panel's title says.
         let both = !staged.is_empty() && !unstaged.is_empty();
-        if !staged.is_empty() {
+        if !staged.is_empty() && !one {
             if both {
                 rows.push(ChangeRow::Head { staged: true, title: format!("STAGED ({})", staged.len()) });
             }
@@ -344,7 +553,7 @@ impl TaskView {
         }
         if self.diffs.files.is_empty() {
             rows.push(ChangeRow::Nothing);
-        } else if !unstaged.is_empty() {
+        } else if !unstaged.is_empty() && !one {
             if both {
                 rows.push(ChangeRow::Head { staged: false, title: format!("NOT STAGED ({})", unstaged.len()) });
             }
@@ -435,16 +644,30 @@ impl TaskView {
         let mut hidden_under: Option<String> = None;
         // Under a folded heading, every row to the next heading is left out.
         let (mut under_folded, mut group) = (false, Kind::Code);
+        // The rows the next file is under, the folded ones too: their boxes tell of all their files. A heading is
+        // under none, and "" is before any path.
+        let mut over: Vec<(String, usize)> = Vec::new();
+        let mut told: HashSet<usize> = HashSet::new();
         for node in changes_shown(&paths) {
             let path = match &node {
                 ChangeNode::Dir { path, .. } => path.as_str(),
                 ChangeNode::File { ix, .. } => self.diffs.files[*ix].path.as_ref(),
                 ChangeNode::Apart { kind, count } => {
                     (under_folded, group, hidden_under) = (apart_folded(*kind), *kind, None);
-                    rows.push(ChangeRow::Apart { kind: *kind, count: *count });
+                    over = vec![(String::new(), rows.len())];
+                    rows.push(ChangeRow::Apart { kind: *kind, count: *count, tick: Tick::No });
                     continue;
                 }
             };
+            over.retain(|(prefix, _)| path.starts_with(prefix.as_str()));
+            if matches!(node, ChangeNode::File { .. }) && !self.in_conflict(path) {
+                let of = self.tick_of(path);
+                for &(_, row) in &over {
+                    if let ChangeRow::Dir { tick, .. } | ChangeRow::Apart { tick, .. } = &mut rows[row] {
+                        *tick = if told.insert(row) { of } else { tick.with(of) };
+                    }
+                }
+            }
             if under_folded {
                 continue;
             }
@@ -462,13 +685,22 @@ impl TaskView {
                     if folded {
                         hidden_under = Some(format!("{path}/"));
                     }
-                    rows.push(ChangeRow::Dir { path, label, depth, in_staged, folded, group });
+                    over.push((format!("{path}/"), rows.len()));
+                    rows.push(ChangeRow::Dir { path, label, depth, in_staged, folded, group, tick: Tick::No });
                 }
             }
         }
     }
 
-    fn render_change_dir(&self, path: &str, label: &str, depth: usize, in_staged: bool, folded: bool, group: Kind, cx: &mut Context<Self>) -> AnyElement {
+    /// The box of a row of the changed files, at the panel's edge.
+    fn tick_cell(&self, id: SharedString, tick: Tick, what: &str, cx: &App) -> Stateful<Div> {
+        let tip = if tick == Tick::Whole { format!("Leave {what} out of the commit") } else { format!("Take {what} into the commit") };
+        tick_box(id.into(), tick, tip, self.job.busy.is_some(), cx).absolute().left_0().top_0().bottom_0().w(px(12. + TICKS))
+    }
+
+    fn render_change_dir(&self, path: &str, label: &str, depth: usize, in_staged: bool, folded: bool, group: Kind, tick: Tick, cx: &mut Context<Self>) -> AnyElement {
+        let ticks = !self.two_lists();
+        let shift = if ticks { TICKS } else { 0. };
         let section = if in_staged { "staged" } else { "changes" };
         let (key, label) = (format!("{section}:{}", folded_key(group, path)), label.to_string());
         {
@@ -480,8 +712,15 @@ impl TaskView {
                             .id(SharedString::from(format!("dir-{key}")))
                             .group(hover.clone())
                             .relative()
-                            .children(tree_guides(depth, 16., 14., px(0.), px(0.), cx))
-                            .pl(px(12. + 14. * depth as f32))
+                            .children(tree_guides(depth, 16. + shift, 14., px(0.), px(0.), cx))
+                            .pl(px(12. + shift + 14. * depth as f32))
+                            .when(ticks, |row| {
+                                let under = under.clone();
+                                row.child(self.tick_cell(format!("tick-dir-{key}").into(), tick, "all in the folder", cx).on_click(cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.tick_all_of(|f| f.path.starts_with(under.as_str()) && group_of(f.kind) == group, tick != Tick::Whole, window, cx)
+                                })).test_support())
+                            })
                             .pr_3()
                             .py_0p5()
                             .gap_1()
@@ -491,7 +730,7 @@ impl TaskView {
                             .hover(|s| s.bg(cx.theme().accent))
                             .child(div().w(px(12.)).text_xs().child(if folded { "▸" } else { "▾" }))
                             .child(div().flex_1().min_w_0().truncate().child(label))
-                            .child(
+                            .when(!ticks, |row| row.child(
                                 // As a file's: the same sign at the same place.
                                 div().flex_none().self_stretch().mr(px(-6.)).opacity(0.).group_hover(hover, |s| s.opacity(1.)).child(
                                     stage_sign(SharedString::from(format!("dir-stage-{key}")).into(), in_staged, if in_staged { "Unstage the folder" } else { "Stage the folder" }, cx)
@@ -510,7 +749,7 @@ impl TaskView {
                                             this.stage_paths(dir_files, !in_staged, window, cx)
                                         })),
                                 ),
-                            )
+                            ))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if !this.seen.folded_changes.remove(&key) {
                                     this.seen.folded_changes.insert(key.clone());
@@ -666,6 +905,30 @@ impl TaskView {
         };
         let conflict = matches!(mark, Mark::Conflict);
         let status_tip = if conflict { "Conflict: both sides changed it, to be resolved" } else { status_tip };
+        let ticks = !self.two_lists();
+        let shift = if ticks { TICKS } else { 0. };
+        let tick = self.tick_of(&file.path);
+        let partly = self.diffs.partly.get(file.path.as_ref());
+        let tick_tip = match (tick, partly) {
+            _ if self.in_conflict(&file.path) => "In conflict. Click once it is resolved: git is told so, and it goes into the commit".to_string(),
+            (Tick::Partly, Some(git::Partly { staged, unstaged })) => {
+                format!("Goes in part: +{} −{} into the commit, +{} −{} left out. Click to take it whole", staged.added, staged.removed, unstaged.added, unstaged.removed)
+            }
+            (Tick::Partly, None) => "Goes in part. Click to take it whole".to_string(),
+            (Tick::Whole, _) => "Goes into the commit, as it is when it is made. Click to leave it out".to_string(),
+            (Tick::No, _) => "Click for it to go into the commit".to_string(),
+        };
+        let partly = partly.filter(|_| !ticks);
+        let lines = match partly {
+            Some(partly) if in_staged => partly.staged,
+            Some(partly) => partly.unstaged,
+            None => git::Lines { added: file.additions, removed: file.deletions },
+        };
+        let status_tip = match partly {
+            Some(_) if in_staged => format!("{status_tip}, staged in part: changed again since, the rest is under Not staged"),
+            Some(_) => format!("{status_tip}, staged in part: this is what came since, the rest is under Staged"),
+            None => status_tip.to_string(),
+        };
         let id = if in_staged { ix * 2 + 1 } else { ix * 2 };
         let keyboard = self.side_has_focus.get() && self.keyed == RightPane::Changes && ix == self.side_selected;
         let viewed = self.is_viewed(ix);
@@ -680,8 +943,15 @@ impl TaskView {
             .group("change-row")
             .relative()
             // Its mark's border is before the lines' place.
-            .children(tree_guides(depth, 14., 14., px(0.), px(0.), cx))
-            .pl(px(10. + 14. * depth as f32))
+            .children(tree_guides(depth, 14. + shift, 14., px(0.), px(0.), cx))
+            .pl(px(10. + shift + 14. * depth as f32))
+            .when(ticks, |row| {
+                let path = file.path.to_string();
+                row.child(tick_box(("tick", ix).into(), tick, tick_tip, self.job.busy.is_some(), cx).absolute().left_0().top_0().bottom_0().w(px(8. + TICKS)).on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.tick(vec![path.clone()], tick != Tick::Whole, window, cx)
+                })).test_support())
+            })
             .pr_3()
             .py_0p5()
             .gap_2()
@@ -700,17 +970,20 @@ impl TaskView {
             .child(
                 h_flex()
                     .id(("file-status", id))
-                    .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(status_tip).build(window, cx))
+                    .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(status_tip.clone()).build(window, cx))
                     .flex_1()
                     .min_w_0()
                     .gap_1p5()
                     .child(div().min_w_0().flex_shrink_0().max_w_full().truncate().when(viewed, |d| d.text_color(cx.theme().muted_foreground)).child(marked_label(name.into(), Some(mark), viewed, cx)))
                     .children(kind_mark(file.kind, cx.theme().muted_foreground))
+                    .when(partly.is_some(), |row| row.child(div().flex_none().text_xs().text_color(cx.theme().muted_foreground).child("◐")))
                     // As a list, a file has its folder after its name: there is no tree to tell it.
                     .when_some(folder_shown(&file.path), |row, folder| row.child(div().flex_1().min_w_0().truncate().text_xs().text_color(cx.theme().muted_foreground).child(folder))),
             )
             .children(self.agent_mark(&file.path, cx))
-            .when(viewed, |row| row.child(div().text_xs().text_color(crate::theme::signals(cx).good).child("✓")))
+            .when(viewed && !ticks, |row| row.child(div().text_xs().text_color(crate::theme::signals(cx).good).child("✓")))
+            // A check beside a box to tick would be one more of the same.
+            .when(viewed && ticks, |row| row.child(svg().path("side-icons/eye.svg").size(px(12.)).flex_none().text_color(crate::theme::signals(cx).good)))
             // Its counts, and in their place while the pointer or the keyboard is on the row, Stage: no room kept for
             // it, nothing drawn over the other. Viewed is marked in the diff, and from the row's menu.
             .child(
@@ -722,11 +995,11 @@ impl TaskView {
                     .child(
                         h_flex()
                             .gap_2()
-                            .map(|counts| if keyboard { counts.invisible() } else { counts.group_hover("change-row", |s| s.invisible()) })
-                            .child(div().text_xs().text_color(crate::theme::signals(cx).good).child(format!("+{}", file.additions)))
-                            .child(div().text_xs().text_color(crate::theme::signals(cx).bad).child(format!("-{}", file.deletions))),
+                            .map(|counts| if ticks { counts } else if keyboard { counts.invisible() } else { counts.group_hover("change-row", |s| s.invisible()) })
+                            .child(div().text_xs().text_color(crate::theme::signals(cx).good).child(format!("+{}", lines.added)))
+                            .child(div().text_xs().text_color(crate::theme::signals(cx).bad).child(format!("-{}", lines.removed))),
                     )
-                    .child(
+                    .when(!ticks, |end| end.child(
                         h_flex()
                             .absolute()
                             .right(px(-6.))
@@ -739,7 +1012,7 @@ impl TaskView {
                                     this.stage_paths(vec![stage_path.clone()], !in_staged, window, cx)
                                 })),
                             ),
-                    ),
+                    )),
             )
             .on_drag(DraggedFiles::new(vec![open_path.clone()], !deleted, self.root.clone()), |dragged, _, _, cx| {
                 start_drag(Drag::Files);
@@ -761,9 +1034,17 @@ impl TaskView {
                 let system_path = open_path.clone();
                 let places = super::file_tree::PlaceItems { show_in_files: !deleted, reveal: !deleted, terminal: !deleted };
                 let (compare_view, compare_path) = (view.clone(), menu_path.clone());
-                let menu = menu.item(PopupMenuItem::new(if in_staged { "Unstage" } else { "Stage" }).icon(icon(if in_staged { "minus" } else { "plus" })).on_click(move |_, window, cx| {
+                let out = if ticks { tick == Tick::Whole } else { in_staged };
+                let label = match (ticks, out) {
+                    (true, true) => "Leave out of the commit",
+                    (true, false) if tick == Tick::Partly => "Take whole into the commit",
+                    (true, false) => "Take into the commit",
+                    (false, true) => "Unstage",
+                    (false, false) => "Stage",
+                };
+                let menu = menu.item(PopupMenuItem::new(label).icon(icon(if out { "minus" } else { "plus" })).on_click(move |_, window, cx| {
                     let path = stage_path.clone();
-                    stage_view.update(cx, |this, cx| this.stage_paths(vec![path], !in_staged, window, cx)).ok();
+                    stage_view.update(cx, |this, cx| if ticks { this.tick(vec![path], !out, window, cx) } else { this.stage_paths(vec![path], !out, window, cx) }).ok();
                 }))
                 .item(PopupMenuItem::new(if viewed { "Mark not viewed" } else { "Mark viewed" }).icon(icon("eye")).on_click(move |_, _, cx| {
                     viewed_view.update(cx, |this, cx| this.toggle_viewed(&viewed_path, cx)).ok();
@@ -798,6 +1079,9 @@ impl TaskView {
     /// Takes one change of a file back; what the file was is kept for Undo
     /// until the next git action, as when the whole file is discarded.
     pub(super) fn revert_hunk(&mut self, hunk: git::Hunk, window: &mut Window, cx: &mut Context<Self>) {
+        if self.job.tick_runs {
+            return self.after_ticks(move |this, window, cx| this.revert_hunk(hunk, window, cx));
+        }
         if self.job.busy.is_some() {
             return;
         }
@@ -817,9 +1101,20 @@ impl TaskView {
     }
 
     pub(super) fn stage_hunk(&mut self, hunk: git::Hunk, stage: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // Out of a file ticked whole: first all of it is staged, what came since too, then this is taken out.
+        if self.job.tick_runs {
+            return self.after_ticks(move |this, window, cx| this.stage_hunk(hunk, stage, window, cx));
+        }
+        let ticked = self.ticked(&hunk.path);
+        if !stage && self.job.busy.is_none() {
+            self.seen.ticked.remove(&hunk.path);
+        }
         self.run_action(
             if stage { "Stage" } else { "Unstage" },
             move |root| {
+                if ticked {
+                    git::stage_ticked(&root, std::slice::from_ref(&hunk.path))?;
+                }
                 let done = if stage { "Staged" } else { "Unstaged" };
                 git::stage_change(&root, &hunk, stage).map(|_| format!("{done} a change of {}", hunk.path))
             },
@@ -832,6 +1127,9 @@ impl TaskView {
     /// Discards at once; what was there is kept for Undo until the next
     /// git action.
     pub(super) fn confirm_discard(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.job.tick_runs {
+            return self.after_ticks(move |this, window, cx| this.confirm_discard(path, window, cx));
+        }
         if self.job.busy.is_some() {
             return;
         }
@@ -851,6 +1149,12 @@ impl TaskView {
     }
 
     pub(super) fn undo_discard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.job.tick_runs {
+            return self.after_ticks(Self::undo_discard);
+        }
+        if self.job.busy.is_some() {
+            return;
+        }
         let Some(snapshot) = self.job.discard_undo.take().and_then(|kept| kept.lock().unwrap().take()) else { return };
         self.run_action("Undo", move |root| git::restore(&root, &snapshot), After::Nothing, window, cx);
     }
@@ -858,6 +1162,9 @@ impl TaskView {
     pub(super) fn stage_paths(&mut self, paths: Vec<String>, stage: bool, window: &mut Window, cx: &mut Context<Self>) {
         if paths.is_empty() {
             return;
+        }
+        if !stage {
+            paths.iter().for_each(|path| _ = self.seen.ticked.remove(path));
         }
         let label = if stage { "Stage" } else { "Unstage" };
         self.run_action(
@@ -871,6 +1178,9 @@ impl TaskView {
 
     /// Write: Claude writes the message for what would be committed.
     pub(super) fn suggest_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.job.tick_runs {
+            return self.after_ticks(Self::suggest_message);
+        }
         if self.job.busy.is_some() {
             return;
         }
@@ -880,8 +1190,9 @@ impl TaskView {
         cx.notify();
         let root = self.root.clone();
         let staged_only = !self.staged_paths().is_empty();
+        let ticked = self.ticked_paths();
         cx.spawn_in(window, async move |this, cx| {
-            let result = cx.background_spawn(crate::procs::on_thread(move || { crate::agents::commit_message::suggest(&root, staged_only) })).await;
+            let result = cx.background_spawn(crate::procs::on_thread(move || { git::stage_ticked(&root, &ticked).and_then(|_| crate::agents::commit_message::suggest(&root, staged_only)) })).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.job.busy = None;
                 match result {
@@ -1027,6 +1338,9 @@ impl TaskView {
     }
 
     pub(super) fn commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.job.tick_runs {
+            return self.after_ticks(Self::commit);
+        }
         let message = self.commit_input.read(cx).value().trim().to_string();
         if self.commit_box_blank(cx) {
             self.job.action = Some((false, "Write a commit message first".into()));
@@ -1041,13 +1355,17 @@ impl TaskView {
             return;
         }
         let amend = self.job.amend.is_some() && self.can_amend();
-        self.run_action(if amend { "Amend" } else { "Commit" }, move |root| git::commit(&root, &message, amend), After::ResetCommitBox, window, cx);
+        let (ticked, all) = (self.ticked_paths(), self.staged_paths().is_empty());
+        self.run_action(if amend { "Amend" } else { "Commit" }, move |root| git::stage_ticked(&root, &ticked).and_then(|_| git::commit(&root, &message, amend, all)), After::ResetCommitBox, window, cx);
     }
 
     /// Pushes; turned down for commits the remote has, asks whether to
     /// pull them first or overwrite them. In a review, asks first: the
     /// branch is a colleague's.
     pub(super) fn push(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.job.tick_runs {
+            return self.after_ticks(Self::push);
+        }
         if self.job.busy.is_some() {
             return;
         }
@@ -1090,6 +1408,9 @@ impl TaskView {
     }
 
     fn push_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.job.tick_runs {
+            return self.after_ticks(Self::push_now);
+        }
         let Some(root) = self.begin_git_job("Push", false, cx) else { return };
         let upstream = self.branch_info.upstream.is_some();
         cx.spawn_in(window, async move |this, cx| {
@@ -1112,6 +1433,9 @@ impl TaskView {
     /// Origin's new commits of the branch under review brought in, and the
     /// agent asked to review what they change.
     pub(super) fn review_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.job.tick_runs {
+            return self.after_ticks(Self::review_again);
+        }
         if self.job.busy.is_some() {
             return;
         }
@@ -1333,6 +1657,9 @@ impl TaskView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.job.tick_runs {
+            return self.after_ticks(move |this, window, cx| this.run_or_ask_agent(label, job, asked, window, cx));
+        }
         let Some(root) = self.begin_git_job(label, true, cx) else { return };
         cx.spawn_in(window, async move |this, cx| {
             let result = cx.background_spawn(crate::procs::on_thread(move || job(root))).await;
@@ -1383,6 +1710,9 @@ impl TaskView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.job.tick_runs {
+            return self.after_ticks(move |this, window, cx| this.run_action(label, job, after, window, cx));
+        }
         let Some(root) = self.begin_git_job(label, true, cx) else { return };
         cx.spawn_in(window, async move |this, cx| {
             let result = cx.background_spawn(crate::procs::on_thread(move || { job(root) })).await;
@@ -1496,6 +1826,15 @@ pub(super) struct Job {
     pub(super) amend: Option<String>,
     /// The git/gh action running, and the outcome of the last one.
     pub(super) busy: Option<&'static str>,
+    /// Boxes ticked (or not any more) that git has yet to be told of, in their order, and whether it is being told.
+    pub(super) to_tick: std::collections::VecDeque<(Vec<String>, bool)>,
+    pub(super) tick_runs: bool,
+    /// Those not read back from git yet: shown as they were ticked.
+    pub(super) ticking: HashMap<String, bool>,
+    /// Moves with every tick and when git has them all: what was read of git before is not the word on them.
+    pub(super) ticks: u64,
+    /// What was asked for meanwhile, done then.
+    pub(super) after_ticks: Option<Box<dyn FnOnce(&mut TaskView, &mut Window, &mut Context<TaskView>)>>,
     /// The file the last Discard threw away, for Undo.
     /// It is taken where the discard runs, off the UI thread.
     pub(super) discard_undo: Option<Arc<std::sync::Mutex<Option<git::FileSnapshot>>>>,

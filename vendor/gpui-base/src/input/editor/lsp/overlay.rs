@@ -205,7 +205,9 @@ impl InputBaseState<EditorMode> {
             new_text = text;
             caret
         });
-        let range = range.start.min(self.text.len())..range.end.clamp(range.start, self.text.len());
+        // ideae patch: the start cut to the text first, or the end's bounds are the wrong way round.
+        let start = range.start.min(self.text.len());
+        let range = start..range.end.clamp(start, self.text.len());
         let before = self.text.clone();
         self.completion_inserting = true;
         let range_utf16 = self.range_to_utf16(&range);

@@ -22,7 +22,7 @@ fn settle(stream: &mut std::os::unix::net::UnixStream) {
 
 /// Waits until every thread of `pid` is stopped: SIGSTOP is taken by
 /// each when it is next scheduled.
-fn stopped(pid: i32) {
+fn stopped(#[cfg_attr(not(target_os = "linux"), allow(unused_variables))] pid: i32) {
     let deadline = Instant::now() + Duration::from_secs(10);
     #[cfg(target_os = "linux")]
     while Instant::now() < deadline {

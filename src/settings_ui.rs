@@ -367,6 +367,17 @@ fn pages(
         })
         .own(draft, "sidebar_density")
     };
+    let agent_marks = {
+        let (read, write) = (draft.clone(), draft.clone());
+        let options = [("other", "Not the project's default"), ("always", "Every task"), ("never", "Never")]
+            .into_iter()
+            .map(|(v, label)| (SharedString::from(v), SharedString::from(label)))
+            .collect();
+        SettingField::dropdown(options, move |_| read.borrow().agent_marks.clone().into(), move |value, _| {
+            write.borrow_mut().agent_marks = value.to_string()
+        })
+        .own(draft, "agent_marks")
+    };
     let rail_open = {
         let (read, write) = (draft.clone(), draft.clone());
         let options = [(250, "A quarter of a second"), (500, "Half a second"), (750, "750 ms"), (1000, "A second"), (1500, "A second and a half"), (0, "Never")]
@@ -486,6 +497,7 @@ fn pages(
         ).group(
             SettingGroup::new().title("Sidebar")
                 .item(SettingItem::new("Density", density).description("How much room each task takes in the sidebar; its ⋯ menu has it too. Air: compact, a card of one line; default, a card with what needs you on its second line (a pull request's failed checks and review comments, a context nearly full, a conflict, when it was last busy), the rest in its tooltip; comfortable, all of it on the card."))
+                .item(SettingItem::new("Agent marks", agent_marks).description("With more than one agent, which tasks show their agent's mark: those on another agent than their project's new tasks get (and variants of one task on different agents), every task, or none. The task's tooltip names its agent either way."))
                 .item(switch(
                     draft,
                     "sidebar_groups",
@@ -782,6 +794,14 @@ fn pages(
                     )
                     .description(about_layered(layers, "translations", "Files that are translations' besides those told by themselves (l10n/, i18n/, locales/, lang/de/, de.lproj/; gettext, XLIFF, ARB, Apple's strings; Android's values*/strings.xml; messages_de.properties, Strings.de.resx, pt-BR.json): globs from a project's root, comma-parted. Their files are marked in Changes, and can be put apart there. A space, the team's .ideae.toml (`[project] translations = [\"content/*/text.md\"]`) or a project can name its own, in place of these."))
                 })
+                .item(switch(
+                    draft,
+                    "changes_staged_lists",
+                    "Staged and not staged apart",
+                    "The Changes panel has two lists, as git's index does, and a file staged in part is in both. Off, each file is there once, with a box for whether it goes into the commit.",
+                    |s| s.changes_staged_lists,
+                    |s, v| s.changes_staged_lists = v,
+                ))
                 .item(switch(
                     draft,
                     "diff_unified",
@@ -1240,7 +1260,7 @@ fn agents_page(draft: &Draft, layers: &LayersDraft, lsp_switch: SettingItem, off
                     .gap_2()
                     .py_1()
                     .items_center()
-                    .child(div().w(px(28.)).flex().justify_center().child(crate::workspace::spaces::agent_chip(&p.letter(), p.color, cx.theme().border, muted)))
+                    .child(div().w(px(28.)).flex().justify_center().child(crate::workspace::spaces::agent_chip(&p.letter(), p.color, muted)))
                     .child(
                         gpui_kit::component::v_flex()
                             .flex_1()
@@ -1837,7 +1857,7 @@ fn profile_dialog(draft: Draft, at: Option<usize>, template: Option<crate::agent
                                         .flex()
                                         .justify_center()
                                         .cursor_pointer()
-                                        .child(crate::workspace::spaces::agent_chip(&shown, color.get(), cx.theme().border, muted))
+                                        .child(crate::workspace::spaces::agent_chip(&shown, color.get(), muted).border_1().border_color(cx.theme().border))
                                         .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Click for another color").build(window, cx))
                                         .on_click(move |_, window, _| {
                                             next.set((next.get() + 1) % (crate::workspace::spaces::COLORS.len() as u8 + 1));

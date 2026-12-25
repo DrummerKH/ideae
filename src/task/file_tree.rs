@@ -320,15 +320,36 @@ impl TaskView {
                 if !this.files_tree.expanded.contains(&id) || !this.in_ignored(&id) {
                     return;
                 }
-                if this.files_tree.ignored_listed.get(&id).is_some_and(|seen| **seen == entries) {
-                    return;
+                if this.files_tree.ignored_listed.get(&id).is_none_or(|seen| **seen != entries) {
+                    this.files_tree.ignored_listed.insert(id, Rc::new(entries));
+                    this.files_tree.tree_stale = true;
+                    this.fill_tree(cx);
                 }
-                this.files_tree.ignored_listed.insert(id, Rc::new(entries));
-                this.files_tree.tree_stale = true;
-                this.fill_tree(cx);
+                this.choose_located(cx);
             });
         })
         .detach();
+    }
+
+    /// Chooses the file being located and brings it into view, once the tree has it.
+    pub(super) fn choose_located(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.files_tree.locating.clone() else { return };
+        let item = gpui_kit::component::tree::TreeItem::new(id.clone(), id);
+        let found = self.tree.update(cx, |tree, cx| {
+            // Chosen already, it was opened from here: the tree stays as it is under the pointer.
+            if tree.selected_item().is_some_and(|chosen| chosen.id == item.id) {
+                return true;
+            }
+            tree.set_selected_item(Some(&item), cx);
+            let ix = tree.selected_index();
+            if let Some(ix) = ix {
+                tree.scroll_to_item(ix, gpui_kit::ScrollStrategy::Center);
+            }
+            ix.is_some()
+        });
+        if found || self.files_tree.ignored_reading.is_empty() {
+            self.files_tree.locating = None;
+        }
     }
 
     /// The Files panel's tree, built when the panel is the one shown: it
@@ -490,8 +511,13 @@ type NameJob = Arc<dyn Fn(&str) -> Result<PathBuf, String> + Send + Sync>;
 type MadeIt = Rc<dyn Fn(&mut TaskView, PathBuf, &mut Window, &mut Context<TaskView>)>;
 
 /// Shows `path` in the system's file manager: a folder opened, a file's
-/// folder (on Windows and macOS with the file picked).
+/// folder with the file picked.
 pub(super) fn reveal(path: PathBuf, folder: bool, cx: &mut App) {
+    // The desktop's portal picks the file; without one its folder is opened.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    if !folder {
+        return cx.reveal_path(&path);
+    }
     cx.background_spawn(crate::procs::on_thread(move || {
         #[cfg(target_os = "macos")]
         let mut command = {
@@ -511,12 +537,38 @@ pub(super) fn reveal(path: PathBuf, folder: bool, cx: &mut App) {
         #[cfg(all(unix, not(target_os = "macos")))]
         let mut command = {
             let mut command = crate::procs::command("xdg-open");
-            command.arg(if folder { path.as_path() } else { path.parent().unwrap_or(&path) });
+            command.arg(&path);
             command
         };
         let _ = command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
     }))
     .detach();
+}
+
+/// The item that shows a file (or a folder) in the system's file manager.
+pub(super) fn reveal_item(path: PathBuf, folder: bool) -> gpui_kit::component::menu::PopupMenuItem {
+    gpui_kit::component::menu::PopupMenuItem::new("Reveal in file manager")
+        .icon(crate::sidebar::menu_icon("folder-open"))
+        .on_click(move |_, _, cx| reveal(path.clone(), folder, cx))
+}
+
+/// A file handed to the system: its file manager, the app it opens such files with.
+pub(crate) fn system_items(menu: PopupMenu, path: PathBuf) -> PopupMenu {
+    use gpui_kit::component::menu::PopupMenuItem;
+    let icon = crate::sidebar::menu_icon;
+    let copied = crate::copying::item("Copy path", path.to_string_lossy()).icon(icon("copy"));
+    menu.item(reveal_item(path.clone(), false))
+        .item(PopupMenuItem::new("Open in the system app").icon(icon("external-link")).on_click(move |_, _, cx| cx.open_with_system(&path)))
+        .item(copied)
+}
+
+/// Where else a file of this machine opens: the editors installed, at its (1-based) `line`, and the system's own.
+pub(super) fn outside_items(mut menu: PopupMenu, path: PathBuf, line: u32) -> PopupMenu {
+    for ide in crate::ide::installed() {
+        let path = path.clone();
+        menu = menu.item(gpui_kit::component::menu::PopupMenuItem::new(format!("Open in {}", ide.name)).on_click(move |_, _, _| ide.open(&path, line)));
+    }
+    system_items(menu.separator(), path)
 }
 
 /// Which of where a file is a menu offers, besides its paths copied.
@@ -541,7 +593,7 @@ pub(super) fn place_items(menu: PopupMenu, view: WeakEntity<TaskView>, absolute:
                 let _ = view.update(cx, |task, cx| task.show_in_files(&shown, cx));
             }))
         })
-        .when(items.reveal, |menu| menu.item(PopupMenuItem::new("Reveal in file manager").icon(icon("folder-open")).on_click(move |_, _, cx| reveal(revealed.clone(), folder, cx))))
+        .when(items.reveal && !crate::hosts::is_remote(&absolute), |menu| menu.item(reveal_item(revealed, folder)))
         .when(items.terminal, |menu| {
             menu.item(PopupMenuItem::new("Open terminal here").icon(icon("square-terminal")).on_click(move |_, window, cx| {
                 let here = here.clone();
@@ -923,6 +975,8 @@ pub(super) struct Tree {
     pub(super) ignored_reading: HashSet<SharedString>,
     /// Deleted, and still known to git: left out of the tree.
     pub(super) tree_gone: Rc<HashSet<String>>,
+    /// The file to be chosen in the tree, till the ignored folders it is in are read.
+    pub(super) locating: Option<SharedString>,
     /// Presenting with ignored files hidden: none in the tree.
     pub(super) tree_hides_ignored: bool,
     /// Folders made from the tree that git does not list yet, being empty.

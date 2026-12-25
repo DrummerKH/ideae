@@ -3,7 +3,7 @@ use super::*;
 // ---------------------------------------------------------------- file
 
 actions!(ideae_git, [ShowBranches]);
-actions!(ideae_file, [SaveFile, ExpandSelection, ShrinkSelection, ToggleComment, ShowOutline, ShowUsages, SendToAgent, CompareFileWith, CopyReference, CopyFilePath, ShowFileInFiles]);
+actions!(ideae_file, [SaveFile, ExpandSelection, ShrinkSelection, ToggleComment, ShowOutline, ShowUsages, SendToAgent, CompareFileWith, CopyReference, CopyFilePath, ShowFileInFiles, RevealFile]);
 actions!(ideae_edit, [DeleteLine, DuplicateLine, MoveLineUp, MoveLineDown, JoinLines, ToggleCase, NextOccurrence, GoToLine, RenameSymbol, FormatFile, Fold, Unfold, FoldAll, UnfoldAll, ParameterInfo, NextProblem, PrevProblem, QuickDocumentation, OptimizeImports]);
 actions!(ideae_task, [ToggleZoom, SendDiffToAgent, CommentOnDiff, FindInTerminal]);
 
@@ -1406,7 +1406,8 @@ impl FileView {
             .children(self.render_blame(cx))
             .children(self.render_look_switch(cx))
             .children(self.render_page_button())
-            .when(!crate::ide::installed().is_empty(), |header| {
+            // A file on another machine is not here for its programs to open.
+            .when(!crate::hosts::is_remote(&self.path), |header| {
                 let path = self.path.clone();
                 let line = self.cursor_line + 1;
                 header.child(
@@ -1422,7 +1423,8 @@ impl FileView {
                                         .on_click(move |_, _, _| ide.open(&path, line)),
                                 );
                             }
-                            menu
+                            let menu = if crate::ide::installed().is_empty() { menu } else { menu.separator() };
+                            super::file_tree::system_items(menu, path.clone())
                         }),
                 )
             })
@@ -1752,6 +1754,7 @@ impl Render for FileView {
                         .context_menu({
                             // Weak: kept with what was drawn, a strong one held the editor for good.
                             let (editor, annotating, sql_file, server, http_file) = (self.editor.downgrade(), self.annotate, self.sql.is_some(), self.lsp_client.is_some(), self.http.is_some());
+                            let here = !crate::hosts::is_remote(&self.path);
                             move |menu, _, cx| {
                             let Some(editor) = editor.upgrade() else { return menu };
                             let icon = crate::sidebar::menu_icon;
@@ -1786,7 +1789,7 @@ impl Render for FileView {
                                     menu
                                 }
                             };
-                            menu.separator()
+                            let menu = menu.separator()
                                 .menu_with_icon("Send to agent", icon("send"), Box::new(SendToAgent))
                                 .separator()
                                 .menu_with_icon("Cut", icon("scissors"), Box::new(Cut))
@@ -1799,8 +1802,9 @@ impl Render for FileView {
                                 .separator()
                                 .menu("Copy reference", Box::new(CopyReference))
                                 .menu("Copy path", Box::new(CopyFilePath))
-                                .menu_with_icon("Show in Files", icon("locate-fixed"), Box::new(ShowFileInFiles))
-                                .separator()
+                                .menu_with_icon("Show in Files", icon("locate-fixed"), Box::new(ShowFileInFiles));
+                            let menu = if here { menu.menu_with_icon("Reveal in file manager", icon("folder-open"), Box::new(RevealFile)) } else { menu };
+                            menu.separator()
                                 .menu_with_icon("Compare with branch, tag or commit…", icon("git-compare"), Box::new(CompareFileWith))
                         }})
                         .bordered(false)

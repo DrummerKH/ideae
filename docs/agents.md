@@ -54,8 +54,13 @@ sidebar: "New tasks: …"); it is kept in the app's state, not in
 dialog picks the project's, and lets you choose another; each variant of a
 task can have its own, next to its own line of the prompt.
 
-With more than one profile, a task's row and its agent tab show the agent's
-letter (C, X, O, or the first letter of the profile's name). A profile can
+With more than one profile, a task on another agent than its project's new
+tasks get says so: its row has the agent's letter (C, X, O, or the first
+letter of the profile's name), the head of its agent's tab the profile's
+name. Variants of one task on different agents all have their letters, and a
+question names its agent when it is not its task's. Settings → Sidebar →
+Agent marks puts the letters on every task, or on none; a row's tooltip
+names the agent either way. A profile can
 have a mark of its own instead (a letter or a few: W, Me) and a faint color
 (the profile editor's Mark; a click on it changes the color, shown at once
 on agents that run too), so two
@@ -238,8 +243,9 @@ own that names none (a script), the file of the task written last while
 the command ran. A picture pasted (Ctrl+V), files dropped on the chat or
 chosen by the paperclip go with the next prompt: pictures in it, for agents
 that take them, the rest written into the worktree's `.ideae/in/` and named
-in the prompt. The plan of the turn stays above the prompt until the turn
-is done. Under the prompt the bulb is how hard
+in the prompt. Its plan is over the tab, as every agent's
+(docs/features.md, Plans and their steps); a question's or a subagent's is over
+its own chat while it is at it. Under the prompt the bulb is how hard
 it thinks, the shield who answers its permission questions.
 
 A file the agent names (`src/main.rs:2`, a path in its text, on a step, over

@@ -219,7 +219,10 @@ mod tests {
                 .size_full()
                 .child(gpui_kit::canvas(|_, _, _| {}, move |_, _, window, _| if root { back_is_done_when_pressed(window) }).absolute().size_0())
                 .on_mouse_up(MouseButton::Navigate(NavigationDirection::Back), cx.listener(|this, _, _, _| this.ups += 1))
-                .child(TextView::markdown("page", "[a link of many words, all of them a link](a.rs)").on_link_click(move |_, _, _, cx| {
+                .child(TextView::markdown("page", "[a link of many words, all of them a link](a.rs)").on_link_click(move |_, event, _, cx| {
+                    if event.is_right_click() {
+                        return;
+                    }
                     let _ = me.update(cx, |this, _| this.links += 1);
                 }))
         }

@@ -307,8 +307,10 @@ fn sweep(ask: &Ask) -> Prompt {
     let (first, end) = (line.saturating_sub(10), (line + 11).min(n));
     let region = rows(text, first..end);
     let delta = n as isize - seen.before.lines_len() as isize;
-    let before_end = (end as isize - delta).clamp(first as isize, seen.before.lines_len() as isize) as usize;
-    let original = seen.before.slice(rows(&seen.before, first..before_end)).to_string();
+    // A long paste puts the window past the end of the text before it.
+    let before_first = first.min(seen.before.lines_len());
+    let before_end = (end as isize - delta).clamp(before_first as isize, seen.before.lines_len() as isize) as usize;
+    let original = seen.before.slice(rows(&seen.before, before_first..before_end)).to_string();
     let current = text.slice(region.clone()).to_string();
     let mut parts: Vec<String> = Vec::new();
     if ask.with_context {
@@ -530,9 +532,10 @@ pub fn prediction(text: &Rope, cursor: usize, answer: Answer) -> Option<Predicti
     let Answer { range, new, caret } = answer;
     let old = text.slice(range.clone()).to_string();
     let changes = line_changes(&old, &new);
-    let cursor_line = text.offset_to_point(cursor).row - text.offset_to_point(range.start).row;
-    let at = changes.iter().position(|c| {
-        c.lines.contains(&cursor_line) || (c.lines.is_empty() && (c.lines.start == cursor_line + 1 || c.lines.start == cursor_line))
+    // None when the answer is of lines below the cursor's.
+    let cursor_line = text.offset_to_point(cursor).row.checked_sub(text.offset_to_point(range.start).row);
+    let at = cursor_line.and_then(|line| {
+        changes.iter().position(|c| c.lines.contains(&line) || (c.lines.is_empty() && (c.lines.start == line + 1 || c.lines.start == line)))
     });
     let mut ghost = None;
     let mut edits = Vec::new();

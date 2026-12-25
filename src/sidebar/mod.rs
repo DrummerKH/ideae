@@ -567,18 +567,10 @@ impl Workspace {
             let mut tasks: Vec<usize> = if query.is_empty() { tasks } else { tasks.into_iter().chain(sides.iter().copied()).collect() };
             // The main checkout, then the rest in their order: as made, or as dragged.
             tasks.sort_by_key(|&ti| !p.tasks[ti].main);
-            // Paused, they wait folded under the project's Paused line; a search finds them in
-            // the list. Not one a row is under (an agent's worktree, a task its agent started),
-            // nor one under a row: they stay together.
-            let rows: std::collections::HashSet<&std::path::Path> = tasks.iter().map(|&ti| p.tasks[ti].path.as_path()).collect();
-            let started_here = |ti: usize| p.tasks[ti].spawned_by.as_deref().filter(|by| rows.contains(by));
-            let under: std::collections::HashSet<&std::path::Path> = sides
-                .iter()
-                .filter_map(|&s| p.tasks[s].live.side.as_ref().and_then(|s| s.parent.as_deref()))
-                .chain(tasks.iter().filter_map(|&ti| started_here(ti)))
-                .collect();
+            // Paused, they wait folded under the project's Paused line; a search finds them in the list.
             let (paused, tasks): (Vec<usize>, Vec<usize>) = if query.is_empty() {
-                tasks.iter().copied().partition(|&ti| self.waits_paused(pi, ti) && !under.contains(p.tasks[ti].path.as_path()) && started_here(ti).is_none())
+                let folded = self.under_paused(pi);
+                tasks.into_iter().partition(|ti| folded.contains(ti))
             } else {
                 (Vec::new(), tasks)
             };

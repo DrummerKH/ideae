@@ -65,6 +65,8 @@ pub struct ChatView {
     _drafting: Task<()>,
     /// The current plan opened in full.
     plan_open: bool,
+    /// The task's own agent's: its plan is followed and shown by the task.
+    pub(super) of_task: bool,
     /// Stopped while out of view: started again when shown.
     asleep: bool,
     /// The list's rows: an entry each, a long message in blocks, so only the
@@ -349,6 +351,7 @@ impl ChatView {
             draft_saving: false,
             _drafting: Task::ready(()),
             plan_open: false,
+            of_task: false,
             asleep: false,
             rows: Vec::new(),
             prompts: Rc::default(),
@@ -439,6 +442,10 @@ impl ChatView {
                     self.forget(None);
                     self.option_values.clear();
                     self.thread = *thread;
+                    // It may have gone on while no window listened.
+                    if let Some(plan) = self.plan_now() {
+                        cx.emit(ChatEvent::Plan(plan));
+                    }
                     rebuild = true;
                     changed = true;
                 }
@@ -481,7 +488,7 @@ impl ChatView {
                         cx.emit(ChatEvent::Offered);
                     }
                     if let Some(Entry::Plan { items }) = touched.and_then(|ix| self.thread.entries.get(ix)) {
-                        cx.emit(ChatEvent::Plan(items.iter().map(|i| (i.text.clone(), i.status.clone())).collect()));
+                        cx.emit(ChatEvent::Plan(plan_of(items)));
                     }
                     if reset {
                         self.began.clear();
@@ -1049,7 +1056,7 @@ impl ChatView {
         let text = self.text_of(ix);
         let Some(entry) = self.thread.entries.get(ix) else { return div().into_any_element() };
         let theme = cx.theme();
-        let (muted, fg) = (theme.muted_foreground, theme.foreground);
+        let muted = theme.muted_foreground;
         let row = div().px_4().py_1p5().w_full();
         match entry {
             Entry::User { .. } => self.render_prompt(ix, cx),
@@ -1057,22 +1064,7 @@ impl ChatView {
             Entry::Agent { .. } => div().into_any_element(),
             Entry::Thought { .. } => self.render_thought(ix, cx),
             Entry::Tool(_) => self.render_tool(ix, cx),
-            Entry::Plan { items } => row
-                .child(
-                    v_flex()
-                        .gap_0p5()
-                        .text_xs()
-                        .child(div().text_color(muted).child("Plan"))
-                        .children(items.iter().map(|item| {
-                            let mark = match item.status.as_str() {
-                                "completed" => "✓",
-                                "in_progress" => "▸",
-                                _ => "○",
-                            };
-                            h_flex().gap_2().child(div().w(px(12.)).child(mark)).child(div().text_color(if item.status == "completed" { muted } else { fg }).child(item.text.clone()))
-                        })),
-                )
-                .into_any_element(),
+            Entry::Plan { items } => row.child(v_flex().text_xs().child(div().text_color(muted).child("Plan")).children(super::steps::plan_steps(&plan_of(items), cx))).into_any_element(),
             Entry::Notice { .. } => {
                 let undo = self.can_restore(ix).then(|| {
                     Button::new(("chat-undo-restore", ix)).xsmall().ghost().label("Undo").tooltip("Put the files back as they were before this").on_click(cx.listener(move |this, _, _, cx| this.ask_restore(ix, cx)))
@@ -1384,51 +1376,30 @@ impl ChatView {
             .collect()
     }
 
-    /// The agent's plan of this turn, while it is not done: kept in sight
-    /// above the prompt, its step in hand first, all of it on a click.
-    fn render_plan(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// The agent's plan of this turn, while it is at work: each step's text and status.
+    fn plan_now(&self) -> Option<Vec<(String, String)>> {
         // A turn that is over leaves it in its steps.
         if !self.working() {
             return None;
         }
         let last_prompt = self.thread.entries.iter().rposition(|e| matches!(e, Entry::User { .. })).unwrap_or(0);
-        let items = self.thread.entries[last_prompt..].iter().rev().find_map(|e| match e {
-            Entry::Plan { items } => Some(items),
-            _ => None,
-        })?;
-        let done = items.iter().filter(|i| i.status == "completed").count();
-        if done == items.len() {
+        self.thread.entries[last_prompt..].iter().rev().find_map(|e| if let Entry::Plan { items } = e { Some(plan_of(items)) } else { None })
+    }
+
+    /// The plan of a chat aside, over it. The task's own agent's is the task's to show, as a terminal agent's is.
+    fn render_plan(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.of_task {
             return None;
         }
-        let theme = cx.theme();
-        let current = items.iter().find(|i| i.status == "in_progress").or_else(|| items.iter().find(|i| i.status != "completed"))?;
-        let open = self.plan_open;
-        Some(
-            v_flex()
-                .id("chat-plan")
-                .flex_none()
-                .py_1()
-                .text_xs()
-                .border_t_1()
-                .border_color(theme.border)
-                .cursor_pointer()
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.plan_open = !this.plan_open;
-                    cx.notify();
-                }))
-                .child(column(v_flex().gap_0p5().child(h_flex().gap_2().child(div().text_color(theme.muted_foreground).child(format!("{} Plan {done}/{}", if open { "▾" } else { "▸" }, items.len()))).child(div().truncate().child(current.text.clone())))
-                .when(open, |this| {
-                    this.children(items.iter().map(|item| {
-                        let mark = match item.status.as_str() {
-                            "completed" => "✓",
-                            "in_progress" => "▸",
-                            _ => "○",
-                        };
-                        h_flex().gap_2().pl_3().child(div().w(px(12.)).child(mark)).child(div().text_color(if item.status == "completed" { theme.muted_foreground } else { theme.foreground }).child(item.text.clone()))
-                    }))
-                })))
-                .into_any_element(),
-        )
+        let plan = self.plan_now()?;
+        if plan.iter().all(|(_, status)| status == "completed" || status == "cancelled") {
+            return None;
+        }
+        let toggle = cx.listener(|this, _: &ClickEvent, _, cx| {
+            this.plan_open = !this.plan_open;
+            cx.notify();
+        });
+        Some(super::steps::plan_aside(&plan, self.plan_open, toggle, cx))
     }
 
     /// A chat with nothing in it yet: whom it is with, and what it can do.
@@ -1651,6 +1622,10 @@ fn focus_on_click(focus: &FocusHandle) -> impl Fn(&gpui_kit::MouseDownEvent, &mu
     }
 }
 
+fn plan_of(items: &[crate::acp::thread::PlanItem]) -> Vec<(String, String)> {
+    items.iter().map(|i| (i.text.clone(), i.status.clone())).collect()
+}
+
 impl Render for ChatView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
@@ -1685,10 +1660,10 @@ impl Render for ChatView {
                 .on_mouse_down(MouseButton::Left, focus_on_click(focus))
                 .capture_action(cx.listener(Self::escape))
                 .capture_action(cx.listener(Self::search_action))
+                .children(plan)
                 .children(search)
                 .when(self.thread.entries.is_empty(), |this| this.child(div().p_4().text_xs().text_color(muted).child("Nothing written yet")))
                 .when(!self.thread.entries.is_empty(), |this| this.child(self.render_list(entries, cx)))
-                .children(plan)
                 .into_any_element();
         }
         let tray = self.tray.clone();
@@ -1707,12 +1682,12 @@ impl Render for ChatView {
             .capture_action(cx.listener(Self::tab))
             .on_key_down(cx.listener(Self::typed_elsewhere))
             .capture_action(cx.listener(Self::search_action))
+            .children(plan)
             .children(search)
             .when(self.thread.entries.is_empty(), |this| this.child(self.render_empty(cx)))
             .when(!self.thread.entries.is_empty(), |this| {
                 this.child(v_flex().flex_1().min_h_0().track_focus(&self.body).on_mouse_down(MouseButton::Left, focus_on_click(&self.body)).child(self.render_list(entries, cx)))
             })
-            .children(plan)
             .children(self.render_banner(cx))
             .children(self.render_restore(cx))
             .children(self.render_instead(cx))

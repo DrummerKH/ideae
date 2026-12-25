@@ -157,6 +157,43 @@ impl Workspace {
         self.set_project_settings(pi, settings, cx);
     }
 
+    /// The agent a new task of the project gets where the project is: on another machine, of the profiles there.
+    /// Empty for the window's own (`--agent`), as its tasks' profile has it.
+    pub fn usual_agent(&self, pi: usize) -> String {
+        if self.agent_override.is_some() {
+            return String::new();
+        }
+        let Some(p) = self.projects.get(pi) else { return String::new() };
+        if !crate::hosts::is_remote(&p.path) {
+            return self.project_agent(pi);
+        }
+        let (all, default) = agents::profiles_for(&p.path);
+        agents::resolve(&all, &[], Some(&p.values().agent), &default).map(|p| p.id.clone()).unwrap_or_default()
+    }
+
+    /// Whether a task's row shows the mark of the agent it runs, `id`: as Settings has it, by default where it is
+    /// not the project's usual one, or its variants run different ones.
+    pub fn marks_agent(&self, pi: usize, ti: usize, id: &str, cx: &App) -> bool {
+        let set = state::with_settings(|s| match s.agent_marks.as_str() {
+            "always" => Some(true),
+            "never" => Some(false),
+            _ => None,
+        });
+        if let Some(shown) = set {
+            return shown;
+        }
+        let usual = self.usual_agent(pi);
+        // The window's own agent runs in every task: nothing to tell apart.
+        if usual.is_empty() {
+            return false;
+        }
+        if id != usual {
+            return true;
+        }
+        let Some(t) = self.projects.get(pi).and_then(|p| p.tasks.get(ti)) else { return false };
+        self.members(&t.group).into_iter().any(|(pi, ti)| self.task_profile_at(pi, ti, cx).is_some_and(|p| p.id != id))
+    }
+
     /// Which agent a task runs now.
     pub fn task_profile(&self, path: &Path, cx: &App) -> Option<agents::Profile> {
         let (pi, ti) = self.find(path)?;

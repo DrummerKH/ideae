@@ -1740,9 +1740,11 @@ impl Element for Inline {
                     {
                         return;
                     }
-                    if text_view_state
-                        .as_ref()
-                        .is_some_and(|state| state.read(cx).has_selection(cx))
+                    // ideae patch: a selection elsewhere does not keep a link's menu from opening.
+                    if event.button != MouseButton::Right
+                        && text_view_state
+                            .as_ref()
+                            .is_some_and(|state| state.read(cx).has_selection(cx))
                     {
                         return;
                     }

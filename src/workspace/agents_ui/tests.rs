@@ -200,13 +200,41 @@ fn two_agents_in_two_variants_and_one_carried_on(cx: &mut gpui_kit::TestAppConte
         })
     });
 
-    // The marks: each task's agent, by its letter.
-    cx.update_window(handle.into(), |_, window, cx| {
+    // The marks: variants on different agents each have their letter, the project's usual one too; as Settings says else.
+    let marked = |cx: &mut gpui_kit::TestAppContext, marks: &str| {
+        let mut settings = crate::state::settings();
+        settings.agent_marks = marks.into();
+        crate::state::set_settings(settings);
+        workspace.update(cx, |w, cx| [&a, &b].map(|path| {
+            let (pi, ti) = w.find(path).unwrap();
+            let id = w.task_profile_at(pi, ti, cx).unwrap().id;
+            w.marks_agent(pi, ti, &id, cx)
+        }))
+    };
+    assert_eq!((marked(cx, "never"), marked(cx, "always"), marked(cx, "other")), ([false; 2], [true; 2], [true; 2]));
+    // A window with an agent of its own (`--agent`, `--no-agent`): none, a task not opened yet neither.
+    for own in [Some("sh".to_string()), None] {
+        workspace.update(cx, |w, _| w.agent_override = Some(own));
+        assert_eq!(marked(cx, "other"), [false; 2]);
+    }
+    workspace.update(cx, |w, _| w.agent_override = None);
+    // Apart, only the one on another agent than the project's.
+    let groups = workspace.update(cx, |w, _| [&a, &b].map(|path| std::mem::take(&mut w.entry_mut(path).unwrap().group)));
+    assert_eq!(marked(cx, "other"), [false, true]);
+    let named = |cx: &mut gpui_kit::TestAppContext| {
         use gpui_kit::test::TestWindowExt as _;
-        window.render_frame(cx);
-        assert!(window.try_find(gpui_kit::SharedString::from(format!("agent-mark-{}", a.display()))).is_some() || window.try_find(gpui_kit::SharedString::from(format!("agent-mark-{}", b.display()))).is_some(), "an agent's letter on a row");
-    })
-    .unwrap();
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            (window.try_find(gpui_kit::SharedString::from(format!("agent-mark-{}", a.display()))).is_some(), window.try_find("agent-head-name").is_some())
+        })
+        .unwrap()
+    };
+    step(cx, &mut |w, window, cx| w.switch(&a, window, cx));
+    assert_eq!(named(cx), (false, false), "on the project's agent nothing is said");
+    step(cx, &mut |w, _, cx| w.set_project_agent(0, Some("other".into()), cx));
+    assert_eq!((marked(cx, "other"), named(cx)), ([true, false], (true, true)), "the project's agent another: its letter on the row, its name in the head");
+    step(cx, &mut |w, _, cx| w.set_project_agent(0, None, cx));
+    workspace.update(cx, |w, _| [&a, &b].into_iter().zip(groups).for_each(|(path, group)| w.entry_mut(path).unwrap().group = group));
 
     // A's profile marked otherwise while it runs: its row has the new mark at once, it runs as it was started.
     let started = workspace.update(cx, |w, cx| w.task_profile(&a, cx).unwrap());

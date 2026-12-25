@@ -38,6 +38,15 @@ pub enum TerminalEvent {
     /// ideae patch: a URL was Ctrl+clicked while [`TerminalState::urls_to_app`]
     /// is set: the app opens it, not the system's browser.
     OpenUrl(SharedString),
+    /// ideae patch (link-menu): a link was right-clicked while
+    /// [`TerminalState::urls_to_app`] is set: its address, a file location's
+    /// after [`PATH_SCHEME`](super::links::PATH_SCHEME). The program is not told of the click.
+    LinkMenu {
+        /// The link's address.
+        url: SharedString,
+        /// Where in the window it was clicked.
+        position: Point<Pixels>,
+    },
     /// The program changed the title; read it with `title`.
     TitleChanged,
     /// The program reported a new working directory; read it with `cwd`.
@@ -106,6 +115,8 @@ impl TerminalConfig {
 pub struct TerminalState {
     /// ideae patch: Ctrl+clicked URLs go to the app as [`TerminalEvent::OpenUrl`].
     pub urls_to_app: bool,
+    /// ideae patch (link-menu): the right press went to a link's menu, its release is no program's either.
+    right_taken: bool,
     handle: Option<Box<dyn FrameHandle>>,
     closed: bool,
     frame: Arc<TerminalFrame>,
@@ -164,6 +175,7 @@ impl TerminalState {
             bell_count: 0,
             // ideae patch (links)
             urls_to_app: false,
+            right_taken: false,
             clipboard_sequence: 0,
             notification_sequence: 0,
             at_prompt: false,
@@ -953,21 +965,21 @@ impl TerminalState {
         active: bool,
         cx: &mut Context<Self>,
     ) {
-        let found = active
-            .then(|| {
-                let geometry = self.geometry?;
-                if !geometry.bounds.contains(&position) {
-                    return None;
-                }
-                let cell = geometry.cell_at(position);
-                let row = self.frame.rows.get(usize::from(cell.row))?;
-                links::at(row, cell.column).map(|link| (cell.row, link))
-            })
-            .flatten();
+        let found = active.then(|| self.link_at(position)).flatten();
         if found != self.hovered_link {
             self.hovered_link = found;
             cx.notify();
         }
+    }
+
+    fn link_at(&self, position: Point<Pixels>) -> Option<(u16, Link)> {
+        let geometry = self.geometry?;
+        if !geometry.bounds.contains(&position) {
+            return None;
+        }
+        let cell = geometry.cell_at(position);
+        let row = self.frame.rows.get(usize::from(cell.row))?;
+        links::at(row, cell.column).map(|link| (cell.row, link))
     }
 
     fn reports_mouse(&self, modifiers: Modifiers) -> bool {
@@ -1005,6 +1017,17 @@ impl TerminalState {
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.focus, cx);
+        // ideae patch (link-menu): a name that only may be a symbol is left to the program.
+        if event.button == MouseButton::Right {
+            self.right_taken = false;
+            let link = self.link_at(event.position).filter(|_| self.urls_to_app);
+            if let Some((_, link)) = link.filter(|(_, link)| !links::is_symbol(&link.url)) {
+                self.right_taken = true;
+                cx.emit(TerminalEvent::LinkMenu { url: link.url.into(), position: event.position });
+                cx.stop_propagation();
+                return;
+            }
+        }
         if self.leaves_right_click(event.button, event.modifiers, window) {
             return;
         }
@@ -1097,6 +1120,9 @@ impl TerminalState {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if event.button == MouseButton::Right && std::mem::take(&mut self.right_taken) {
+            return;
+        }
         if self.leaves_right_click(event.button, event.modifiers, window) {
             return;
         }

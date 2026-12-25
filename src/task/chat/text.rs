@@ -8,6 +8,7 @@ use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::text::{TextView, TextViewStyle};
 
 use crate::acp::thread::Prompt;
+use crate::task::link_menu::Linked;
 
 /// A link to a file of the task: `ideae-file:src/a%20b.rs:12`.
 const FILE: &str = "ideae-file:";
@@ -229,8 +230,13 @@ impl ChatView {
     /// line; an address as the task's links do.
     fn link_opener(&self) -> impl Fn(&SharedString, &ClickEvent, &mut Window, &mut App) + 'static {
         let task = self.task.clone();
-        move |url, _, window, cx| {
+        move |url, event, window, cx| {
             let url = url.to_string();
+            if event.is_right_click() {
+                let linked = file_of(&url).map_or_else(|| Linked::Url(url.clone()), |target| Linked::Path { target, cwd: None });
+                let _ = task.update(cx, |t, cx| t.link_menu(linked, event.position(), window, cx));
+                return;
+            }
             let _ = task.update(cx, |t, cx| match file_of(&url) {
                 Some(file) => t.open_named(&file, window, cx),
                 None => t.open_link(&url, window, cx),

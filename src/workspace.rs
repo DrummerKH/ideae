@@ -102,6 +102,7 @@ pub struct Workspace {
     pub(crate) taps: Rc<std::cell::RefCell<crate::everywhere::Taps>>,
     pub sysmon: Entity<crate::sysmon::SysMon>,
     /// How far down the window's buttons were last placed (macOS): Air's title bar is higher.
+    #[cfg(target_os = "macos")]
     pub(crate) window_buttons_y: Option<f32>,
     saves: persist::Saves,
     /// Tasks open in the last run and not loaded yet, the next one last.

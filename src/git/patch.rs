@@ -15,6 +15,8 @@ pub const DIFF_ARGS: &[&str] = &[
     "--submodule=short",
 ];
 
+pub(super) const IGNORE_WHITESPACE_ARGS: [&str; 2] = ["--ignore-all-space", "--ignore-blank-lines"];
+
 /// Diffs to look at leave out changes of whitespace and blank lines
 /// (Settings, the diffs' "Ignore whitespace").
 pub fn ignore_whitespace() -> bool {
@@ -33,7 +35,7 @@ thread_local! {
 pub(super) fn diff_args() -> Vec<&'static str> {
     let mut args = DIFF_ARGS.to_vec();
     if ignore_whitespace() {
-        args.extend(["--ignore-all-space", "--ignore-blank-lines"]);
+        args.extend(IGNORE_WHITESPACE_ARGS);
     }
     args
 }
@@ -453,6 +455,18 @@ pub fn files(root: &Path) -> Vec<String> {
     files
 }
 
+/// The name `path` had in HEAD, where git tells it as renamed and nothing is on disk under that name.
+fn name_before(root: &Path, path: &str) -> Option<String> {
+    let renamed = git(root, &["diff", "HEAD", "--name-status", "-z", "--find-renames", "--diff-filter=R"])?;
+    let mut fields = renamed.split('\0');
+    while let (Some(_), Some(from), Some(to)) = (fields.next(), fields.next(), fields.next()) {
+        if to == path {
+            return (!root.join(from).exists()).then(|| from.to_string());
+        }
+    }
+    None
+}
+
 /// Throws away every change to `path`: back to HEAD, staged or not; a file
 /// HEAD does not have is deleted.
 pub fn discard(root: &Path, path: &str) -> Result<String, String> {
@@ -460,7 +474,11 @@ pub fn discard(root: &Path, path: &str) -> Result<String, String> {
     if in_head {
         git_said(root, &["restore", "--source=HEAD", "--staged", "--worktree", "--", path])
     } else {
-        let _ = git_said(root, &["rm", "--cached", "-q", "--ignore-unmatch", "--", path]);
+        // Renamed: what HEAD has is under the name before.
+        if let Some(before) = name_before(root, path) {
+            git_said(root, &["--literal-pathspecs", "restore", "--source=HEAD", "--staged", "--worktree", "--", &before])?;
+        }
+        let _ = git_said(root, &["rm", "--cached", "-f", "-q", "--ignore-unmatch", "--", path]);
         std::fs::remove_file(root.join(path)).map_err(|e| e.to_string())?;
         Ok(format!("deleted {path}"))
     }
@@ -474,21 +492,31 @@ pub struct FileSnapshot {
     worktree: Option<Vec<u8>>,
     /// "mode,sha" of its index entry.
     index: Option<String>,
+    /// The name it was renamed from, which a discard brings back.
+    before: Option<Box<FileSnapshot>>,
 }
 
 pub fn snapshot(root: &Path, path: &str) -> FileSnapshot {
+    let before = name_before(root, path).map(|before| Box::new(snapshot_one(root, &before)));
+    FileSnapshot { before, ..snapshot_one(root, path) }
+}
+
+fn snapshot_one(root: &Path, path: &str) -> FileSnapshot {
     let index = git(root, &["ls-files", "-s", "--", path]).and_then(|out| {
         let mut f = out.lines().next()?.split_whitespace();
         Some(format!("{},{}", f.next()?, f.next()?))
     });
-    FileSnapshot { path: path.to_string(), worktree: std::fs::read(root.join(path)).ok(), index }
+    FileSnapshot { path: path.to_string(), worktree: std::fs::read(root.join(path)).ok(), index, before: None }
 }
 
 pub fn restore(root: &Path, snap: &FileSnapshot) -> Result<String, String> {
+    if let Some(before) = &snap.before {
+        restore(root, before)?;
+    }
     let path = &snap.path;
     match &snap.index {
         Some(entry) => git_said(root, &["update-index", "--add", "--cacheinfo", &format!("{entry},{path}")])?,
-        None => git_said(root, &["rm", "--cached", "-q", "--ignore-unmatch", "--", path])?,
+        None => git_said(root, &["rm", "--cached", "-f", "-q", "--ignore-unmatch", "--", path])?,
     };
     let file = root.join(path);
     match &snap.worktree {

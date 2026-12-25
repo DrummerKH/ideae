@@ -36,23 +36,64 @@ pub fn recent_messages(root: &Path, n: usize) -> Vec<String> {
 }
 
 pub fn stage(root: &Path, paths: &[String]) -> Result<String, String> {
-    let mut args = vec!["add", "--"];
+    let mut args = vec!["--literal-pathspecs", "add", "--"];
     args.extend(paths.iter().map(String::as_str));
     git_said(root, &args)
 }
 
 pub fn unstage(root: &Path, paths: &[String]) -> Result<String, String> {
-    let mut args = vec!["restore", "--staged", "--"];
+    // A renamed file with the name it had, else that stays staged as deleted.
+    let renamed = git(root, &["diff", "--cached", "--name-status", "-z", "--find-renames", "--diff-filter=R"]).unwrap_or_default();
+    let mut fields = renamed.split('\0');
+    let mut before = Vec::new();
+    while let (Some(_), Some(from), Some(to)) = (fields.next(), fields.next(), fields.next()) {
+        if paths.iter().any(|path| path == to) {
+            before.push(from);
+        }
+    }
+    // Not `restore --staged`: before the first commit it has no HEAD to restore from.
+    let mut args = vec!["--literal-pathspecs", "reset", "-q", "--"];
     args.extend(paths.iter().map(String::as_str));
+    args.extend(before);
     git_said(root, &args)
 }
 
+/// Of `paths`, those with something not staged, and whether each is in conflict. Git is asked, not the window: a name
+/// neither in the index nor on disk (a deletion staged already) fails `add`, and with it every other.
+fn not_staged(root: &Path, paths: &[String]) -> Result<Vec<(String, bool)>, String> {
+    let status = git(root, &["status", "--porcelain", "-z", "--no-renames", "--untracked-files=all"]).ok_or("git did not tell what changed")?;
+    let paths: std::collections::HashSet<&str> = paths.iter().map(String::as_str).collect();
+    let found = status.split('\0').filter_map(|entry| Some((entry.get(..2)?, entry.get(3..)?))).filter(|(xy, path)| !xy.ends_with(' ') && paths.contains(path));
+    Ok(found.map(|(xy, path)| (path.to_string(), xy.contains('U') || matches!(xy, "AA" | "DD"))).collect())
+}
+
+/// Stages what of `paths` is not staged yet.
+pub fn stage_rest(root: &Path, paths: &[String]) -> Result<String, String> {
+    let rest: Vec<String> = not_staged(root, paths)?.into_iter().map(|(path, _)| path).collect();
+    if rest.is_empty() { Ok(String::new()) } else { stage(root, &rest) }
+}
+
+/// Of the files ticked whole, those changed since are staged again: what is committed is the file as it is now. Not
+/// one that came into conflict meanwhile: staged, it would count as resolved.
+pub fn stage_ticked(root: &Path, ticked: &[String]) -> Result<(), String> {
+    if ticked.is_empty() {
+        return Ok(());
+    }
+    let again: Vec<String> = not_staged(root, ticked)?.into_iter().filter(|(_, conflict)| !conflict).map(|(path, _)| path).collect();
+    if again.is_empty() { Ok(()) } else { stage(root, &again).map(|_| ()) }
+}
+
 /// Commits what is staged; with nothing staged, everything (`git add -A`
-/// first). Asked of git here: what the window last read may be from before
+/// first) if that is what was asked for (`all`), and not in place of files
+/// chosen that have no change left. Asked of git here: what the window last read may be from before
 /// a change was staged.
-pub fn commit(root: &Path, message: &str, amend: bool) -> Result<String, String> {
+pub fn commit(root: &Path, message: &str, amend: bool, all: bool) -> Result<String, String> {
     if git(root, &["diff", "--cached", "--name-only"]).is_some_and(|staged| staged.trim().is_empty()) {
-        git_said(root, &["add", "-A"])?;
+        if all {
+            git_said(root, &["add", "-A"])?;
+        } else if !amend {
+            return Err("nothing chosen for the commit has a change left".into());
+        }
     }
     if amend {
         git_said(root, &["commit", "--amend", "-m", message])

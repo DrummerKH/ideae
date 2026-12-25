@@ -529,7 +529,7 @@ impl Render for Connect {
                                     .flex()
                                     .justify_center()
                                     .cursor_pointer()
-                                    .child(spaces::agent_chip(&shown, self.color, cx.theme().border, muted))
+                                    .child(spaces::agent_chip(&shown, self.color, muted).border_1().border_color(cx.theme().border))
                                     .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Click for another color").build(window, cx))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.color = (this.color + 1) % (spaces::COLORS.len() as u8 + 1);

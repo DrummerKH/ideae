@@ -288,9 +288,12 @@ list to its project's **Paused** line, folded under the project's tasks with
 the one last worked in first, and a click there starts it again, its agent
 going on with its conversation, back in its place in the list (the main
 checkout's Pause takes it out of the list, as before). A variant, a task
-back from deferred, one an agent's worktree or a task its agent started is
-under, one an agent started and one whose question answered unread stay in
-the list. The list keeps the order tasks were made in, or dragged to; a star
+back from deferred, one an agent's worktree is under and one whose question
+answered unread stay in the list. A task and those its agent started stay
+together: they go under the Paused line, the started ones under it there too,
+only when all of them would, placed by the one last worked in. One started
+by the main checkout's agent or a variant's goes there on its own, as those
+two never do. The list keeps the order tasks were made in, or dragged to; a star
 does not move one up, it marks it ★ and lists it under Starred too. The fold
 button over the list folds the projects where nothing is at work (an agent
 working or asking, a task being made, the one in view) and closes the Paused
@@ -878,8 +881,9 @@ requests to start from. While presenting, a request as it went is not shown.
 ## Plans and their steps
 
 An agent that keeps a plan shows it over its tab: "Plan 3/7" and the step in
-hand, all of it in the tooltip, and whole in the side's **Plan** panel
-(Alt+8); its row in the sidebar says "3/7 steps". The plan is taken from
+hand, all of it in the tooltip and, on a click, under the line, and whole in
+the side's **Plan** panel (Alt+8), the same for an agent in a terminal and in a
+chat; its row in the sidebar says "3/7 steps". The plan is taken from
 whatever its agent keeps it with: ideae's own `update_plan` tool, which every
 agent ideae starts is offered through its MCP server and told to keep a plan
 of more than a couple of steps with (Claude Code has no todo list of its own
@@ -943,6 +947,15 @@ itself closes when the next one starts.
 
 - Changes with stage, unstage and discard, single hunks reverted or staged;
   commit, push, a pull request (`gh`), the branch against its base.
+- Each changed file is in the Changes panel once, with a box before it (Space on
+  the keyboard's row): ticked, it goes into the commit; a dash, only a part of it
+  does, which its tooltip counts, and Take whole over the message takes the rest.
+  A folder, a heading and the panel's title have one for all under them. With
+  none ticked, Commit takes everything. The boxes are git's index: what an agent
+  or a terminal stages is ticked here. A file ticked here goes as it is when the
+  commit is made, changed since or not; one staged elsewhere and changed since
+  has a dash. The panel's ⋯ (or Settings) has staged and not staged as two lists
+  instead, a file staged in part in both, marked ◐, each with its own lines.
 - Review comments on lines of the diff go to the agent together (Send to
   agent) and stay, marked sent. When its turn ends each is looked for in its
   file: its code gone or changed, it says "changed: look again"; still there
@@ -1017,7 +1030,11 @@ itself closes when the next one starts.
 
 Terminals are built on libghostty-vt; Ctrl+click on paths, `file:line`, class
 and function names opens them in the editor; a folder written as one
-(`dir/`, `~/x`, `./x`, `/x/y`) opens in the system's file manager. A
+(`dir/`, `~/x`, `./x`, `/x/y`) opens in the system's file manager. A right
+click on a path or an address, there, in a chat or in a Markdown preview, has a
+menu of where to open it: here, in an editor installed, in the file manager or
+the system's app, or its path copied; elsewhere in a terminal a right click is
+the program's, as before. A
 `file://` link a program prints (Claude Code's, as a hyperlink) opens its
 file in the editor too, at the line it names (`#L12`, `:12`). They live in a
 daemon, so the agents keep running when the window restarts.
@@ -1203,8 +1220,8 @@ whose it is.
   there, and closes from the left pane's row) and the head
   of the tab in front: the agent's (its mark, the task's name as the list has
   it, what it does, how full its context is; once it has ended, that and
-  Restart), a question's, a file's (its whole path, Open in, its language
-  server), an image's. A terminal, a file and an image are on a plate of
+  Restart), a question's, a file's (its whole path, Open in: an editor
+  installed here, the file manager, the system's app; its language server), an image's. A terminal, a file and an image are on a plate of
   their own under the card.
 - Text (Settings → General): the interface text, 10 to 28 points, the whole
   window drawn to it as a page zoomed (Ctrl+Alt+= and Ctrl+Alt+- step it,

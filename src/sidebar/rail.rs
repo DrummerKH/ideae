@@ -183,7 +183,8 @@ impl Workspace {
             let tasks: Vec<usize> = if folded {
                 Vec::new()
             } else {
-                tasks.into_iter().filter(|&ti| paused_open || !self.waits_paused(pi, ti) || self.active.as_deref() == Some(project.tasks[ti].path.as_path())).collect()
+                let waiting = self.under_paused(pi);
+                tasks.into_iter().filter(|ti| paused_open || !waiting.contains(ti) || self.active.as_deref() == Some(project.tasks[*ti].path.as_path())).collect()
             };
             let running = project.tasks.iter().filter(|t| t.live.view.as_ref().is_some_and(|v| v.read(cx).runs_own_agent())).count();
             // A name is cut where the rail ends, not after so many letters. Under the pointer the project's
@@ -617,6 +618,7 @@ impl Workspace {
                 (
                     v_flex()
                         .id(SharedString::from(format!("rail-{section}-{}", path.display())))
+                        .test_support()
                         .w_full()
                         .px_2()
                         .map(|row| match density {

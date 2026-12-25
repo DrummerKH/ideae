@@ -24,7 +24,7 @@ fn status_tells_the_branch_the_states_and_the_untracked() {
     assert_eq!(state("to here.rs"), Some((true, false)));
     assert_eq!(state("both.rs"), Some((true, true)));
     assert_eq!(state("notes/todo.md"), Some((false, true)));
-    assert_eq!((status.states.len(), status.untracked.as_slice()), (6, ["notes/todo.md".to_string()].as_slice()));
+    assert_eq!((status.states.len(), status.untracked.as_slice()), (7, ["notes/todo.md".to_string()].as_slice())); // A rename has two: the name before is staged as deleted.
     let change = |path: &str| status.states.get(path).map(|s| s.change);
     assert_eq!(
         ["src/a b.rs", "new.rs", "to here.rs", "both.rs", "notes/todo.md", "gone.rs"].map(change),
@@ -184,5 +184,84 @@ fn a_refresh_reads_the_worktree_as_git_shows_it() {
     assert_eq!(refresh(&task, None, false, &mut known).info.base.as_deref(), Some("origin/main"));
     sh(&root, "git push -q origin HEAD~1:refs/heads/later; git fetch -q");
     assert_eq!(refresh(&task, None, false, &mut known).info.base.as_deref(), Some("origin/later"), "found once fetched");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn a_file_staged_in_part_has_the_lines_of_each_part() {
+    let base = crate::testing::fresh("partly-staged");
+    crate::testing::new_repo(&base, "");
+    let repo = base.join("repo");
+    sh(&repo, "seq 1 9 > both.txt; seq 1 20 > old.txt; seq 1 3 > whole.txt; seq 1 3 > 'имя \"q\".txt'; git add -A; git commit -qm files
+            echo a >> both.txt; echo a >> whole.txt; echo a >> 'имя \"q\".txt'; git mv old.txt new.txt; echo a >> new.txt; git add -A
+            sed -i.bak -e '$d' both.txt; rm both.txt.bak; printf 'b\\nc\\n' >> both.txt; echo b >> new.txt; echo b >> 'имя \"q\".txt'");
+    let lines = |added, removed| Lines { added, removed };
+    let mut known = Known::default();
+    let mut partly = || refresh(&repo, None, false, &mut known).patches.unwrap().partly;
+    let found = partly();
+    assert_eq!(found.get("both.txt"), Some(&Partly { staged: lines(1, 0), unstaged: lines(2, 1) }));
+    assert_eq!(found.get("new.txt"), Some(&Partly { staged: lines(1, 0), unstaged: lines(1, 0) }), "renamed: not all of it as new");
+    assert_eq!(found.get("имя \"q\".txt"), Some(&Partly { staged: lines(1, 0), unstaged: lines(1, 0) }));
+    assert_eq!(found.len(), 3, "a file staged whole is in one list");
+    sh(&repo, "git add -A");
+    assert!(partly().is_empty());
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn a_renamed_file_and_one_before_the_first_commit_are_unstaged_whole() {
+    let base = crate::testing::fresh("unstage");
+    crate::testing::new_repo(&base, "echo a > a.txt; git add .");
+    let repo = base.join("repo");
+    unstage(&repo, &["a.txt".to_string()]).unwrap();
+    assert_eq!(git(&repo, &["status", "--porcelain"]).unwrap(), "?? a.txt\n");
+    sh(&repo, "seq 1 20 > old.txt; echo > '[a].txt'; git add .; git commit -qm base; git mv old.txt new.txt; echo x >> a.txt; echo x >> '[a].txt'");
+    stage(&repo, &["[a].txt".to_string()]).unwrap();
+    assert_eq!(git(&repo, &["diff", "--name-only"]).unwrap(), "a.txt\n", "a name, not a pattern");
+    unstage(&repo, &["new.txt".to_string(), "[a].txt".to_string()]).unwrap();
+    assert_eq!(git(&repo, &["diff", "--cached", "--name-only"]).unwrap(), "", "the old name is not left staged as deleted");
+    // Gone after it was ticked, and gone and staged so already.
+    stage(&repo, &["a.txt".to_string()]).unwrap();
+    sh(&repo, "rm a.txt '[a].txt'; git add -- '[a].txt'");
+    stage_ticked(&repo, &["a.txt".to_string(), "[a].txt".to_string()]).unwrap();
+    assert_eq!(git(&repo, &["diff", "--cached", "--name-status", "--", "a.txt"]).unwrap(), "D\ta.txt\n");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn what_is_ticked_is_staged_past_deletions_renames_and_conflicts() {
+    let base = crate::testing::fresh("tick-rest");
+    crate::testing::new_repo(&base, "echo g > gone.txt; echo b > bar.txt; echo c > c.txt; seq 1 20 > old.txt; git add .; git commit -qm base");
+    let repo = base.join("repo");
+    let paths = |names: &[&str]| names.iter().map(|name| name.to_string()).collect::<Vec<_>>();
+    let status = || git(&repo, &["status", "--porcelain"]).unwrap();
+    // A deletion staged already does not keep the others out.
+    sh(&repo, "git rm -q gone.txt; echo b >> bar.txt; echo n > n.txt");
+    stage_rest(&repo, &paths(&["bar.txt", "gone.txt", "n.txt"])).unwrap();
+    assert_eq!(status(), "M  bar.txt\nD  gone.txt\nA  n.txt\n");
+    // Chosen, and with no change left: nothing else goes in its place.
+    sh(&repo, "git reset -q --hard; echo b >> bar.txt; git add bar.txt; git show HEAD:bar.txt > bar.txt; echo secret > secret.txt");
+    stage_ticked(&repo, &paths(&["bar.txt"])).unwrap();
+    assert!(commit(&repo, "bar", false, false).is_err() && status() == "?? secret.txt\n");
+
+    // A rename rewritten since: two files to the diff, and the old one is a staged deletion.
+    sh(&repo, "rm secret.txt; git mv old.txt new.txt; seq 50 90 > new.txt");
+    let old = refresh(&repo, None, false, &mut Known::default()).states["old.txt"];
+    assert_eq!((old.staged, old.unstaged, old.change), (true, false, Change::Deleted));
+    // One only renamed is discarded back to the name it had, and Undo renames it again.
+    sh(&repo, "git reset -q --hard; git mv old.txt new.txt; echo x >> new.txt");
+    let kept = snapshot(&repo, "new.txt");
+    discard(&repo, "new.txt").unwrap();
+    assert!(status().is_empty() && repo.join("old.txt").exists());
+    restore(&repo, &kept).unwrap();
+    assert_eq!(status(), "RM old.txt -> new.txt\n");
+    assert!(!repo.join("old.txt").exists());
+
+    // Come into conflict after it was ticked: committing does not call it resolved, ticking it does.
+    sh(&repo, "git reset -q --hard; git checkout -q -b other; echo other > c.txt; git commit -qam other; git checkout -q main; echo mine > c.txt; git commit -qam mine; git merge -q other >/dev/null || true");
+    stage_ticked(&repo, &paths(&["c.txt"])).unwrap();
+    assert_eq!(status(), "UU c.txt\n");
+    stage_rest(&repo, &paths(&["c.txt"])).unwrap();
+    assert_eq!(status(), "M  c.txt\n");
     let _ = std::fs::remove_dir_all(&base);
 }

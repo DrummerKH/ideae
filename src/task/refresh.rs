@@ -114,6 +114,7 @@ impl TaskView {
             let Ok(light) = this.read_with(cx, |this, _| !this.visible) else { break };
             // A review's diff since it was read to, in view: when HEAD, its base or the mark moved.
             let Ok((review, asked)) = this.update(cx, |this, _| (this.review && !light, this.review && !light && std::mem::take(&mut this.diffs.since_asked))) else { break };
+            let Ok(ticks) = this.read_with(cx, |this, _| this.job.ticks) else { break };
             let was_at = since_at.clone();
             // A remote project's main thread: when its team's file there was last changed.
             let Ok(team_file) = this.read_with(cx, |this, _| (this.main_thread && crate::hosts::is_remote(&this.root)).then(|| this.root.join(crate::services::FILE))) else { break };
@@ -136,7 +137,7 @@ impl TaskView {
                     watching.lock().unwrap().sync(std::mem::take(&mut read.watch));
                     // None of them when the patches are those of the refresh before.
                     let (patch, branch, shared, staged) = match read.patches.take() {
-                        Some(git::Patches { working, branch, staged }) => {
+                        Some(git::Patches { working, branch, staged, partly }) => {
                             // Nothing committed on the branch yet: one patch, parsed
                             // once and kept once (`shared`).
                             let same = branch == working;
@@ -149,7 +150,7 @@ impl TaskView {
                                 _ => (parse_patch(branch, &mut seen.1, &root), false),
                             };
                             let staged: HashSet<u64> = git::hunks(&staged).iter().map(|hunk| changes::staged_key(&hunk.path, &hunk.changes)).collect();
-                            (patch, branch, shared, Some(staged))
+                            (patch, branch, shared, Some((staged, partly)))
                         }
                         None => (None, None, false, None),
                     };
@@ -202,6 +203,10 @@ impl TaskView {
                     }
                     cx.notify();
                 }
+                // Read before a box was ticked or while git staged it: the next refresh, asked for then, tells.
+                if this.job.ticks == ticks {
+                    this.ticks_read(cx);
+                }
                 if this.job.stashes != stashes {
                     this.job.stashes = stashes;
                     cx.notify();
@@ -220,6 +225,11 @@ impl TaskView {
                         }
                     });
                     cx.emit(TaskEvent::Changed);
+                    cx.notify();
+                }
+                let (staged, partly) = staged.unzip();
+                if let Some(partly) = partly.filter(|partly| this.diffs.partly != *partly) {
+                    this.diffs.partly = partly;
                     cx.notify();
                 }
                 if let Some(staged) = staged.filter(|staged| this.changes.read(cx).staged.as_ref() != staged) {
@@ -283,6 +293,7 @@ impl TaskView {
                 kind: kind_of(f),
             })
             .collect();
+        self.diffs.renamed = files.iter().filter_map(|f| Some((f.path().to_string(), f.original_path().filter(|was| *was != f.path() && f.status() == DiffFileStatus::Renamed)?.to_string()))).collect();
         // A file that is no longer changed is no longer viewed either.
         let changed: HashSet<SharedString> = self.diffs.files.iter().map(|f| f.path.clone()).collect();
         self.seen.viewed.retain(|path, _| changed.contains(path.as_str()));
@@ -736,6 +747,10 @@ impl TaskView {
 #[derive(Default)]
 pub(super) struct Diffs {
     pub(super) files: Vec<ChangedFile>,
+    /// The names those renamed had: a file and its old name are one row, ticked together.
+    pub(super) renamed: HashMap<String, String>,
+    /// Those of them staged in part, which are in both of the panel's lists: the lines of each part.
+    pub(super) partly: HashMap<String, git::Partly>,
     /// The diffs against HEAD and the base; the Changes tab shows one of the scopes.
     pub(super) uncommitted: ScopeDiff,
     pub(super) branch: ScopeDiff,

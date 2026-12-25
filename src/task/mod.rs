@@ -125,6 +125,7 @@ mod replace;
 mod annotate;
 mod bookmarks;
 mod kept;
+mod link_menu;
 mod repeats;
 mod insights;
 pub use insights::InsightsView;
@@ -135,6 +136,7 @@ pub use repeats::{MINE_SAID, Offer, RuleOf, RuleTarget, SKILL_BYTES, SKILLS_READ
 pub use kept::{FrontRow, KeptState, child_key};
 mod change_popup;
 mod file_tree;
+pub(crate) use file_tree::system_items;
 mod strip;
 mod side_tabs;
 mod tell;
@@ -168,7 +170,7 @@ pub use bookmarks::{NextBookmark, PrevBookmark, ShowBookmarks, ToggleBookmark};
 use change_tree::*;
 use pr::*;
 pub use auto::AutoAsk;
-pub use agent_tab::{AgentState, Asked, Question, Who};
+pub use agent_tab::{AgentState, Asked, Question, UsualAgents, Who};
 
 // ---------------------------------------------------------------- task
 
@@ -239,6 +241,18 @@ impl Render for BinaryView {
                     .child(Button::new("reveal").small().outline().label("Reveal in file manager").on_click(move |_, _, cx| file_tree::reveal(reveal.clone(), false, cx))),
             )
     }
+}
+
+/// `path[:line]` as printed: the path, and its line, 1 where none is told.
+fn split_line(target: &str) -> (&str, u32) {
+    match target.rsplit_once(':') {
+        Some((path, line)) if line.parse::<u32>().is_ok() => (path, line.parse::<u32>().unwrap_or(1)),
+        _ => (target, 1),
+    }
+}
+
+fn needle_of(path: &str) -> String {
+    path.trim_start_matches("./").trim_end_matches('/').to_string()
 }
 
 /// A path in the task as git and the saved state key it: relative to the
@@ -454,6 +468,9 @@ pub type Then = Box<dyn FnOnce(&mut TaskView, &mut Window, &mut Context<TaskView
 
 pub struct TaskView {
     _whitespace: gpui_kit::Subscription,
+    link_menu: Option<link_menu::LinkMenu>,
+    /// What had the keyboard before a link's menu took it.
+    link_menu_before: Option<FocusHandle>,
     /// The project's own checkout, not a worktree of a task.
     pub main_thread: bool,
     /// A chat, of no project (workspace/chats.rs): no git of its own to
@@ -626,6 +643,9 @@ pub struct TaskView {
     /// What the task is called in the list, told by the workspace as it draws the task: the agent's head says
     /// that, not what the agent's terminal calls itself.
     pub list_title: std::cell::RefCell<SharedString>,
+    /// The profiles its agents' heads are told against, told with `list_title`: the project's usual one and the
+    /// task's own (which may not run while a question does). Another one is named in the head.
+    pub usual_agents: std::cell::RefCell<UsualAgents>,
     /// A query its agent asks to have run, waiting for the user (`db_ask.rs`).
     db_ask: Option<DbAsk>,
     /// The queries it runs for its agents, each stopped where it is by its flag (the task ends), and whether it is
@@ -771,6 +791,8 @@ impl TaskView {
 
         let mut this = Self {
             _whitespace: whitespace,
+            link_menu: None,
+            link_menu_before: None,
             #[cfg(unix)]
             _reached: reached,
             cdp_reached: false,
@@ -867,6 +889,7 @@ impl TaskView {
             commit_input,
             context_fill: 0.,
             list_title: Default::default(),
+            usual_agents: Default::default(),
             db_ask: None,
             db_stops: Vec::new(),
             db_unlock: None,
@@ -1197,21 +1220,40 @@ impl TaskView {
     /// A file an agent named, `path[:line]` as on the task's machine; said
     /// when there is none.
     pub(crate) fn open_named(&mut self, target: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let target = match target.starts_with('/') {
+        let target = self.named_target(target);
+        self.open_path(&target, None, true, window, cx);
+    }
+
+    /// `target` with a whole path of the task's machine keyed as one of it.
+    fn named_target(&self, target: &str) -> String {
+        match target.starts_with('/') {
             true => crate::hostfs::rekey(&self.root, PathBuf::from(target)).to_string_lossy().into_owned(),
             false => target.to_string(),
-        };
-        self.open_path(&target, None, true, window, cx);
+        }
     }
 
     fn open_path(&mut self, target: &str, cwd: Option<PathBuf>, tell: bool, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(symbol) = target.strip_prefix("symbol:") {
             return self.open_symbol(symbol, window, cx);
         }
-        let (path, line) = match target.rsplit_once(':') {
-            Some((path, line)) if line.parse::<u32>().is_ok() => (path, line.parse::<u32>().unwrap_or(1)),
-            _ => (target, 1),
-        };
+        let (path, line) = split_line(target);
+        let needle = needle_of(path);
+        let found = self.find_path(target, cwd, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let found = found.await;
+            let _ = this.update_in(cx, |this, window, cx| match found {
+                Some((folder, true)) => file_tree::reveal(folder, true, cx),
+                Some((file, false)) => this.open_file(file, line.saturating_sub(1), window, cx),
+                None if tell => window.push_notification(Notification::info(needle).title("No such file in this task"), cx),
+                None => {}
+            });
+        })
+        .detach();
+    }
+
+    /// Where `path[:line]`, as printed, is, and whether it is a folder: looked for off the UI thread.
+    fn find_path(&self, target: &str, cwd: Option<PathBuf>, cx: &mut Context<Self>) -> Task<Option<(PathBuf, bool)>> {
+        let (path, _) = split_line(target);
         let path = path.strip_prefix("~/").map_or_else(
             || PathBuf::from(path),
             |rest| std::env::home_dir().unwrap_or_default().join(rest),
@@ -1223,36 +1265,26 @@ impl TaskView {
         };
         // Agents and compilers often print a bare name ("Providers.kt:554")
         // or a partial path: the end of a project file's path, if none is there.
-        let needle = path.to_string_lossy().trim_start_matches("./").trim_end_matches('/').to_string();
+        let needle = needle_of(&path.to_string_lossy());
         let suffix = format!("/{needle}");
         let in_tree = self.files_tree.tree_files.iter().filter(|f| **f == needle || f.ends_with(&suffix)).min_by_key(|f| f.len()).map(|f| self.root.join(f));
         // A folder opens in the system's file manager, a remote task's is not here to show.
         let local = !crate::hosts::is_remote(&self.root);
-        cx.spawn_in(window, async move |this, cx| {
-            let found = cx
-                .background_spawn(async move {
-                    candidates.into_iter().find_map(|p| {
-                        let folder = if local {
-                            let meta = std::fs::metadata(&p).ok()?;
-                            (meta.is_dir() || meta.is_file()).then_some(meta.is_dir())?
-                        } else {
-                            // A path of here in a remote task's output is not one of its files.
-                            let stat = crate::hosts::is_remote(&p).then(|| crate::hostfs::stat(&p).ok()).flatten()?;
-                            // A link may be to a folder: not opened as a file.
-                            stat.file.then_some(false)?
-                        };
-                        Some((p, folder))
-                    })
-                })
-                .await;
-            let _ = this.update_in(cx, |this, window, cx| match found.or(in_tree.map(|p| (p, false))) {
-                Some((folder, true)) => file_tree::reveal(folder, true, cx),
-                Some((file, false)) => this.open_file(file, line.saturating_sub(1), window, cx),
-                None if tell => window.push_notification(Notification::info(needle).title("No such file in this task"), cx),
-                None => {}
+        cx.background_spawn(async move {
+            let found = candidates.into_iter().find_map(|p| {
+                let folder = if local {
+                    let meta = std::fs::metadata(&p).ok()?;
+                    (meta.is_dir() || meta.is_file()).then_some(meta.is_dir())?
+                } else {
+                    // A path of here in a remote task's output is not one of its files.
+                    let stat = crate::hosts::is_remote(&p).then(|| crate::hostfs::stat(&p).ok()).flatten()?;
+                    // A link may be to a folder: not opened as a file.
+                    stat.file.then_some(false)?
+                };
+                Some((p, folder))
             });
+            found.or(in_tree.map(|p| (p, false)))
         })
-        .detach();
     }
 
     /// `Class.member` or `Class` from terminal output: a file of that name, or
@@ -1807,6 +1839,11 @@ impl TaskView {
                 }
                 return;
             }
+            "space" if len > 0 && self.keyed == RightPane::Changes && !self.two_lists() => {
+                let path = self.diffs.files[self.side_selected.min(len - 1)].path.to_string();
+                let stage = self.tick_of(&path) != Tick::Whole;
+                self.tick(vec![path], stage, window, cx);
+            }
             "f4" if len > 0 && self.keyed == RightPane::Changes => {
                 let file = &self.diffs.files[self.side_selected.min(len - 1)];
                 if !matches!(file.status, DiffFileStatus::Deleted) {
@@ -1932,6 +1969,7 @@ impl Render for TaskView {
             .on_action(cx.listener(|this, _: &CopyReference, _, cx| this.copy_reference(cx)))
             .on_action(cx.listener(|this, _: &CopyFilePath, _, cx| this.copy_file_path(cx)))
             .on_action(cx.listener(|this, _: &ShowFileInFiles, _, cx| this.show_file_in_files(cx)))
+            .on_action(cx.listener(|this, _: &RevealFile, _, cx| this.reveal_file(cx)))
             .on_action(cx.listener(|this, _: &ShowBranches, window, cx| this.branches_dialog(window, cx)))
             .on_action(cx.listener(|this, _: &CompareFileWith, window, cx| this.compare_open_file(window, cx)))
             .map(|view| {
@@ -1993,6 +2031,7 @@ impl Render for TaskView {
                         .child(div().relative().flex_1().min_w_0().h_full().child(body).children(over).children(self.render_peek(cx)))
                         .child(self.render_strip(cx)),
                 )
+                .children(self.render_link_menu())
             })
             .into_any_element()
     }
@@ -2068,6 +2107,10 @@ mod typed_tests;
 #[cfg(all(test, unix))]
 #[path = "tests/viewed.rs"]
 mod viewed_tests;
+
+#[cfg(all(test, unix))]
+#[path = "tests/ticks.rs"]
+mod ticks_tests;
 
 #[cfg(test)]
 #[path = "tests/slashed.rs"]
