@@ -113,6 +113,7 @@ mod sql_schema;
 pub(crate) use preview::{ink, rasterize as rasterize_svg};
 mod changes;
 mod by_commit;
+mod versions;
 mod session;
 mod change_tree;
 mod services;
@@ -1434,6 +1435,7 @@ impl TaskView {
         let mut diffs = vec![self.changes.read(cx).diff.clone(), self.history.read(cx).diff.clone()];
         diffs.extend(self.tabs.iter().filter_map(|tab| match &tab.kind {
             TabKind::Diff(view) => Some(view.read(cx).diff.clone()),
+            TabKind::Versions(view) => Some(view.read(cx).diff.clone()),
             _ => None,
         }));
         for diff in diffs {
@@ -1971,6 +1973,7 @@ impl Render for TaskView {
             .on_action(cx.listener(|this, _: &ShowFileInFiles, _, cx| this.show_file_in_files(cx)))
             .on_action(cx.listener(|this, _: &RevealFile, _, cx| this.reveal_file(cx)))
             .on_action(cx.listener(|this, _: &ShowBranches, window, cx| this.branches_dialog(window, cx)))
+            .on_action(cx.listener(|this, _: &ShowFileHistory, window, cx| this.open_file_history(window, cx)))
             .on_action(cx.listener(|this, _: &CompareFileWith, window, cx| this.compare_open_file(window, cx)))
             .map(|view| {
                 // Air: what is told of the branch above its card.
@@ -2119,3 +2122,7 @@ mod slashed_tests;
 #[cfg(all(test, unix))]
 #[path = "tests/switched.rs"]
 mod switched_tests;
+
+#[cfg(all(test, unix))]
+#[path = "tests/versions.rs"]
+mod versions_tests;

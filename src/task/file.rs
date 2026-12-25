@@ -3,7 +3,7 @@ use super::*;
 // ---------------------------------------------------------------- file
 
 actions!(ideae_git, [ShowBranches]);
-actions!(ideae_file, [SaveFile, ExpandSelection, ShrinkSelection, ToggleComment, ShowOutline, ShowUsages, SendToAgent, CompareFileWith, CopyReference, CopyFilePath, ShowFileInFiles, RevealFile]);
+actions!(ideae_file, [SaveFile, ExpandSelection, ShrinkSelection, ToggleComment, ShowOutline, ShowUsages, SendToAgent, ShowFileHistory, CompareFileWith, CopyReference, CopyFilePath, ShowFileInFiles, RevealFile]);
 actions!(ideae_edit, [DeleteLine, DuplicateLine, MoveLineUp, MoveLineDown, JoinLines, ToggleCase, NextOccurrence, GoToLine, RenameSymbol, FormatFile, Fold, Unfold, FoldAll, UnfoldAll, ParameterInfo, NextProblem, PrevProblem, QuickDocumentation, OptimizeImports]);
 actions!(ideae_task, [ToggleZoom, SendDiffToAgent, CommentOnDiff, FindInTerminal]);
 
@@ -1805,6 +1805,7 @@ impl Render for FileView {
                                 .menu_with_icon("Show in Files", icon("locate-fixed"), Box::new(ShowFileInFiles));
                             let menu = if here { menu.menu_with_icon("Reveal in file manager", icon("folder-open"), Box::new(RevealFile)) } else { menu };
                             menu.separator()
+                                .menu_with_icon("File history", icon("history"), Box::new(ShowFileHistory))
                                 .menu_with_icon("Compare with branch, tag or commit…", icon("git-compare"), Box::new(CompareFileWith))
                         }})
                         .bordered(false)

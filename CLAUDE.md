@@ -69,6 +69,7 @@ src/task/          one task, a module: what is private to it is seen by all of i
   minimap.rs       a map of the whole file beside its text: strokes read after a pause in typing, a click or drag to go
   changes.rs       the Changes tab: the diff, review notes, single changes, review by keys (J/K, N/P, V, S, R, C)
   by_commit.rs     Changes By commit: the branch's own commits since its base, one at a time, kept by hash; viewed by commit
+  versions.rs      File history: a file's versions through its renames, what is not committed first, each with its diff of that file alone, several together (Shift) or two compared (Cmd); Show commit
   change_popup.rs  a change of an open file, from its mark in the gutter: what was there, Revert, Stage
   term.rs          a terminal tab, made with its environment (make_terminal, terminal_env)
   chat.rs          an ACP agent's tab: the conversation, permission answers, the agent's choices, the prompt; read only, a subagent's transcript

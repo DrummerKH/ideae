@@ -141,6 +141,8 @@ pub static SHORTCUTS: &[Shortcut] = &[
     shortcut!("prev_bookmark", "Previous bookmark", "alt-pageup", Editor, task::PrevBookmark),
     // No keys of its own, as in JetBrains IDEs: the gutter's menu has it.
     shortcut!("annotate", "Annotate with Git Blame", "", Editor, task::ToggleBlame),
+    // No keys of its own, as in JetBrains IDEs.
+    shortcut!("file_history", "File history", "", Editor, task::ShowFileHistory),
     // VS Code's key for a Markdown preview.
     shortcut!("cycle_look", "Code, split, preview", "ctrl-shift-v", File, task::CycleLook),
     shortcut!("sql_run", "Run the SQL statement", "ctrl-enter", Sql, task::RunStatement),

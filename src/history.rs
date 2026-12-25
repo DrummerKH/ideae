@@ -60,8 +60,8 @@ pub struct HistoryView {
     /// Held: a global's observer is dropped only when the global changes next.
     _whitespace: gpui_kit::Subscription,
     root: PathBuf,
-    commits: Rc<Vec<git::Commit>>,
-    selected: Option<usize>,
+    pub(crate) commits: Rc<Vec<git::Commit>>,
+    pub(crate) selected: Option<usize>,
     /// HEAD when the list was loaded; a new commit reloads it.
     head: String,
     pub(crate) diff: Entity<DiffState>,
@@ -86,6 +86,9 @@ pub struct HistoryView {
     /// A commit shown from elsewhere that the list does not reach: put back
     /// when the list is read again while it is the one looked at.
     brought: Option<git::Commit>,
+    /// One asked for from elsewhere and not shown yet: a list read meanwhile
+    /// does not show its first in its place.
+    pub(crate) wanted: Option<String>,
     /// On: every branch, with its lanes.
     graph: Option<Graph>,
     _graph: Task<()>,
@@ -150,6 +153,7 @@ impl HistoryView {
             _load: Task::ready(()),
             _show: Task::ready(()),
             brought: None,
+            wanted: None,
             graph: None,
             _graph: Task::ready(()),
             body: None,
@@ -342,7 +346,7 @@ impl HistoryView {
         Some(input)
     }
 
-    fn show_commits(&mut self, mut commits: Vec<git::Commit>, cx: &mut Context<Self>) {
+    pub(crate) fn show_commits(&mut self, mut commits: Vec<git::Commit>, cx: &mut Context<Self>) {
         // Keep the selection on the same commit when it is still listed.
         let selected_hash = self.selected.and_then(|ix| self.commits.get(ix)).map(|c| c.hash.clone());
         // One brought from beyond the list is still the one looked at: it stays first.
@@ -353,6 +357,17 @@ impl HistoryView {
         }
         self.commits = Rc::new(commits);
         self.mark_edge();
+        if let Some(wanted) = self.wanted.clone() {
+            self.selected = None;
+            if let Some(ix) = self.commits.iter().position(|c| c.hash.starts_with(&wanted)) {
+                self.jump_to(ix, cx);
+            }
+            if self.graph.is_some() {
+                self.find_in_graph(cx);
+            }
+            cx.notify();
+            return;
+        }
         let ix = selected_hash
             .and_then(|h| self.commits.iter().position(|c| c.hash == h))
             .or((!self.commits.is_empty()).then_some(0));
@@ -377,9 +392,17 @@ impl HistoryView {
         }
         // Older than the list goes: asked of git, off the UI thread.
         let (root, hash) = (self.root.clone(), hash.to_string());
+        self.wanted = Some(hash.clone());
         self._show = cx.spawn(async move |this, cx| {
-            let Some(commit) = cx.background_spawn(async move { git::commit_info(&root, &hash) }).await else { return };
+            let commit = cx.background_spawn(async move { git::commit_info(&root, &hash) }).await;
             let _ = this.update(cx, |this, cx| {
+                this.wanted = None;
+                let Some(commit) = commit else {
+                    if this.selected.is_none() && !this.commits.is_empty() {
+                        this.select(0, cx);
+                    }
+                    return;
+                };
                 let mut commits = (*this.commits).clone();
                 this.brought = Some(commit.clone());
                 commits.insert(0, commit);
@@ -397,6 +420,7 @@ impl HistoryView {
         }
         let Some(commit) = self.commits.get(ix) else { return };
         self.selected = Some(ix);
+        self.wanted = None;
         let (root, hash) = (self.root.clone(), commit.hash.clone());
         self._show = cx.spawn(async move |this, cx| {
             let (files, lines) = cx
@@ -561,7 +585,6 @@ impl HistoryView {
         let graph = self.graph.as_ref().map(|g| (g.rows.clone(), g.lanes, g.filter.own_only));
         let found = self.graph.as_ref().and_then(|g| g.found.clone());
         let palette = palette(cx);
-        let cards = crate::style::look().cards;
         let (edge, accent) = (self.edge.filter(|_| graph.is_none()), cx.theme().primary.opacity(0.6));
         v_flex()
             .map(|list| match graph {
@@ -693,47 +716,10 @@ impl HistoryView {
                                     }
                                     // Over the first commit the branch did not make: where it left its base. Drawn over the row, which keeps its height.
                                     let edge_line = (edge == Some(ix)).then(|| div().id("history-base-edge").test_support().absolute().top_0().left_0().right_0().h(px(2.)).bg(accent));
-                                    if cards {
-                                        return div().relative().w_full().child(commit_menu(ix, commit, air_card(ix, commit, selected == Some(ix), owner, cx))).children(edge_line).into_any_element();
-                                    }
-                                    let item = ListItem::new(ix)
-                                        .selected(selected == Some(ix))
-                                        .h_12()
-                                        .px_3()
-                                        .w_full()
-                                        .child(
-                                            v_flex()
-                                                .gap_0p5()
-                                                .min_w_0()
-                                                .flex_1()
-                                                .child(
-                                                    h_flex()
-                                                        .gap_1p5()
-                                                        .min_w_0()
-                                                        // A merge has seldom anything to read: dimmer.
-                                                        .child(div().flex_1().text_sm().min_w_0().truncate().when(commit.merge, |s| s.text_color(cx.theme().muted_foreground)).child(commit.subject.clone()))
-                                                        // The branches and tags at this commit, after its subject: one, and how many more.
-                                                        .children(ref_badges(ix, commit, cx)),
-                                                )
-                                                .child(
-                                                    h_flex()
-                                                        .gap_2()
-                                                        .text_xs()
-                                                        .text_color(cx.theme().muted_foreground)
-                                                        .child(
-                                                            div()
-                                                                .font_family(cx.theme().mono_font_family.clone())
-                                                                .child(commit.short.clone()),
-                                                        )
-                                                        .child(div().flex_1().min_w_0().truncate().child(commit.author.clone()))
-                                                        .child(dated(commit)),
-                                                ),
-                                        )
-                                        .on_click(move |_, _, cx| {
-                                            let _ = owner.update(cx, |this, cx| this.select(ix, cx));
-                                        })
-                                        .into_any_element();
-                                    div().relative().w_full().child(commit_menu(ix, commit, item)).children(edge_line).into_any_element()
+                                    let row = commit_row(ix, commit, selected == Some(ix), move |_, cx| {
+                                        let _ = owner.update(cx, |this, cx| this.select(ix, cx));
+                                    }, cx);
+                                    div().relative().w_full().child(commit_menu(ix, commit, row)).children(edge_line).into_any_element()
                                 })
                                 .collect()
                         })
@@ -1079,9 +1065,51 @@ fn graph_row(
         .into_any_element()
 }
 
+/// A commit in a list, as the window's style has it: all rows of one height.
+pub(crate) fn commit_row(ix: usize, commit: &git::Commit, selected: bool, select: impl Fn(&ClickEvent, &mut App) + 'static, cx: &App) -> AnyElement {
+    if crate::style::look().cards {
+        return air_card(ix, commit, selected, select, cx);
+    }
+    ListItem::new(ix)
+        .selected(selected)
+        .h_12()
+        .px_3()
+        .w_full()
+        .child(
+            v_flex()
+                .gap_0p5()
+                .min_w_0()
+                .flex_1()
+                .child(
+                    h_flex()
+                        .gap_1p5()
+                        .min_w_0()
+                        // A merge has seldom anything to read: dimmer.
+                        .child(div().flex_1().text_sm().min_w_0().truncate().when(commit.merge, |s| s.text_color(cx.theme().muted_foreground)).child(commit.subject.clone()))
+                        // The branches and tags at this commit, after its subject: one, and how many more.
+                        .children(ref_badges(ix, commit, cx)),
+                )
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(
+                            div()
+                                .font_family(cx.theme().mono_font_family.clone())
+                                .child(commit.short.clone()),
+                        )
+                        .child(div().flex_1().min_w_0().truncate().child(commit.author.clone()))
+                        .child(dated(commit)),
+                ),
+        )
+        .on_click(move |event, _, cx| select(event, cx))
+        .into_any_element()
+}
+
 /// Air: a commit as the sidebar's cards are, of their sizes (its zoom in): its subject over its hash,
 /// author and date, round corners and room round it, the one shown filled.
-fn air_card(ix: usize, commit: &git::Commit, selected: bool, owner: WeakEntity<HistoryView>, cx: &App) -> AnyElement {
+fn air_card(ix: usize, commit: &git::Commit, selected: bool, select: impl Fn(&ClickEvent, &mut App) + 'static, cx: &App) -> AnyElement {
     use crate::sidebar::{AIR_CARD_GAP, AIR_CARD_PAD, AIR_RADIUS, sidebar_px};
     let at = |v: f32| sidebar_px(v, cx);
     let muted = cx.theme().muted_foreground;
@@ -1130,15 +1158,13 @@ fn air_card(ix: usize, commit: &git::Commit, selected: bool, owner: WeakEntity<H
                         .child(div().flex_1().min_w_0().truncate().child(commit.author.clone()))
                         .child(dated(commit).flex_none()),
                 )
-                .on_click(move |_, _, cx| {
-                    let _ = owner.update(cx, |this, cx| this.select(ix, cx));
-                }),
+                .on_click(move |event, _, cx| select(event, cx)),
         )
         .into_any_element()
 }
 
 /// A commit's row, its right-click menu around it.
-fn commit_menu(ix: usize, commit: &git::Commit, row: AnyElement) -> AnyElement {
+pub(crate) fn commit_menu(ix: usize, commit: &git::Commit, row: AnyElement) -> AnyElement {
     use gpui_kit::component::menu::ContextMenuExt as _;
     let commit = commit.clone();
     div()

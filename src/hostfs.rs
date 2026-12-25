@@ -48,6 +48,7 @@ fn called(daemon: &crate::daemon::client::Daemon, call: crate::daemon::proto::Ca
     let (reply, out) = daemon.call(&call, body)?;
     match &reply.error {
         Some(error) if error.contains("No such file") || error.contains("not found") => Err(io::Error::new(io::ErrorKind::NotFound, error.clone())),
+        Some(error) if error.contains("Not a directory") => Err(io::Error::new(io::ErrorKind::NotADirectory, error.clone())),
         Some(error) => Err(io::Error::other(error.clone())),
         None => Ok((reply, out)),
     }

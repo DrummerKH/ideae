@@ -1013,6 +1013,12 @@ itself closes when the next one starts.
   commit.
 - Branches (a click on the branch name, Ctrl+Shift+\`): open one as a task,
   compare it, delete it here or on the remote, the merged ones all at once.
+- File history (a right click in the editor, on a tab, in Files or Changes): a
+  file's versions in a tab of their own, through its renames, what is not
+  committed first, each with what it changed in that file alone. Show commit
+  opens the whole commit in History; Compare with now, that version against
+  the file as it is. Shift+click takes several versions together, their
+  changes summed up in one diff; Cmd+click (Ctrl+click) compares two.
 - History of any branch, narrowed by words, `@author` and `file:path`, with
   the whole commit message; a commit is cherry-picked, reverted, or made the
   start of a new task.

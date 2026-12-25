@@ -586,7 +586,15 @@ pub(super) fn place_items(menu: PopupMenu, view: WeakEntity<TaskView>, absolute:
     let icon = crate::sidebar::menu_icon;
     let here = if folder { absolute.clone() } else { absolute.parent().map_or_else(|| absolute.clone(), PathBuf::from) };
     let (shown, revealed, terminal_view) = (absolute.clone(), absolute.clone(), view.clone());
-    menu.item(crate::copying::item("Copy path", absolute.to_string_lossy()).icon(icon("copy")))
+    // Outside the worktree its path is whole: no history of it here.
+    let history = (!folder && !std::path::Path::new(&relative).is_absolute()).then(|| (view.clone(), relative.clone()));
+    menu.when_some(history, |menu, (view, path)| {
+        menu.item(PopupMenuItem::new("File history").icon(icon("history")).on_click(move |_, window, cx| {
+            let _ = view.update(cx, |task, cx| task.show_file_history(path.clone(), window, cx));
+        }))
+        .separator()
+    })
+        .item(crate::copying::item("Copy path", absolute.to_string_lossy()).icon(icon("copy")))
         .item(crate::copying::item("Copy relative path", relative))
         .when(items.show_in_files, |menu| {
             menu.item(PopupMenuItem::new("Show in Files").icon(icon("locate-fixed")).on_click(move |_, _, cx| {
