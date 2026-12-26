@@ -512,8 +512,7 @@ impl Workspace {
             (format!("#{} closed: {label}", new.number), vec![("Archive task", Then::Archive)])
         } else if new.checks == Checks::Failed && old.checks != Checks::Failed && !in_view {
             (format!("#{} CI failed: {label}", new.number), vec![("Show task", Then::Show)])
-        } else if new.open_feedback > old.open_feedback && !in_view {
-            let n = new.open_feedback - old.open_feedback;
+        } else if !in_view && let Some(n) = new.new_asks(old) {
             (format!("#{} {n} new review comment{}: {label}", new.number, if n == 1 { "" } else { "s" }), vec![("Show task", Then::Show)])
         } else {
             return;
@@ -629,7 +628,8 @@ impl Workspace {
                     found
                 }))
                 .await;
-            let _ = this.update_in(cx, |this, window, cx| {
+            let fetch = this.update_in(cx, |this, window, cx| {
+                let mut fetch = Vec::new();
                 // Fetched: the branch bar tells what came (Review again).
                 for task in &reviewed_now {
                     if let Some(view) = this.entry_mut(task).and_then(|e| e.live.view.clone()) {
@@ -661,11 +661,37 @@ impl Workspace {
                                 t.links = links;
                                 cx.notify();
                             });
+                            // Its own check says it conflicts where the host says it merges, at a commit this copy has
+                            // not seen, with nothing of its own: that branch may have taken in the base (Update
+                            // branch), fetched once a commit to tell whether this copy is only behind it.
+                            let v = view.read(cx);
+                            let unseen = pr.as_ref().filter(|pr| pr.open_conflicts() == Some(false) && ![v.head_oid(), v.upstream_oid(), entry.live.fetched_for.as_str()].contains(&pr.head.as_str()));
+                            if let Some(pr) = unseen.filter(|pr| !pr.head.is_empty() && !entry.review && v.base_clash().is_some() && v.all_pushed()) {
+                                entry.live.fetched_for = pr.head.clone();
+                                fetch.push((path.clone(), pr.head.clone()));
+                            }
                         }
                         entry.live.pr = pr;
                     }
                 }
                 cx.notify();
+                fetch
+            });
+            let Some(fetch) = fetch.ok().filter(|f| !f.is_empty()) else { return };
+            let fetched = cx
+                .background_spawn(crate::procs::on_thread(move || {
+                    fetch.into_iter().map(|(task, head)| (crate::git::fetch_upstream(&task).is_ok(), task, head)).collect::<Vec<_>>()
+                }))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                for (ok, task, head) in &fetched {
+                    let Some(entry) = this.entry_mut(task) else { continue };
+                    if !ok {
+                        entry.live.fetch_failed(head);
+                    } else if let Some(view) = &entry.live.view {
+                        view.read(cx).wake_refresh();
+                    }
+                }
             });
         })
         .detach();

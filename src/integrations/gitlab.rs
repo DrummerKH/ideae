@@ -167,7 +167,7 @@ impl CodeHost for GitLab {
             }
             let query = |review: &str| {
                 format!(
-                    "query{{project(fullPath:{}){{mergeRequests(sourceBranches:{},first:100,sort:CREATED_DESC){{nodes{{iid webUrl state draft sourceBranch targetBranch {review} headPipeline{{status}} discussions(first:100){{nodes{{resolvable resolved}}}}}}}}}}}}",
+                    "query{{project(fullPath:{}){{mergeRequests(sourceBranches:{},first:100,sort:CREATED_DESC){{nodes{{iid webUrl state draft sourceBranch targetBranch diffHeadSha {review} headPipeline{{status}} discussions(first:100){{nodes{{resolvable resolved}}}}}}}}}}}}",
                     serde_json::to_string(&self.path).unwrap_or_default(),
                     serde_json::to_string(&asked).unwrap_or_default()
                 )
@@ -364,7 +364,7 @@ fn parse_listed(v: &Value) -> Option<Pr> {
     } else {
         Review::Waiting
     };
-    let conflicts = v["conflicts"].as_bool() == Some(true);
+    let conflicts = conflicts(v["conflicts"].as_bool(), v["detailedMergeStatus"].as_str());
     // A job allowed to fail, or retried and passed since, failed at nothing.
     let failed = v["headPipeline"]["jobs"]["nodes"]
         .as_array()
@@ -373,7 +373,14 @@ fn parse_listed(v: &Value) -> Option<Pr> {
         .filter(|j| j["allowFailure"].as_bool() != Some(true) && j["retried"].as_bool() != Some(true))
         .filter_map(|j| j["name"].as_str().map(str::to_string))
         .collect();
-    Some(Pr { number, url: v["webUrl"].as_str()?.to_string(), state, checks: checks(v["headPipeline"]["status"].as_str()), open_feedback, open_threads: open_feedback, review, conflicts, target: v["targetBranch"].as_str().unwrap_or_default().to_string(), failed })
+    Some(Pr { number, url: v["webUrl"].as_str()?.to_string(), state, checks: checks(v["headPipeline"]["status"].as_str()), open_feedback, open_threads: open_feedback, review, asks: Vec::new(), conflicts, target: v["targetBranch"].as_str().unwrap_or_default().to_string(), head: v["diffHeadSha"].as_str().unwrap_or_default().to_string(), failed })
+}
+
+/// Whether it conflicts, as GitLab last found: not known while it checks again (after a push or a change of its
+/// base, `conflicts` is the last check's until then).
+fn conflicts(conflicts: Option<bool>, status: Option<&str>) -> Option<bool> {
+    let checking = status.is_some_and(|s| ["checking", "unchecked", "preparing"].iter().any(|c| s.eq_ignore_ascii_case(c)));
+    conflicts.filter(|_| !checking)
 }
 
 /// One as the REST API tells of it.
@@ -386,8 +393,10 @@ fn parse_rest(v: &Value) -> Option<Pr> {
         open_feedback: 0,
         open_threads: 0,
         review: if v["detailed_merge_status"].as_str() == Some("requested_changes") { Review::ChangesRequested } else { Review::Waiting },
-        conflicts: v["has_conflicts"].as_bool() == Some(true),
+        asks: Vec::new(),
+        conflicts: conflicts(v["has_conflicts"].as_bool(), v["detailed_merge_status"].as_str()),
         target: v["target_branch"].as_str().unwrap_or_default().to_string(),
+        head: v["sha"].as_str().unwrap_or_default().to_string(),
         failed: Vec::new(),
     })
 }

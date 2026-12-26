@@ -269,6 +269,17 @@ impl TaskView {
             .into_any_element()
     }
 
+    /// The question waiting answered, some of its targets left out.
+    #[cfg(all(test, unix))]
+    pub(super) fn test_answer_db(&mut self, run: bool, left_out: &[usize], cx: &mut Context<Self>) {
+        let ask = self.db_ask.as_mut().unwrap();
+        for at in left_out {
+            ask.chosen[*at] = false;
+        }
+        let asked = ask.id;
+        self.answer_db(asked, run, cx);
+    }
+
     /// The question `asked` answered: run on the targets left in, as they are now, or declined.
     fn answer_db(&mut self, asked: u64, run: bool, cx: &mut Context<Self>) {
         if !self.db_ask.as_ref().is_some_and(|ask| ask.id == asked) {

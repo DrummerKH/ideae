@@ -31,6 +31,7 @@ pub enum TaskCommand {
     RemoveSide,
     CompareWithBranch,
     CompareThisFile,
+    FileHistory,
     ServerLog,
     RestartServer,
 }
@@ -63,6 +64,7 @@ impl TaskCommand {
             RemoveSide => "Remove Agent's Worktree",
             CompareWithBranch => "Compare with Branch, Tag, or Commit…",
             CompareThisFile => "Compare This File with…",
+            FileHistory => "File History",
             ServerLog => "Language Server Log",
             RestartServer => "Restart Language Server",
         }
@@ -74,6 +76,7 @@ impl TaskCommand {
             AnotherVariant => "task: one more agent tries it, in its own worktree",
             KeepVariant => "task: the other variants go",
             StartServices => "task: all of .ideae.toml",
+            FileHistory => "git: the versions of the file in the editor, what each changed",
             Pause => "task: its agent and terminals end, the task stays",
             Archive => "task: it goes into the archive, to be restored",
             Defer => "task: archived and kept, back on a day you choose",
@@ -292,7 +295,7 @@ impl InHand {
     /// variant and is not archived, a paused one has no agent.
     pub fn allows(&self, what: TaskCommand) -> bool {
         use TaskCommand::*;
-        if self.chat && matches!(what, CopyBranchName | AnotherVariant | KeepVariant | CompareWithBranch | CompareThisFile) {
+        if self.chat && matches!(what, CopyBranchName | AnotherVariant | KeepVariant | CompareWithBranch | CompareThisFile | FileHistory) {
             return false;
         }
         match what {
@@ -305,7 +308,7 @@ impl InHand {
             // With nothing in .ideae.toml yet, the Run panel tells how to begin.
             StartServices => self.open && (!self.services || self.services_waiting),
             StopServices => self.services_running,
-            CompareThisFile => self.file,
+            CompareThisFile | FileHistory => self.file,
             CompareWithBranch => self.open,
             ServerLog | RestartServer => self.open && self.servers,
             NewTerminal | NewBrowserTab | NewUserBrowserTab | Pause => self.open,
@@ -375,6 +378,7 @@ impl Workspace {
             StopServices => in_view(crate::task::TaskView::stop_services, window, cx),
             CompareWithBranch => in_view(|t, window, cx| t.compare_with_dialog(None, window, cx), window, cx),
             CompareThisFile => in_view(crate::task::TaskView::compare_open_file, window, cx),
+            FileHistory => in_view(crate::task::TaskView::open_file_history, window, cx),
             ServerLog => in_view(|t, window, cx| t.show_server_log(None, window, cx), window, cx),
             RestartServer => in_view(|t, _, cx| t.restart_language_server(None, cx), window, cx),
             _ => self.task_command_at(&path, what, window, cx),
@@ -407,7 +411,7 @@ impl Workspace {
             Archive => self.end_with_children(&path, true, window, cx),
             Defer => self.defer_task(&path, window, cx),
             RemoveSide => self.remove_side(&path, window, cx),
-            RestartAgent | NewTerminal | NewBrowserTab | NewUserBrowserTab | ForgetUserBrowser | StartServices | StopServices | CompareWithBranch | CompareThisFile | ServerLog | RestartServer => {}
+            RestartAgent | NewTerminal | NewBrowserTab | NewUserBrowserTab | ForgetUserBrowser | StartServices | StopServices | CompareWithBranch | CompareThisFile | FileHistory | ServerLog | RestartServer => {}
         }
     }
 

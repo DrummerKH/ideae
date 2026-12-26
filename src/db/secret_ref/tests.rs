@@ -104,7 +104,7 @@ fn no_cli_is_told_how_to_get_it() {
 type Got = std::rc::Rc<std::cell::RefCell<Vec<(String, String)>>>;
 
 fn connection(id: &str, reference: String) -> crate::db::config::Connection {
-    crate::db::config::Connection { id: id.into(), name: id.into(), driver: Default::default(), host: "db".into(), port: 3306, user: "u".into(), database: None, bastion: None, ssh: None, tls: Default::default(), color: None, production: false, agents: true, mask: None, masked_columns: None, password_ref: Some(reference), keyring_left: false }
+    crate::db::config::Connection { id: id.into(), name: id.into(), driver: Default::default(), host: "db".into(), port: 3306, user: "u".into(), database: None, bastion: None, ssh: None, tls: Default::default(), color: None, production: false, agents: true, mask: None, masked_columns: None, password_ref: Some(reference), keyring_left: false, seen: Default::default() }
 }
 
 /// Reads `connections`' passwords at one moment, as the user (or in the background, asking nobody); each one's

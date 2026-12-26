@@ -322,7 +322,10 @@ impl TaskView {
                         Some(_) => marked_label(label, mark, false, cx),
                         None => StyledText::new(label),
                     };
-                    Tab::new().child(wrap(h_flex().gap_1p5().child(crate::file_icons::icon(crate::file_icons::file_kept(&tab.title), cx)).child(name).into_any_element())).when(tab.preview, |tab| tab.italic())
+                    Tab::new().child(wrap(h_flex().gap_1p5().child(match tab.table {
+                        true => svg().path("side-icons/table.svg").size(px(14.)).flex_none().text_color(cx.theme().muted_foreground).into_any_element(),
+                        false => crate::file_icons::icon(crate::file_icons::file_kept(&tab.title), cx).into_any_element(),
+                    }).child(name).into_any_element())).when(tab.preview, |tab| tab.italic())
                 } else if matches!(tab.agent, Some(Who::Question(_))) {
                     // Its own name, not what its terminal calls itself; what it does by a mark of its own.
                     let name: SharedString = tab.title.trim_start_matches("? ").to_string().into();
@@ -538,7 +541,7 @@ impl TaskView {
                 None => drawn("side-icons/globe.svg"),
             },
             TabKind::Changes => drawn("side-icons/diff.svg"),
-            TabKind::History => drawn("side-icons/history.svg"),
+            TabKind::History | TabKind::Versions(_) => drawn("side-icons/history.svg"),
             TabKind::Diff(_) => drawn("side-icons/git-compare.svg"),
             TabKind::ServerLog(_) => drawn("side-icons/server.svg"),
             TabKind::Resources(_) => drawn("side-icons/activity.svg"),

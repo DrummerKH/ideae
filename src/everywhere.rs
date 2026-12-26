@@ -1,13 +1,14 @@
 //! Search everywhere (Shift twice): the project's classes, files and other
-//! declarations and the app's commands in one list as you type, each kind
-//! under its heading; Tab narrows it to one kind, and to the text of the
+//! declarations, the tables of your databases (of those opened once) and the
+//! app's commands in one list as you type, each kind under its heading; Tab narrows it to one kind, and to the text of the
 //! files, which is looked through only there.
 
 use std::{path::PathBuf, rc::Rc, sync::Arc, time::Duration, time::Instant};
 
 use gpui_kit::component::{
     ActiveTheme as _, IndexPath, WindowExt as _,
-    command::{CommandGroup, CommandState},
+    command::{CommandGroup, CommandItem, CommandState},
+    h_flex,
 };
 use gpui_kit::*;
 
@@ -22,12 +23,13 @@ pub enum Tab {
     Classes,
     Files,
     Symbols,
+    Tables,
     Actions,
     Text,
 }
 
 impl Tab {
-    const ORDER: [Tab; 6] = [Tab::All, Tab::Classes, Tab::Files, Tab::Symbols, Tab::Actions, Tab::Text];
+    const ORDER: [Tab; 7] = [Tab::All, Tab::Classes, Tab::Files, Tab::Symbols, Tab::Tables, Tab::Actions, Tab::Text];
 
     fn label(self) -> &'static str {
         match self {
@@ -35,6 +37,7 @@ impl Tab {
             Tab::Classes => "Classes",
             Tab::Files => "Files",
             Tab::Symbols => "Symbols",
+            Tab::Tables => "Tables",
             Tab::Actions => "Actions",
             Tab::Text => "Text",
         }
@@ -92,15 +95,89 @@ fn match_actions(entries: &[Entry], query: &str) -> Vec<usize> {
     scored.into_iter().map(|(_, ix)| ix).collect()
 }
 
-/// A row of the list: a place in a file, or a command.
+/// A table of one of the databases, as the Database panel opens it.
+struct DbTable {
+    /// Connection, database, table.
+    key: (String, String, String),
+    /// Its connection's name and its database.
+    place: String,
+    production: bool,
+    /// Its connection is listed in the task in view (`db::seen`).
+    here: bool,
+}
+
+/// The tables known: of the schemas read in this run, and of those kept on disk; the Redis keys read in the panel.
+fn tables_known(read: Vec<(String, Arc<crate::db::schema::Schema>)>, keys: Vec<(String, String, Arc<Vec<crate::db::redis_keys::Key>>)>, task: &std::path::Path) -> Vec<DbTable> {
+    let connections = crate::db::config::list();
+    let ids: Vec<String> = connections.iter().map(|c| c.id.clone()).collect();
+    let mut all = Vec::new();
+    for (id, database, keys) in keys {
+        let Some(connection) = connections.iter().find(|c| c.id == id) else { continue };
+        let here = crate::db::seen::fits(connection, task);
+        let place = format!("{} · {database}", connection.name);
+        all.extend(keys.iter().map(|k| DbTable { key: (id.clone(), database.clone(), k.name.clone()), place: place.clone(), production: connection.production, here }));
+    }
+    let mut seen: std::collections::HashSet<(String, String)> = Default::default();
+    for (id, schema) in read.into_iter().chain(crate::db::schema_cache::read_all(&ids).into_iter().map(|(id, schema)| (id, Arc::new(schema)))) {
+        let Some(connection) = connections.iter().find(|c| c.id == id) else { continue };
+        if connection.driver.is_system(&schema.database) || !seen.insert((id.clone(), schema.database.clone())) {
+            continue;
+        }
+        let here = crate::db::seen::fits(connection, task);
+        all.extend(schema.tables.iter().map(|t| DbTable {
+            key: (id.clone(), schema.database.clone(), t.name.clone()),
+            place: format!("{} · {}", connection.name, schema.database),
+            production: connection.production,
+            here,
+        }));
+    }
+    all
+}
+
+/// The tables that match, best first; the same name of two connections in their order. Those of other projects'
+/// connections last, or only counted unless `all`.
+fn match_tables(tables: &[DbTable], query: &str, all: bool) -> (Vec<usize>, usize) {
+    let query: Vec<char> = query.to_lowercase().chars().filter(|c| !c.is_whitespace()).collect();
+    let scored = tables.iter().enumerate().filter_map(|(ix, t)| {
+        let by_place = finder::score(&format!("{} {}", t.place, t.key.2), &query).map(|s| s - 1000);
+        finder::score(&t.key.2, &query).max(by_place).map(|s| (s, ix))
+    });
+    let mut scored: Vec<(i64, usize)> = scored.collect();
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    let (here, others): (Vec<usize>, Vec<usize>) = scored.into_iter().map(|(_, ix)| ix).partition(|ix| tables[*ix].here);
+    let more = if all { 0 } else { others.len() };
+    (here.into_iter().take(ALONE).chain(others.into_iter().take(if all { ALONE } else { 0 })).collect(), more)
+}
+
+fn table_item(table: &DbTable) -> CommandItem {
+    let (name, place, production) = (table.key.2.clone(), table.place.clone(), table.production);
+    CommandItem::new().label(format!("{name} {place}")).child(move |_, cx| {
+        let color = if production { crate::theme::signals(cx).bad } else { cx.theme().muted_foreground };
+        h_flex()
+            .gap_2()
+            .flex_1()
+            .min_w_0()
+            .items_center()
+            .child(svg().path("side-icons/table.svg").size(px(14.)).flex_none().text_color(color))
+            .child(div().flex_none().max_w_full().truncate().child(name.clone()))
+            .child(div().min_w_0().truncate().text_xs().text_color(cx.theme().muted_foreground).child(place.clone()))
+    })
+}
+
+/// A row of the list: a place in a file, a table, or a command.
 #[derive(Clone)]
 enum Row {
     Hit(Hit),
+    Table(usize),
+    /// So many tables more, of the connections listed in other projects: chosen, they are shown too.
+    Elsewhere(usize),
     Action(usize),
 }
 
 /// What choosing a row does.
 enum Chosen {
+    /// The list stays, with the tables of other projects in it.
+    ShowElsewhere,
     Run(Rc<dyn Fn(&mut Window, &mut App)>),
     Open(PathBuf, u32, u32, OpenAs),
 }
@@ -118,6 +195,14 @@ pub struct Everywhere {
     others: Vec<Hit>,
     found_files: Vec<Hit>,
     actions: Vec<usize>,
+    /// The tables of the databases, and those found.
+    tables: Arc<Vec<DbTable>>,
+    found_tables: Vec<usize>,
+    /// Those found of other projects' connections, not shown unless asked.
+    elsewhere: usize,
+    show_elsewhere: bool,
+    _known: Task<()>,
+    _tables: Task<()>,
     text: Vec<Hit>,
     /// The sections shown, each kind's rows; only those with rows, in the
     /// order the list has them (a confirmed index names one by position).
@@ -160,8 +245,30 @@ impl Everywhere {
             (self.asking, self.want, self.answered) = (false, None, None);
             (self.classes, self.others) = Default::default();
         }
+        self.find_tables(cx);
         self.search_text(cx);
         self.arrange(cx);
+    }
+
+    pub(crate) fn show_elsewhere(&mut self, cx: &mut Context<Self>) {
+        self.show_elsewhere = true;
+        // All takes a few of each kind: alone there is room for them.
+        self.set_tab(Tab::Tables, cx);
+        self.find_tables(cx);
+    }
+
+    fn find_tables(&mut self, cx: &mut Context<Self>) {
+        let (tables, typed, all) = (self.tables.clone(), self.query.trim().to_string(), self.show_elsewhere);
+        if tables.is_empty() {
+            return;
+        }
+        self._tables = cx.spawn(async move |this, cx| {
+            let found = cx.background_spawn(async move { match_tables(&tables, &typed, all) }).await;
+            let _ = this.update(cx, |e, cx| {
+                (e.found_tables, e.elsewhere) = found;
+                e.arrange(cx);
+            });
+        });
     }
 
     /// The declarations named as typed, after a pause in typing: one question
@@ -200,6 +307,8 @@ impl Everywhere {
         match tab {
             Tab::All | Tab::Actions => true,
             Tab::Files => self.root.is_some(),
+            // Opened in a tab of the task in view.
+            Tab::Tables => self.root.is_some() && !self.tables.is_empty(),
             Tab::Classes | Tab::Symbols | Tab::Text => self.root.as_ref().is_some_and(|root| !crate::hosts::is_remote(root)),
         }
     }
@@ -260,6 +369,7 @@ impl Everywhere {
             (Tab::Classes, hits(&self.classes)),
             (Tab::Files, hits(&self.found_files)),
             (Tab::Symbols, hits(&self.others)),
+            (Tab::Tables, self.found_tables.iter().take(if self.tab == Tab::Tables { usize::MAX } else { limit }).map(|&ix| Row::Table(ix)).chain((self.elsewhere > 0).then_some(Row::Elsewhere(self.elsewhere))).collect()),
             (Tab::Actions, self.actions.iter().take(limit).map(|&ix| Row::Action(ix)).collect()),
             (Tab::Text, hits(&self.text)),
         ];
@@ -272,6 +382,14 @@ impl Everywhere {
         let (kind, rows) = self.shown.get(index.section)?;
         Some(match rows.get(index.row)? {
             Row::Action(ix) => Chosen::Run(self.entries.get(*ix)?.run()),
+            Row::Elsewhere(_) => Chosen::ShowElsewhere,
+            Row::Table(ix) => {
+                let table = self.tables.get(*ix)?;
+                let (task, key) = (self.task.clone(), table.key.clone());
+                Chosen::Run(Rc::new(move |window, cx| {
+                    let _ = task.update(cx, |t, cx| t.db_table(key.clone(), None, window, cx));
+                }))
+            }
             Row::Hit(hit) => {
                 // A file is opened to work in; a declaration or a line, to look at.
                 let how = if *kind == Tab::Files { OpenAs::Kept } else { OpenAs::Preview };
@@ -280,11 +398,13 @@ impl Everywhere {
         })
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub fn sections(&self) -> Vec<(Tab, Vec<String>)> {
         let name = |row: &Row| match row {
             Row::Hit(hit) if hit.line == 0 => hit.path.clone(),
             Row::Hit(hit) => hit.text.split(DETAIL).next().unwrap_or_default().trim().to_string(),
+            Row::Table(ix) => self.tables[*ix].key.2.clone(),
+            Row::Elsewhere(more) => crate::db::seen::more(*more),
             Row::Action(ix) => self.entries[*ix].label().to_string(),
         };
         self.shown.iter().filter(|(_, rows)| !rows.is_empty()).map(|(kind, rows)| (*kind, rows.iter().map(name).collect())).collect()
@@ -315,6 +435,12 @@ pub fn open(
         others: Vec::new(),
         found_files: Vec::new(),
         actions: Vec::new(),
+        tables: Arc::default(),
+        found_tables: Vec::new(),
+        elsewhere: 0,
+        show_elsewhere: false,
+        _known: Task::ready(()),
+        _tables: Task::ready(()),
         text: Vec::new(),
         shown: Rc::default(),
         _files: Task::ready(()),
@@ -325,17 +451,31 @@ pub fn open(
         want: None,
         answered: None,
     });
-    everywhere.update(cx, |e, cx| e.query("", cx));
+    everywhere.update(cx, |e, cx| {
+        e.query("", cx);
+        if let Some(root) = e.root.clone() {
+            let (read, keys) = (crate::task::schemas_read(cx), crate::task::keys_read(cx));
+            let known = cx.background_spawn(async move { tables_known(read, keys, &root) });
+            e._known = cx.spawn(async move |this, cx| {
+                let known = known.await;
+                let _ = this.update(cx, |e, cx| {
+                    e.tables = Arc::new(known);
+                    e.find_tables(cx);
+                    cx.notify();
+                });
+            });
+        }
+    });
     // The dialog's content reads the sections as the window draws: drawn again as they change.
     window.observe(&everywhere, cx, |_, window, _| window.refresh()).detach();
     let opened = everywhere.clone();
     crate::command_dialog::open(command, 720., window, cx, move |content, command, _, cx| {
-        let (tab, shown, entries, searching, offered) = {
+        let (tab, shown, entries, tables, searching, offered) = {
             let e = everywhere.read(cx);
-            (e.tab, e.shown.clone(), e.entries.clone(), e.searching, Tab::ORDER.map(|t| e.offers(t)))
+            (e.tab, e.shown.clone(), e.entries.clone(), e.tables.clone(), e.searching, Tab::ORDER.map(|t| e.offers(t)))
         };
         let tabs = everywhere.clone();
-        let mut list = crate::command_dialog::list(command, "Search everywhere: classes, files, symbols, actions…", 460.)
+        let mut list = crate::command_dialog::list(command, "Search everywhere: classes, files, symbols, tables, actions…", 460.)
             .empty({
                 let e = everywhere.read(cx);
                 // Asked, or to be asked once typing pauses: not "nothing" yet.
@@ -344,7 +484,7 @@ pub fn open(
                     let said = match (typed, busy) {
                         (true, true) => "Looking…",
                         (true, false) => "Nothing found",
-                        (false, _) => "Type: classes, files, symbols and commands; Tab for one kind",
+                        (false, _) => "Type: classes, files, symbols, tables and commands; Tab for one kind",
                     };
                     div().p_3().text_sm().text_color(cx.theme().muted_foreground).child(said)
                 }
@@ -372,6 +512,11 @@ pub fn open(
                         _ => FinderKind::Symbols,
                     },
                 ),
+                Row::Table(ix) => table_item(&tables[*ix]),
+                Row::Elsewhere(more) => {
+                    let said = crate::db::seen::more(*more);
+                    CommandItem::new().label(said.clone()).child(move |_, cx| div().text_color(cx.theme().muted_foreground).child(said.clone()))
+                }
                 Row::Action(ix) => crate::palette::entry_item(&entries[*ix]),
             });
             list = list.group(CommandGroup::new().label(kind.label()).items(items));
@@ -397,13 +542,16 @@ pub fn open(
                         // Read, then done outside: a command may open this list's like again.
                         let chosen = confirm_owner.read(cx).chosen(index);
                         let task = confirm_owner.read(cx).task.clone();
+                        if let Some(Chosen::ShowElsewhere) = chosen {
+                            return confirm_owner.update(cx, |e, cx| e.show_elsewhere(cx));
+                        }
                         window.close_dialog(cx);
                         match chosen {
                             Some(Chosen::Run(run)) => run(window, cx),
                             Some(Chosen::Open(path, line, col, how)) => {
                                 let _ = task.update(cx, |t, cx| t.open_file_as(path, line, col, how, window, cx));
                             }
-                            None => {}
+                            Some(Chosen::ShowElsewhere) | None => {}
                         }
                     }),
                 ),

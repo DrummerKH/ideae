@@ -254,6 +254,14 @@ pub fn named_targets(args: &serde_json::Value) -> Result<Vec<(String, Option<Str
 /// end the read-only transaction (`…; COMMIT; DELETE …`), and quotes, backslashes and comments read otherwise by
 /// server and setting (Postgres's `$$`, MySQL's `/*! … */`) could hide it.
 pub fn reading_statement(sql: &str, driver: Driver) -> Result<String, String> {
+    if sql.trim().chars().count() > MOST_SQL {
+        return Err(format!("At most {MOST_SQL} characters."));
+    }
+    only_reads(sql, driver)
+}
+
+/// The same of a statement of any length: production's lock asks it of the user's own too (`guard::reads`).
+pub fn only_reads(sql: &str, driver: Driver) -> Result<String, String> {
     let trimmed = sql.trim();
     // Lines end with `\n` alone, as every server reads them: MySQL's comment goes on past a `\r`, Postgres's does not.
     let text = &trimmed.strip_suffix(';').map_or(trimmed, str::trim_end).replace("\r\n", "\n");
@@ -262,9 +270,6 @@ pub fn reading_statement(sql: &str, driver: Driver) -> Result<String, String> {
     }
     if text.is_empty() {
         return Err("No statement given.".into());
-    }
-    if text.chars().count() > MOST_SQL {
-        return Err(format!("At most {MOST_SQL} characters."));
     }
     if text.contains(';') {
         return Err("One statement at a time: a `;` only at its end (in a string, chr(59), or char(59) on MySQL).".into());
@@ -1004,6 +1009,7 @@ mod tests {
             masked_columns: None,
             password_ref: None,
             keyring_left: false,
+            seen: Default::default(),
         };
         let said = unnamed("SSH: jump@bastion.example was refused; Access denied for user 'me'@'85.12.3.4' to db.internal.example: message", &connection);
         assert_eq!(said, "SSH: …@… was refused; Access denied for user '…'@'…' to …: message", "{said}");

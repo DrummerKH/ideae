@@ -52,22 +52,15 @@ pub enum Event {
     Note { text: String, failed: bool },
     /// Whether statements now wait for a commit.
     Manual(bool),
+    /// Whether the open transaction may hold changes: a function in a `SELECT` makes some too.
+    Open(bool),
     /// The open transaction was committed or rolled back.
     TransactionEnded,
     Schema(Arc<Schema>),
-    /// What is known of the schema: being read, or as read and still so.
-    SchemaState(SchemaState),
-    /// What creates a table, for the Output tab.
-    Definition { table: String, text: String },
+    /// How many rows a statement counted, or why it did not.
+    Counted { sql: String, outcome: Result<u64, String> },
     /// A batch of cell changes ended: all of them kept, or, with why, none.
     BatchDone { error: Option<String> },
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SchemaState {
-    /// Being compared with the server, or read from it.
-    Checking,
-    Current,
 }
 
 enum Command {
@@ -78,8 +71,8 @@ enum Command {
     Commit,
     Rollback,
     Export { sql: String, format: Format, path: PathBuf, table: String },
-    ShowCreate(String),
     Batch(Vec<String>),
+    Count(String),
     Import { table: String, columns: Vec<String>, path: PathBuf, separator: u8, empty_is_null: bool },
 }
 
@@ -125,14 +118,6 @@ impl SchemaJob {
         {
             return;
         }
-        // Locked production: what was kept, and no login to the server.
-        if super::guard::may_run(&self.connection).is_err() {
-            say(Event::SchemaState(SchemaState::Current));
-            return;
-        }
-        if !say(Event::SchemaState(SchemaState::Checking)) {
-            return;
-        }
         let outcome = (|| -> Result<Option<(Option<String>, Schema)>> {
             let tunnel = self.connection.ssh.as_ref().map(|hop| tunnel::open(hop, &self.connection.host, self.connection.port)).transpose()?;
             let mut db = backend::connect(&self.connection, tunnel.as_deref(), self.password.clone(), Some(database.clone()))?;
@@ -148,15 +133,12 @@ impl SchemaJob {
                 if let Some(stamp) = &stamp {
                     super::schema_cache::write(&self.connection.id, &database, stamp, &schema);
                 }
-                if !say(Event::Schema(Arc::new(schema))) {
-                    return;
-                }
+                say(Event::Schema(Arc::new(schema)));
             }
             Err(e) => {
                 say(Event::Note { text: format!("The schema could not be read: {e}"), failed: true });
             }
         }
-        say(Event::SchemaState(SchemaState::Current));
     }
 }
 
@@ -214,8 +196,10 @@ impl Session {
         let _ = std::thread::Builder::new().name("sql-schema".into()).spawn(move || job.run(database, turn));
     }
 
-    pub fn show_create(&self, table: String) {
-        let _ = self.commands.try_send(Command::ShowCreate(table));
+    /// `sql` gives one number: [`Event::Counted`] brings it.
+    pub fn count(&self, sql: String) {
+        self.stopping.stopped.store(false, Ordering::Release);
+        let _ = self.commands.try_send(Command::Count(sql));
     }
 
     /// Statements that each change one row, kept all or none.
@@ -253,7 +237,6 @@ impl Drop for Session {
 
 /// Connects once and says what the server is: for Test Connection.
 pub fn test(connection: &Connection, password: Option<String>) -> Result<String> {
-    super::guard::may_run(connection).map_err(anyhow::Error::msg)?;
     let tunnel = connection.ssh.as_ref().map(|hop| tunnel::open(hop, &connection.host, connection.port)).transpose()?;
     let mut backend = backend::connect(connection, tunnel.as_deref(), password, None)?;
     Ok(backend.version())
@@ -261,10 +244,6 @@ pub fn test(connection: &Connection, password: Option<String>) -> Result<String>
 
 fn run(connection: Connection, password: Option<String>, database: Option<String>, inbox: Receiver<Command>, events: Sender<Event>, stopping: Arc<Stopping>) {
     let say = |event| events.send_blocking(event).is_ok();
-    if let Err(locked) = super::guard::may_run(&connection) {
-        say(Event::Lost(locked));
-        return;
-    }
     let open_tunnel = || connection.ssh.as_ref().map(|hop| tunnel::open(hop, &connection.host, connection.port)).transpose();
     // Held for as long as the connection, and dropped after it.
     let mut tunnel = match open_tunnel() {
@@ -276,6 +255,9 @@ fn run(connection: Connection, password: Option<String>, database: Option<String
     };
     let mut current = database.clone();
     let mut manual = false;
+    // What the server was told of this session, and whether a transaction is open with changes in it.
+    let (mut read_only, mut open) = (false, Open::default());
+    let mut told_open = false;
     let mut db = match backend::connect(&connection, tunnel.as_deref(), password.clone(), database) {
         Ok(db) => db,
         Err(e) => {
@@ -296,57 +278,37 @@ fn run(connection: Connection, password: Option<String>, database: Option<String
         }
         Err(e) => say(Event::Note { text: e.to_string(), failed: true }),
     };
-    // A database chosen while production was locked.
-    let mut wanted_database: Option<String> = None;
     while let Ok(command) = inbox.recv_blocking() {
-        // Locked again since it connected: nothing more goes to production,
-        // and the session stays, with its transaction, for when it is unlocked.
-        if let Err(locked) = super::guard::may_run(&connection) {
-            let refused = format!("{locked}. Nothing was sent");
-            let alive = match &command {
-                Command::Run(statements) => {
-                    let statement = statements.first().map_or(0..0, |(r, _)| r.clone());
-                    say(Event::Failed { statement, message: refused, at: None }) && say(Event::Idle { stopped: false })
-                }
-                Command::Batch(_) => say(Event::BatchDone { error: Some(refused) }) && say(Event::Idle { stopped: false }),
-                Command::Export { .. } | Command::Import { .. } => say(Event::Note { text: refused, failed: true }) && say(Event::Idle { stopped: false }),
-                Command::Commit | Command::ShowCreate(_) => say(Event::Note { text: refused, failed: true }),
-                // Another database on PostgreSQL is another login: it is taken once unlocked.
-                Command::UseDatabase(name) => {
-                    wanted_database = Some(name.clone());
-                    true
-                }
-                _ => true,
-            };
-            // Nothing reaches the server but ending what is open. Auto-commit turned
-            // on commits it: only turning it off passes.
-            let passes = matches!(command, Command::Rollback | Command::SetManual(true));
-            if matches!(command, Command::SetManual(false)) && !say(Event::Note { text: format!("{locked}. Auto-commit was not turned on"), failed: true }) {
-                break;
-            }
-            if !alive {
-                break;
-            }
-            if !passes {
-                continue;
-            }
+        // Production locked: what only reads runs, in a session its server keeps read-only. Locked again with
+        // changes open, those stay for a Commit once unlocked, or a Rollback.
+        let locked = super::guard::may_write(&connection).err();
+        if locked.is_some() && open.maybe {
+            open = Open { wrote: open.wrote || db.wrote() != Some(false), maybe: false, ..open };
         }
-        // Not on the Rollback that passes while locked: on PostgreSQL that would be a login.
-        if super::guard::may_run(&connection).is_ok()
-            && let Some(name) = wanted_database.take()
-        {
-            match db.use_database(&name) {
-                Ok(()) => current = Some(name),
-                Err(e) => {
-                    if !answer(Err(e)) {
-                        break;
-                    }
-                }
+        if let Some(locked) = &locked {
+            let refused = format!("{locked}. Nothing was sent");
+            let idle = |event| say(event) && say(Event::Idle { stopped: false });
+            let answered = match &command {
+                Command::Run(statements) => statements.iter().find(|(_, sql)| !super::guard::reads(sql, connection.driver)).map(|(place, _)| idle(Event::Failed { statement: place.clone(), message: refused, at: None })),
+                Command::Batch(_) => Some(idle(Event::BatchDone { error: Some(refused) })),
+                Command::Import { .. } => Some(idle(Event::Note { text: refused, failed: true })),
+                Command::Export { sql, .. } if !super::guard::reads(sql, connection.driver) => Some(idle(Event::Note { text: refused, failed: true })),
+                Command::Count(sql) if !super::guard::reads(sql, connection.driver) => Some(idle(Event::Counted { sql: sql.clone(), outcome: Err(refused) })),
+                Command::Commit if open.wrote => Some(say(Event::Note { text: refused, failed: true })),
+                // Turned on, auto-commit commits what is open.
+                Command::SetManual(false) if open.wrote => Some(say(Event::Note { text: format!("{locked}. Auto-commit was not turned on"), failed: true })),
+                _ => None,
+            };
+            match answered {
+                Some(true) => continue,
+                Some(false) => break,
+                None => {}
             }
         }
         // Found dead before anything is sent: nothing is lost, and nothing runs twice.
-        if matches!(command, Command::Run(_) | Command::Export { .. } | Command::Batch(_) | Command::Import { .. }) && !db.ping() {
-            if manual {
+        if matches!(command, Command::Run(_) | Command::Export { .. } | Command::Batch(_) | Command::Import { .. } | Command::Count(_)) && !db.ping() {
+            // Manual mode's, or one begun by hand.
+            if manual || open.by_itself || open.wrote {
                 say(Event::Lost("The connection was lost, with its open transaction. The statement was not sent".into()));
                 break;
             }
@@ -355,6 +317,7 @@ fn run(connection: Connection, password: Option<String>, database: Option<String
                 Ok((new_tunnel, new_db)) => {
                     db = new_db;
                     tunnel = new_tunnel;
+                    read_only = false;
                     *stopping.stopper.lock().unwrap_or_else(|e| e.into_inner()) = Some(db.stopper());
                     if !say(Event::Note { text: format!("The connection had dropped: connected again{}", if db.encrypted() { "" } else { ", not encrypted" }), failed: false }) {
                         break;
@@ -366,6 +329,44 @@ fn run(connection: Connection, password: Option<String>, database: Option<String
                 }
             }
         }
+        if locked.is_some() != read_only && !open.wrote {
+            match db.set_read_only(locked.is_some()) {
+                Ok(()) => read_only = locked.is_some(),
+                // Not without it: the command is not sent to a session that could write.
+                Err(DbError::Gone(text)) => {
+                    say(Event::Lost(text));
+                    break;
+                }
+                Err(e) => {
+                    let text = format!("The server did not take a read-only session, and nothing was sent: {e}");
+                    let runs = matches!(command, Command::Run(_) | Command::Batch(_) | Command::Import { .. } | Command::Export { .. } | Command::Count(_));
+                    if !say(Event::Note { text, failed: true }) || (runs && !say(Event::Idle { stopped: true })) {
+                        break;
+                    }
+                    continue;
+                }
+            }
+        }
+        // Stopped before it began, while the connection was looked at: there was nothing to kill then, so it
+        // is not begun. Marked as running first: a stop from here on kills it.
+        if matches!(command, Command::Export { .. } | Command::Batch(_) | Command::Import { .. } | Command::Count(_)) {
+            stopping.running.store(true, Ordering::Release);
+            if stopping.is_stopped() {
+                stopping.running.store(false, Ordering::Release);
+                let told = !matches!(command, Command::Batch(_)) || say(Event::BatchDone { error: Some("stopped before anything was sent".into()) });
+                if told && say(Event::Idle { stopped: true }) {
+                    continue;
+                }
+                break;
+            }
+        }
+        // There until Commit or Rollback, failed or not.
+        if matches!(command, Command::Batch(_) | Command::Import { .. }) {
+            open.wrote |= manual || open.by_itself;
+        }
+        if matches!(command, Command::Count(_) | Command::Export { .. }) {
+            open.maybe |= (manual || open.by_itself) && !read_only;
+        }
         let alive = match command {
             Command::ListDatabases => answer(db.databases().map(Event::Databases)),
             Command::UseDatabase(name) => match db.use_database(&name) {
@@ -375,9 +376,10 @@ fn run(connection: Connection, password: Option<String>, database: Option<String
                 }
                 Err(e) => answer(Err(e)),
             },
-            Command::Run(statements) => run_all(db.as_mut(), statements, &events, &stopping),
+            Command::Run(statements) => run_all(db.as_mut(), statements, &events, &stopping, |sql, done| {
+                open = open.after(sql, done, manual, read_only, connection.driver);
+            }),
             Command::Batch(statements) => {
-                stopping.running.store(true, Ordering::Release);
                 let outcome = apply_batch(db.as_mut(), &statements, manual);
                 stopping.running.store(false, Ordering::Release);
                 match outcome {
@@ -389,8 +391,24 @@ fn run(connection: Connection, password: Option<String>, database: Option<String
                     Ok(()) => say(Event::BatchDone { error: None }) && say(Event::Idle { stopped: false }),
                 }
             }
+            Command::Count(sql) => {
+                let mut one = OneNumber::default();
+                let outcome = db.run(&sql, &mut one);
+                stopping.running.store(false, Ordering::Release);
+                let stopped = stopping.is_stopped();
+                match outcome {
+                    Err(DbError::Gone(text)) => {
+                        say(Event::Lost(text));
+                        false
+                    }
+                    _ if stopped => say(Event::Idle { stopped }),
+                    outcome => {
+                        let outcome = outcome.map_err(|e| e.to_string()).and_then(|()| one.0.ok_or_else(|| "the server gave no number".to_string()));
+                        say(Event::Counted { sql, outcome }) && say(Event::Idle { stopped })
+                    }
+                }
+            }
             Command::Import { table, columns, path, separator, empty_is_null } => {
-                stopping.running.store(true, Ordering::Release);
                 let outcome = import_csv(db.as_mut(), connection.driver, &table, &columns, &path, separator, empty_is_null, manual, &stopping);
                 stopping.running.store(false, Ordering::Release);
                 let stopped = stopping.is_stopped();
@@ -409,22 +427,27 @@ fn run(connection: Connection, password: Option<String>, database: Option<String
             Command::SetManual(on) => match db.set_manual(on) {
                 Ok(()) => {
                     manual = on;
+                    open = Open::default();
                     let text = if on { "Manual transactions: nothing is kept until Commit" } else { "Auto-commit: each statement is kept at once" };
                     say(Event::Manual(on)) && say(Event::Note { text: text.into(), failed: false })
                 }
                 Err(e) => answer(Err(e)),
             },
             Command::Commit => match db.commit() {
-                Ok(()) => say(Event::Note { text: "Committed".into(), failed: false }) && say(Event::TransactionEnded),
+                Ok(()) => {
+                    open = Open { by_itself: open.by_itself, ..Default::default() };
+                    say(Event::Note { text: "Committed".into(), failed: false }) && say(Event::TransactionEnded)
+                }
                 Err(e) => answer(Err(e)),
             },
             Command::Rollback => match db.rollback() {
-                Ok(()) => say(Event::Note { text: "Rolled back".into(), failed: false }) && say(Event::TransactionEnded),
+                Ok(()) => {
+                    open = Open { by_itself: open.by_itself, ..Default::default() };
+                    say(Event::Note { text: "Rolled back".into(), failed: false }) && say(Event::TransactionEnded)
+                }
                 Err(e) => answer(Err(e)),
             },
-            Command::ShowCreate(table) => answer(db.definition(&table).map(|text| Event::Definition { table, text })),
             Command::Export { sql, format, path, table } => {
-                stopping.running.store(true, Ordering::Release);
                 let outcome = export(db.as_mut(), &sql, format, &path, &table, connection.driver, &stopping);
                 stopping.running.store(false, Ordering::Release);
                 let stopped = stopping.is_stopped();
@@ -436,13 +459,68 @@ fn run(connection: Connection, password: Option<String>, database: Option<String
                 say(note) && say(Event::Idle { stopped })
             }
         };
-        if !alive {
+        if !alive || (told_open != (open.wrote || open.maybe) && !say(Event::Open(open.wrote || open.maybe))) {
             break;
         }
+        told_open = open.wrote || open.maybe;
     }
     *stopping.stopper.lock().unwrap_or_else(|e| e.into_inner()) = None;
     drop(db);
     drop(tunnel);
+}
+
+/// The transaction open in a session: manual mode's, or one the user began.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Open {
+    /// Changes wait in it.
+    wrote: bool,
+    /// Only what reads by its words ran in it, where it could write: a function in a `SELECT` may have.
+    maybe: bool,
+    /// Begun by each statement, as `SET autocommit = 0` was typed.
+    by_itself: bool,
+}
+
+impl Open {
+    /// As it is once this statement ran, or failed.
+    fn after(self, sql: &str, done: bool, manual: bool, read_only: bool, driver: Driver) -> Open {
+        let words = super::statement::top_words(sql);
+        let has = |word: &str| words.iter().any(|w| w == word);
+        let ended = |chained: bool| if done { Open { wrote: chained && !read_only, maybe: false, ..self } } else { self };
+        match words.first().map(String::as_str) {
+            Some("rollback") if has("to") => self,
+            Some("commit" | "end" | "abort" | "rollback") => ended(has("chain") && !has("no")),
+            Some("begin" | "start") => Open { wrote: true, ..self },
+            Some("set") if driver == Driver::MySql && has("autocommit") => {
+                let on = !["0", "off", "false"].iter().any(|w| has(w));
+                match done {
+                    // Turned on, it commits what is open.
+                    true if on => Open::default(),
+                    true => Open { by_itself: true, ..self },
+                    false => self,
+                }
+            }
+            _ if !(manual || self.by_itself) => self,
+            _ if super::guard::reads(sql, driver) => Open { maybe: self.maybe || !read_only, ..self },
+            _ => Open { wrote: true, ..self },
+        }
+    }
+}
+
+/// The first cell of the first row, as a number.
+#[derive(Default)]
+struct OneNumber(Option<u64>);
+
+impl Sink for OneNumber {
+    fn columns(&mut self, _: Vec<ColumnInfo>) -> Flow {
+        Flow::Go
+    }
+
+    fn row(&mut self, row: Row, _: usize) -> Flow {
+        self.0 = self.0.or_else(|| row.first()?.copied().parse().ok());
+        Flow::Go
+    }
+
+    fn done(&mut self, _: u64) {}
 }
 
 /// How many rows a statement of a batch changed.
@@ -613,15 +691,18 @@ impl Sink for ToWindow<'_> {
     }
 }
 
-/// False when the session is over.
-fn run_all(db: &mut dyn Backend, statements: Vec<(Range<usize>, String)>, events: &Sender<Event>, stopping: &Stopping) -> bool {
+/// False when the session is over. `ran` hears of each statement sent, and whether it went through.
+fn run_all(db: &mut dyn Backend, statements: Vec<(Range<usize>, String)>, events: &Sender<Event>, stopping: &Stopping, mut ran: impl FnMut(&str, bool)) -> bool {
     for (place, sql) in statements {
+        // Before the look at `stopped`: a stop that comes after it has something to kill.
+        stopping.running.store(true, Ordering::Release);
         if stopping.is_stopped() {
+            stopping.running.store(false, Ordering::Release);
             break;
         }
-        stopping.running.store(true, Ordering::Release);
         let mut sink = ToWindow { events, stopping, place: place.clone(), began: Instant::now(), batch: Vec::with_capacity(BATCH), rows: 0, bytes: 0, cut: false, gone: false };
         let outcome = db.run(&sql, &mut sink);
+        ran(&sql, outcome.is_ok());
         sink.flush();
         let gone = sink.gone;
         stopping.running.store(false, Ordering::Release);
@@ -711,5 +792,28 @@ fn export(db: &mut dyn Backend, sql: &str, format: Format, path: &Path, table: &
             let _ = std::fs::remove_file(&partial);
             Err(e)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Driver, Open};
+
+    #[test]
+    fn a_transaction_is_followed_by_what_ran_in_it() {
+        let ran = |manual: bool, read_only: bool, texts: &[&str]| texts.iter().fold(Open::default(), |open, sql| open.after(sql, true, manual, read_only, Driver::MySql));
+        let (wrote, maybe) = (Open { wrote: true, ..Default::default() }, Open { maybe: true, ..Default::default() });
+        assert_eq!(ran(false, false, &["SELECT f()", "DELETE FROM t"]), Open::default(), "each kept at once");
+        assert_eq!(ran(true, false, &["SELECT f()"]), maybe);
+        assert_eq!(ran(true, true, &["SELECT f()"]), Open::default(), "the server refuses it there");
+        assert_eq!(ran(true, false, &["DELETE FROM t"]), wrote);
+        assert_eq!(ran(true, false, &["DELETE FROM t", "ROLLBACK TO s"]), wrote);
+        assert_eq!(ran(true, false, &["DELETE FROM t", "COMMIT"]), Open::default());
+        assert_eq!(ran(false, false, &["BEGIN", "COMMIT AND CHAIN"]), wrote);
+        assert_eq!(ran(false, false, &["BEGIN", "COMMIT AND NO CHAIN"]), Open::default());
+        assert!(ran(false, false, &["SET autocommit=0", "DELETE FROM t"]).wrote);
+        assert!(ran(false, false, &["SET autocommit = OFF", "COMMIT", "SELECT f()"]).maybe);
+        assert_eq!(ran(false, false, &["SET autocommit=0", "DELETE FROM t", "SET autocommit=1"]), Open::default());
+        assert_eq!(wrote.after("COMMIT", false, true, false, Driver::MySql), wrote, "one that failed ends nothing");
     }
 }

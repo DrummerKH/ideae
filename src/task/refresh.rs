@@ -111,6 +111,7 @@ impl TaskView {
             let picked = poll_base.lock().unwrap().clone();
             known.base_hint = poll_hint.lock().unwrap().clone();
             let Ok((open, open_known)) = this.update(cx, |this, cx| this.open_files_known(cx)) else { break };
+            let Ok((versions, versions_of)) = this.update(cx, |this, cx| this.versions_open(cx)) else { break };
             let Ok(light) = this.read_with(cx, |this, _| !this.visible) else { break };
             // A review's diff since it was read to, in view: when HEAD, its base or the mark moved.
             let Ok((review, asked)) = this.update(cx, |this, _| (this.review && !light, this.review && !light && std::mem::take(&mut this.diffs.since_asked))) else { break };
@@ -119,7 +120,7 @@ impl TaskView {
             // A remote project's main thread: when its team's file there was last changed.
             let Ok(team_file) = this.read_with(cx, |this, _| (this.main_thread && crate::hosts::is_remote(&this.root)).then(|| this.root.join(crate::services::FILE))) else { break };
             let watching = poll_watching.clone();
-            let (read, patch, branch, shared, staged, since, on_disk, now_seen, now_known, team_stamp) = cx
+            let (read, patch, branch, shared, staged, since, on_disk, now_seen, now_known, team_stamp, versions_seen) = cx
                 .background_spawn(async move {
                     let mut read = git::refresh(&root, picked, light, &mut known);
                     let base_at = review.then(|| read.info.base.as_deref().and_then(|base| git::commit_of(&root, base))).flatten().unwrap_or_default();
@@ -160,7 +161,8 @@ impl TaskView {
                         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(None),
                         Err(_) => None,
                     });
-                    (read, patch, branch, shared, staged, since, changed_on_disk(open_known), seen, known, team_stamp)
+                    let versions_seen: Vec<_> = versions_of.iter().map(|file| crate::hostfs::stat(file).ok().map(|stat| (stat.modified, stat.len))).collect();
+                    (read, patch, branch, shared, staged, since, changed_on_disk(open_known), seen, known, team_stamp, versions_seen)
                 })
                 .await;
             let git::Refreshed { files, ignored, info, states, base, stashes, failed, light, made_of, .. } = read;
@@ -247,6 +249,7 @@ impl TaskView {
                     this.apply_ignored(ignored, cx);
                 }
                 this.apply_branch(info, cx);
+                this.sync_versions(versions, versions_seen, cx);
                 this.sync_pr_threads(cx);
                 // Asked to start its servers before git was read in full: now it knows what changed (or asks again).
                 if std::mem::take(&mut this.lsp_warm_pending) {

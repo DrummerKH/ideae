@@ -280,15 +280,7 @@ impl Render for Workspace {
                                 .children((shown.show_tokens && !quiet).then(|| self.render_limits(cx)).flatten())
                                 .children(self.render_update(cx).filter(|_| !presenting))
                                 .children(self.render_behind(cx).filter(|_| !presenting))
-                                .children(crate::db::guard::unlocked_until().map(|until| {
-                                    Button::new("production-unlocked")
-                                        .xsmall()
-                                        .ghost()
-                                        .label(format!("PRODUCTION unlocked {until}"))
-                                        .text_color(crate::theme::signals(cx).bad)
-                                        .tooltip("Statements run on production connections until then. Click to lock now")
-                                        .on_click(|_, _, cx| crate::task::lock_now(cx))
-                                }))
+                                .children(crate::task::unlocked_button(cx))
                                 .children(crate::db::secret_ref::unlocked::files().into_iter().map(|(file, until)| {
                                     use crate::db::secret_ref::{Kdbx, unlocked};
                                     Button::new(SharedString::from(format!("kdbx-open-{}", file.display())))
@@ -532,6 +524,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &LanguageServerSettings, window, cx| {
                 this.open_settings_at(settings_ui::LSP_PAGE, window, cx)
             }))
+            .on_action(cx.listener(|this, _: &DatabaseSettings, window, cx| this.open_settings_at(settings_ui::DATABASES_PAGE, window, cx)))
             .on_action(cx.listener(|this, _: &palette::CommandPalette, window, cx| this.command_palette(window, cx)))
             .on_action(cx.listener(|this, _: &palette::RecentPlaces, window, cx| this.recent_tasks(window, cx)))
             .on_action(cx.listener(|this, _: &palette::NextWaiting, window, cx| this.next_waiting(window, cx)))
@@ -540,7 +533,7 @@ impl Render for Workspace {
     }
 }
 
-actions!(ideae, [InterfaceLarger, InterfaceSmaller, InterfaceAsSystem, GoToFile, SearchEverywhere, GoToSymbol, FindInFiles, ReplaceInFiles, NewTask, AskQuestion, Quit, OpenSettings, LanguageServerSettings, SwitchTheme]);
+actions!(ideae, [InterfaceLarger, InterfaceSmaller, InterfaceAsSystem, GoToFile, SearchEverywhere, GoToSymbol, FindInFiles, ReplaceInFiles, NewTask, AskQuestion, Quit, OpenSettings, LanguageServerSettings, DatabaseSettings, SwitchTheme]);
 
 impl Workspace {
     pub fn new_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {

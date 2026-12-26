@@ -99,6 +99,10 @@ mod refresh_tests;
 mod blame_tests;
 
 #[cfg(all(test, unix))]
+#[path = "tests/versions.rs"]
+mod versions_tests;
+
+#[cfg(all(test, unix))]
 #[path = "tests/edge.rs"]
 mod edge_tests;
 

@@ -98,7 +98,7 @@ impl TaskView {
                     }
                 });
             }
-            Some(TabKind::ServerLog(_) | TabKind::Resources(_) | TabKind::Insights(_) | TabKind::Child(_)) => self.remove_tab(ix, window, cx),
+            Some(TabKind::Versions(_) | TabKind::ServerLog(_) | TabKind::Resources(_) | TabKind::Insights(_) | TabKind::Child(_)) => self.remove_tab(ix, window, cx),
             Some(TabKind::File(_) | TabKind::Browser(_) | TabKind::Binary(_) | TabKind::Diff(_) | TabKind::Changes | TabKind::History) => {
                 self.remember_closed(ix, cx);
                 self.remove_tab(ix, window, cx)
@@ -313,6 +313,8 @@ pub(super) enum TabKind {
     Binary(Entity<BinaryView>),
     /// The worktree against a commit, a branch or a stash: not kept over a restart.
     Diff(Entity<DiffTab>),
+    /// A file's versions, each with what it changed: not kept over a restart.
+    Versions(Entity<versions::VersionsView>),
     /// A language server's log: not kept over a restart.
     ServerLog(Entity<server_log::ServerLogView>),
     Resources(Entity<resources::ResourcesView>),
@@ -425,6 +427,8 @@ pub(super) struct TabItem {
     pub(super) used: u64,
     /// The agent it runs: its terminal or its chat.
     pub(super) agent: Option<Who>,
+    /// A database table's rows, not a file as the name would tell.
+    pub(super) table: bool,
 }
 
 pub(super) fn use_tick() -> u64 {
@@ -447,6 +451,7 @@ impl TabItem {
             pinned: false,
             used: use_tick(),
             agent: None,
+            table: false,
         }
     }
 }
@@ -492,7 +497,7 @@ pub(super) fn closed_in_bulk(tab: &TabItem, cx: &App) -> bool {
         && !(crate::style::look().tab_heads && view_rank(tab).is_some())
         && match &tab.kind {
             TabKind::File(f) => !f.read(cx).must_keep(cx),
-            TabKind::Binary(_) | TabKind::Browser(_) | TabKind::Diff(_) | TabKind::ServerLog(_) | TabKind::Resources(_) | TabKind::Insights(_) | TabKind::Child(_) | TabKind::Changes | TabKind::History => true,
+            TabKind::Binary(_) | TabKind::Browser(_) | TabKind::Diff(_) | TabKind::Versions(_) | TabKind::ServerLog(_) | TabKind::Resources(_) | TabKind::Insights(_) | TabKind::Child(_) | TabKind::Changes | TabKind::History => true,
             TabKind::Terminal(_) | TabKind::Chat(_) | TabKind::Asleep | TabKind::ShellLater => false,
         }
 }

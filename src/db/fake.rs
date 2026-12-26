@@ -4,7 +4,9 @@
 //!
 //! What the server does goes by the statement: `SELECT rows N` sends N rows,
 //! `SELECT sleep` waits to be killed, `UPDATE…` changes three rows, a
-//! transaction begins and ends, and what it does not know is a syntax error.
+//! transaction begins and ends, a change of `BOOM` breaks a key, one of `MANY` changes
+//! two rows, `SELECT last` is answered and then the server hangs up, `people` is a table of [`PEOPLE`] rows with a key,
+//! and what it does not know is a syntax error.
 
 use std::{
     collections::HashSet,
@@ -26,9 +28,12 @@ const UTF8: u16 = 45;
 const ARGS_ENV: &str = "IDEAE_FAKE_SSH_ARGS";
 const PID_ENV: &str = "IDEAE_FAKE_SSH_PID";
 
+/// Rows of the table `people`.
+pub const PEOPLE: u64 = 700;
+
 type Killed = Arc<Mutex<HashSet<u32>>>;
 /// The statements the server was sent, in order.
-type Heard = Arc<Mutex<Vec<String>>>;
+pub type Heard = Arc<Mutex<Vec<String>>>;
 
 /// Starts the server; gives its port.
 fn serve() -> u16 {
@@ -36,7 +41,7 @@ fn serve() -> u16 {
 }
 
 /// And what it is sent.
-fn serve_hearing() -> (u16, Heard) {
+pub fn serve_hearing() -> (u16, Heard) {
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let port = listener.local_addr().unwrap().port();
     let killed: Killed = Arc::default();
@@ -47,7 +52,7 @@ fn serve_hearing() -> (u16, Heard) {
         for stream in listener.incoming().flatten() {
             let (killed, heard, id) = (killed.clone(), told.clone(), ids.fetch_add(1, Ordering::Relaxed));
             std::thread::spawn(move || {
-                let _ = Client { stream, seq: 0, id, killed, heard }.run();
+                let _ = Client { stream, seq: 0, id, killed, heard, prepared: Vec::new() }.run();
             });
         }
     });
@@ -60,6 +65,8 @@ struct Client {
     id: u32,
     killed: Killed,
     heard: Heard,
+    /// The statements prepared, by their number from 1.
+    prepared: Vec<String>,
 }
 
 fn lenenc(out: &mut Vec<u8>, text: &[u8]) {
@@ -121,10 +128,18 @@ impl Client {
     }
 
     fn columns(&mut self, columns: &[(&str, u8)]) -> std::io::Result<()> {
+        self.columns_of("", "", columns)
+    }
+
+    fn columns_of(&mut self, database: &str, table: &str, columns: &[(&str, u8)]) -> std::io::Result<()> {
         self.send(&[columns.len() as u8])?;
+        self.described(database, table, columns)
+    }
+
+    fn described(&mut self, database: &str, table: &str, columns: &[(&str, u8)]) -> std::io::Result<()> {
         for (name, kind) in columns {
             let mut body = Vec::new();
-            for part in ["def", "", "", "", name, name] {
+            for part in ["def", database, table, table, name, name] {
                 lenenc(&mut body, part.as_bytes());
             }
             body.push(0x0c);
@@ -156,6 +171,66 @@ impl Client {
         self.eof()
     }
 
+    /// The answers to what a schema is read with, as text columns.
+    fn schema_rows(sql: &str) -> (usize, Vec<Vec<&'static str>>) {
+        if sql.starts_with("SELECT CONCAT_WS(") {
+            (1, vec![vec!["as-it-is"]])
+        } else if sql.contains("JOIN information_schema.TABLES") {
+            let table = |name, kind, columns: &[(&'static str, &'static str, &'static str)]| columns.iter().map(|(column, of, key)| vec![name, kind, *column, *of, "NO", *key]).collect::<Vec<_>>();
+            let mut rows = table("people", "BASE TABLE", &[("id", "bigint", "PRI"), ("name", "varchar(80)", "")]);
+            rows.extend(table("recent", "VIEW", &[("id", "bigint", "")]));
+            (6, rows)
+        } else if sql.contains("STATISTICS") || sql.contains("KEY_COLUMN_USAGE") {
+            (4, Vec::new())
+        } else {
+            (2, Vec::new())
+        }
+    }
+
+    fn prepare(&mut self, sql: String) -> std::io::Result<()> {
+        let (columns, asked) = (Self::schema_rows(&sql).0, sql.matches('?').count());
+        self.prepared.push(sql);
+        let mut body = vec![0];
+        body.extend_from_slice(&(self.prepared.len() as u32).to_le_bytes());
+        body.extend_from_slice(&[columns as u8, 0, asked as u8, 0, 0, 0, 0]);
+        self.send(&body)?;
+        for count in [asked, columns] {
+            self.described("", "", &vec![("c", TYPE_STRING); count])?;
+        }
+        Ok(())
+    }
+
+    fn execute(&mut self, id: u32) -> std::io::Result<()> {
+        let (columns, rows) = Self::schema_rows(&self.prepared[id as usize - 1]);
+        self.columns(&vec![("c", TYPE_STRING); columns])?;
+        for row in rows {
+            // No NULLs: a bit for each column, two first ones kept free.
+            let mut body = vec![0; 1 + (columns + 9) / 8];
+            for cell in row {
+                lenenc(&mut body, cell.as_bytes());
+            }
+            self.send(&body)?;
+        }
+        self.eof()
+    }
+
+    /// `SELECT … FROM people` through its page and its filter.
+    fn people(&mut self, upper: &str) -> std::io::Result<()> {
+        if upper.contains("NOSUCH") {
+            return self.err(1054, "Unknown column 'nosuch' in 'where clause'");
+        }
+        if upper.contains("COUNT(*)") {
+            return self.one_column("count", &[&PEOPLE.to_string()]);
+        }
+        let after = |word: &str| upper.rsplit_once(word).and_then(|(_, rest)| rest.split_whitespace().next()?.parse::<u64>().ok());
+        let (from, most) = (after(" OFFSET ").unwrap_or(0), after(" LIMIT ").unwrap_or(PEOPLE));
+        self.columns_of("app", "people", &[("id", TYPE_LONGLONG), ("name", TYPE_STRING)])?;
+        for id in from + 1..=PEOPLE.min(from + most) {
+            self.row(&[Some(&id.to_string()), Some(&format!("Person {id}"))])?;
+        }
+        self.eof()
+    }
+
     fn was_killed(&self) -> bool {
         self.killed.lock().unwrap().remove(&self.id)
     }
@@ -163,7 +238,7 @@ impl Client {
     fn query(&mut self, sql: &str) -> std::io::Result<()> {
         self.heard.lock().unwrap().push(sql.to_string());
         let upper = sql.to_ascii_uppercase();
-        if upper == "START TRANSACTION READ ONLY" || upper == "ROLLBACK" {
+        if ["START TRANSACTION READ ONLY", "START TRANSACTION", "ROLLBACK", "BEGIN", "COMMIT"].contains(&upper.as_str()) || upper.starts_with("SET SESSION TRANSACTION") {
             return self.ok(0);
         }
         if upper.starts_with("SELECT @@") {
@@ -178,6 +253,26 @@ impl Client {
         if let Some(id) = upper.strip_prefix("KILL QUERY ") {
             self.killed.lock().unwrap().insert(id.trim().parse().unwrap_or(0));
             return self.ok(0);
+        }
+        if upper.starts_with("SELECT") && upper.contains("FROM `PEOPLE`") {
+            return self.people(&upper);
+        }
+        if upper.contains("BOOM") {
+            return self.err(1062, "Duplicate entry 'boom' for key 'name'");
+        }
+        if upper.starts_with("EXPLAIN ") {
+            return self.one_column("plan", &["all of it"]);
+        }
+        if upper.starts_with("SET AUTOCOMMIT") {
+            return self.ok(0);
+        }
+        if upper == "SELECT LAST" {
+            self.one_column("last", &["1"])?;
+            return Err(std::io::ErrorKind::ConnectionAborted.into());
+        }
+        if let Some(what) = ["UPDATE `PEOPLE`", "INSERT INTO `PEOPLE`", "DELETE FROM `PEOPLE`"].iter().find(|w| upper.starts_with(**w)) {
+            let rows = if what.starts_with("INSERT") { upper.matches("), (").count() + 1 } else { 1 + usize::from(upper.contains("MANY")) };
+            return self.ok(rows as u8);
         }
         if upper.starts_with("UPDATE") {
             return self.ok(3);
@@ -219,6 +314,10 @@ impl Client {
                     let sql = String::from_utf8_lossy(&packet[1..]).into_owned();
                     self.query(sql.trim())?;
                 }
+                Some(0x16) => self.prepare(String::from_utf8_lossy(&packet[1..]).into_owned())?,
+                Some(0x17) => self.execute(u32::from_le_bytes(packet[1..5].try_into().unwrap()))?,
+                // A statement closed: never answered.
+                Some(0x19) => {}
                 _ => self.ok(0)?,
             }
         }
@@ -344,10 +443,11 @@ mod tests {
             masked_columns: None,
             password_ref: None,
             keyring_left: false,
+            seen: Default::default(),
         };
         // Production locked: running asks nothing of the lock (the question's Run unlocks it first, `task/db_ask.rs`).
         let _one = super::super::guard::TESTS.lock().unwrap_or_else(|e| e.into_inner());
-        super::super::guard::lock();
+        super::super::guard::lock_all();
         let told = for_agents::run(&connection, Some("secret".into()), None, "SELECT rows 250", for_agents::MOST_TEXT, Default::default()).unwrap();
         let lines: Vec<&str> = told.lines().collect();
         assert!(lines[0].starts_with("The first 200 rows (there are more)"), "{}", lines[0]);
@@ -369,13 +469,198 @@ mod tests {
     }
 
     #[test]
-    fn the_database_panel_lists_a_connection_s_databases() {
+    fn a_transaction_left_open_stays_when_production_locks_again() {
+        let (port, heard) = serve_hearing();
+        let _one = super::super::guard::TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        super::super::guard::lock_all();
+        let connection: Connection = serde_json::from_value(serde_json::json!({
+            "id": "left-open", "name": "Live", "host": "127.0.0.1", "port": port, "user": "me", "production": true
+        }))
+        .unwrap();
+        super::super::guard::unlock_for("left-open", Some(Duration::from_secs(60)));
+        let (session, events) = Session::start(connection, Some("secret".into()), None);
+        assert!(matches!(until(&events, |e| matches!(e, Event::Connected { .. } | Event::Lost(_))), Event::Connected { .. }));
+        // The third fails: the `COMMIT` after it is never sent, and what the second did is still open.
+        let texts = ["BEGIN", "UPDATE t SET a = 1", "UPDTE t", "COMMIT"];
+        session.run(texts.iter().enumerate().map(|(at, sql)| (at..at + 1, sql.to_string())).collect());
+        until(&events, |e| matches!(e, Event::Idle { .. }));
+        super::super::guard::lock("left-open");
+        let (rows, _, _, failed) = run(&session, &events, "SELECT rows 1");
+        assert_eq!((rows.len(), failed), (1, None));
+        session.commit();
+        assert!(matches!(until(&events, |e| matches!(e, Event::Note { .. } | Event::TransactionEnded)), Event::Note { failed: true, .. }), "a Commit waits for the unlock");
+        let sent = |heard: &Heard| heard.lock().unwrap().iter().filter(|s| s.starts_with("ROLLBACK") || s.starts_with("COMMIT") || s.starts_with("SET SESSION")).cloned().collect::<Vec<_>>();
+        assert_eq!(sent(&heard), Vec::<String>::new(), "nothing rolled it back");
+        session.rollback();
+        until(&events, |e| matches!(e, Event::TransactionEnded));
+        run(&session, &events, "SELECT rows 1");
+        assert_eq!(sent(&heard), ["ROLLBACK", "ROLLBACK", "SET SESSION TRANSACTION READ ONLY"], "over: read-only from now on");
+    }
+
+    #[test]
+    fn what_a_select_may_have_written_is_not_rolled_back_by_the_lock() {
+        let (port, heard) = serve_hearing();
+        let _one = super::super::guard::TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        super::super::guard::lock_all();
+        let connection = Connection { production: true, ..plain("may-hold", port) };
+        super::super::guard::unlock_for("may-hold", Some(Duration::from_secs(60)));
+        let (session, events) = Session::start(connection, Some("secret".into()), None);
+        session.set_manual(true);
+        until(&events, |e| matches!(e, Event::Manual(true)));
+        run(&session, &events, "SELECT rows 1");
+        assert!(matches!(until(&events, |e| matches!(e, Event::Open(_))), Event::Open(true)));
+        super::super::guard::lock("may-hold");
+        session.commit();
+        assert!(matches!(until(&events, |e| matches!(e, Event::Note { failed: true, .. } | Event::TransactionEnded)), Event::Note { .. }), "not told Committed");
+        let ends = |heard: &Heard| heard.lock().unwrap().iter().filter(|s| matches!(s.as_str(), "ROLLBACK" | "COMMIT")).cloned().collect::<Vec<_>>();
+        assert_eq!(ends(&heard), Vec::<String>::new());
+        super::super::guard::unlock_for("may-hold", Some(Duration::from_secs(60)));
+        session.commit();
+        until(&events, |e| matches!(e, Event::TransactionEnded));
+        assert_eq!(ends(&heard), ["COMMIT"]);
+        super::super::guard::lock_all();
+    }
+
+    fn plain(id: &str, port: u16) -> Connection {
+        serde_json::from_value(serde_json::json!({ "id": id, "name": id, "host": "127.0.0.1", "port": port, "user": "me" })).unwrap()
+    }
+
+    fn started(id: &str) -> (Session, async_channel::Receiver<Event>, Heard) {
+        let (port, heard) = serve_hearing();
+        let (session, events) = Session::start(plain(id, port), Some("secret".into()), None);
+        assert!(matches!(until(&events, |e| matches!(e, Event::Connected { .. } | Event::Lost(_))), Event::Connected { .. }));
+        (session, events, heard)
+    }
+
+    /// What the server was sent to change something, in order; forgotten once told.
+    fn changes(heard: &Heard) -> Vec<String> {
+        let sent = std::mem::take(&mut *heard.lock().unwrap());
+        sent.into_iter().filter(|s| ["START", "UPDATE", "INSERT", "DELETE", "COMMIT", "ROLLBACK", "SET autocommit"].iter().any(|w| s.starts_with(w))).collect()
+    }
+
+    #[test]
+    fn saved_cells_are_kept_all_or_none() {
+        let (session, events, heard) = started("cells");
+        let save = |statements: &[&str]| {
+            session.apply_batch(statements.iter().map(|s| s.to_string()).collect());
+            let Event::BatchDone { error } = until(&events, |e| matches!(e, Event::BatchDone { .. })) else { unreachable!() };
+            until(&events, |e| matches!(e, Event::Idle { .. }));
+            error
+        };
+        let (good, broken, many) = ("UPDATE `people` SET `name` = 'A' WHERE `id` = 1", "UPDATE `people` SET `name` = 'boom' WHERE `id` = 2", "UPDATE `people` SET `name` = 'many'");
+        assert_eq!(save(&[good, good]), None);
+        assert_eq!(changes(&heard), ["START TRANSACTION", good, good, "COMMIT"]);
+        assert!(save(&[good, broken, good]).is_some_and(|e| e.contains("Duplicate entry")));
+        assert_eq!(changes(&heard), ["START TRANSACTION", good, broken, "ROLLBACK"], "nothing after the one refused, and nothing kept");
+        assert!(save(&[many]).is_some_and(|e| e.contains("would change 2 rows")));
+        assert_eq!(changes(&heard), ["START TRANSACTION", many, "ROLLBACK"], "one cell is one row");
+        // In the user's own transaction: theirs to end.
+        session.set_manual(true);
+        until(&events, |e| matches!(e, Event::Manual(true)));
+        assert_eq!(save(&[good]), None);
+        assert!(save(&[broken]).is_some());
+        assert_eq!(changes(&heard), ["SET autocommit = 0", good, broken]);
+    }
+
+    #[test]
+    fn a_csv_file_goes_in_whole_or_not_at_all() {
+        let (session, events, heard) = started("csv");
+        let dir = crate::testing::fresh("sql-import");
+        std::fs::create_dir_all(&dir).unwrap();
+        let import = |text: &str| {
+            let path = dir.join("in.csv");
+            std::fs::write(&path, text).unwrap();
+            session.import_csv("people".into(), vec!["id".into(), "name".into()], path, b',', true);
+            let Event::Note { text, failed } = until(&events, |e| matches!(e, Event::Note { .. })) else { unreachable!() };
+            until(&events, |e| matches!(e, Event::Idle { .. }));
+            (text, failed)
+        };
+        let rows: String = (0..450).map(|i| format!("{i},Ann\n")).collect();
+        assert_eq!(import(&format!("id,name\n{rows}")), ("Imported 450 rows into people".to_string(), false));
+        let sent = changes(&heard);
+        assert_eq!((sent.len(), sent[0].as_str(), sent[4].as_str()), (5, "START TRANSACTION", "COMMIT"), "a few hundred rows a statement");
+        // A field left empty is NULL, one in quotes an empty string, a quote is no way out.
+        assert!(!import("id,name\n1,\n2,\"\"\n3,it's\n").1);
+        assert_eq!(changes(&heard)[1], "INSERT INTO `people` (`id`, `name`) VALUES ('1', NULL), ('2', ''), ('3', 'it''s')");
+        for (broken, why) in [("id,name\n1,Ann\n2\n", "Record 2 has 1 fields"), ("id,name\n1,boom\n", "Duplicate entry")] {
+            let (said, failed) = import(broken);
+            assert!(failed && said.starts_with("Nothing was imported") && said.contains(why), "{said}");
+            assert_eq!(changes(&heard).last().map(String::as_str), Some("ROLLBACK"));
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_export_has_every_row_and_a_failed_one_leaves_no_file() {
+        let (session, events, _) = started("export");
+        let dir = crate::testing::fresh("sql-export");
+        std::fs::create_dir_all(&dir).unwrap();
+        let export = |sql: &str, name: &str| {
+            session.export(sql.into(), crate::db::export::Format::Csv, dir.join(name), "t".into());
+            let Event::Note { failed, .. } = until(&events, |e| matches!(e, Event::Note { .. })) else { unreachable!() };
+            until(&events, |e| matches!(e, Event::Idle { .. }));
+            failed
+        };
+        assert!(!export(&format!("SELECT rows {}", MOST_ROWS + 5), "all.csv"));
+        assert_eq!(std::fs::read_to_string(dir.join("all.csv")).unwrap().lines().count(), MOST_ROWS + 6, "past the table's limit, and its header");
+        std::fs::write(dir.join("kept.csv"), "of before").unwrap();
+        assert!(export("nonsense", "kept.csv"));
+        assert_eq!(std::fs::read_to_string(dir.join("kept.csv")).unwrap(), "of before");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "no half of a file");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_count_is_a_number_or_why_not() {
+        let (session, events, _) = started("count");
+        let count = |sql: &str| {
+            session.count(sql.into());
+            let Event::Counted { outcome, .. } = until(&events, |e| matches!(e, Event::Counted { .. })) else { unreachable!() };
+            until(&events, |e| matches!(e, Event::Idle { .. }));
+            outcome
+        };
+        assert_eq!(count("SELECT COUNT(*) FROM `people`"), Ok(PEOPLE));
+        assert!(count("SELECT COUNT(*) FROM `people` WHERE nosuch = 1").is_err_and(|e| e.contains("nosuch")));
+        assert!(count("SELECT rows 0").is_err(), "no row, no number");
+        // Stopped, at once or while the server works, it says nothing of a number, and the next statement runs.
+        for after in [0, 30, 150] {
+            let began = Instant::now();
+            session.count("SELECT sleep".into());
+            std::thread::sleep(Duration::from_millis(after));
+            session.stop();
+            assert!(matches!(until(&events, |e| matches!(e, Event::Counted { .. } | Event::Idle { .. })), Event::Idle { stopped: true }));
+            assert!(began.elapsed() < Duration::from_secs(5), "stopped after {after} ms, it ran on");
+        }
+        assert_eq!(run(&session, &events, "SELECT rows 1").0.len(), 1);
+    }
+
+    #[test]
+    fn a_dropped_connection_is_made_again_unless_a_transaction_went_with_it() {
+        let (session, events, heard) = started("dropped");
+        let sent = |sql: &str| heard.lock().unwrap().iter().filter(|s| *s == sql).count();
+        run(&session, &events, "SELECT last");
+        session.run(statement("UPDATE t SET a = 1 WHERE b = 2"));
+        assert!(matches!(until(&events, |e| matches!(e, Event::Note { .. } | Event::Lost(_))), Event::Note { failed: false, .. }), "connected again, and said so");
+        until(&events, |e| matches!(e, Event::Idle { .. }));
+        assert_eq!(sent("UPDATE t SET a = 1 WHERE b = 2"), 1, "sent once");
+        // One begun by hand is as good as manual mode's.
+        run(&session, &events, "BEGIN");
+        run(&session, &events, "SELECT last");
+        session.run(statement("UPDATE t SET a = 2 WHERE b = 2"));
+        let Event::Lost(said) = until(&events, |e| matches!(e, Event::Lost(_) | Event::Idle { .. })) else { panic!("went on without its transaction") };
+        assert!(said.contains("not sent"), "{said}");
+        assert_eq!(sent("UPDATE t SET a = 2 WHERE b = 2"), 0);
+    }
+
+    #[test]
+    fn the_database_panel_lists_a_connection_s_databases_and_locked_production_only_reads() {
+        let (port, heard) = serve_hearing();
         let connection = Connection {
             id: "panel".into(),
             name: "Direct".into(),
             driver: super::super::config::Driver::MySql,
             host: "127.0.0.1".into(),
-            port: serve(),
+            port,
             user: "me".into(),
             database: None,
             ssh: None,
@@ -388,28 +673,30 @@ mod tests {
             masked_columns: None,
             password_ref: None,
             keyring_left: false,
+            seen: Default::default(),
         };
-        assert_eq!(super::super::browse::databases(&connection, Some("secret".into())), Ok(vec!["app".to_string(), "other".to_string()]));
+        assert_eq!(super::super::browse::databases(&connection, Some("secret".into())), Ok((vec!["app".to_string(), "other".to_string()], None)));
 
-        // Production, locked: nothing connects to it, whatever the password.
+        // Production, locked: it connects and reads, in a session its server keeps read-only; nothing else is sent.
         let _one = super::super::guard::TESTS.lock().unwrap_or_else(|e| e.into_inner());
-        super::super::guard::lock();
+        super::super::guard::lock_all();
         let production = Connection { production: true, ..connection };
-        assert_eq!(super::super::browse::databases(&production, Some("secret".into())), Err(super::super::guard::LOCKED.to_string()));
-        let (_session, events) = Session::start(production.clone(), Some("secret".into()), None);
-        assert!(matches!(until(&events, |_| true), Event::Lost(said) if said == super::super::guard::LOCKED));
-
-        // Locked again while connected: the statement is refused, the session stays.
-        super::super::guard::unlock_for(Some(Duration::from_secs(60)));
+        assert!(super::super::session::test(&production, Some("secret".into())).is_ok_and(|v| v.contains("fake")));
+        assert!(super::super::browse::databases(&production, Some("secret".into())).is_ok());
         let (session, events) = Session::start(production, Some("secret".into()), None);
         assert!(matches!(until(&events, |e| matches!(e, Event::Connected { .. } | Event::Lost(_))), Event::Connected { .. }));
-        super::super::guard::lock();
-        let (rows, _, _, failed) = run(&session, &events, "SELECT rows 2");
-        assert!(rows.is_empty() && failed.is_some_and(|f| f.starts_with(super::super::guard::LOCKED)));
-        super::super::guard::unlock_for(Some(Duration::from_secs(60)));
         let (rows, _, _, failed) = run(&session, &events, "SELECT rows 2");
         assert_eq!((rows.len(), failed), (2, None));
-        super::super::guard::lock();
+        let (_, _, _, failed) = run(&session, &events, "UPDATE t SET a = 1");
+        assert!(failed.is_some_and(|f| f.starts_with(super::super::guard::LOCKED)));
+        super::super::guard::unlock_for("panel", Some(Duration::from_secs(60)));
+        let (_, _, affected, failed) = run(&session, &events, "UPDATE t SET a = 2");
+        assert_eq!((affected, failed), (3, None));
+        super::super::guard::lock("panel");
+        let (_, _, _, failed) = run(&session, &events, "UPDATE t SET a = 3");
+        assert!(failed.is_some());
+        let told: Vec<String> = heard.lock().unwrap().iter().filter(|s| s.starts_with("SET SESSION") || s.starts_with("UPDATE") || s.starts_with("SELECT rows")).cloned().collect();
+        assert_eq!(told, ["SET SESSION TRANSACTION READ ONLY", "SELECT rows 2", "SET SESSION TRANSACTION READ WRITE", "UPDATE t SET a = 2"]);
     }
 
     #[test]
@@ -448,6 +735,7 @@ mod tests {
             masked_columns: None,
             password_ref: None,
             keyring_left: false,
+            seen: Default::default(),
         };
 
         let (session, events) = Session::start(connection.clone(), Some("secret".into()), None);

@@ -58,7 +58,7 @@ impl TaskView {
                         s.path = Some(rel(&view.read(cx).path));
                     }
                     // Asked for once: the restart opens without it.
-                    TabKind::Diff(_) | TabKind::ServerLog(_) | TabKind::Resources(_) | TabKind::Insights(_) => s.kind = "diff".into(),
+                    TabKind::Diff(_) | TabKind::Versions(_) | TabKind::ServerLog(_) | TabKind::Resources(_) | TabKind::Insights(_) => s.kind = "diff".into(),
                     TabKind::Child(view) => {
                         let row = &view.read(cx).row;
                         s.kind = "child".into();

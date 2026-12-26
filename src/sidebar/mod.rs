@@ -183,6 +183,14 @@ fn branch_follows(title: &str, branch: &str) -> bool {
     !title.is_empty() && branch.starts_with(&title)
 }
 
+/// Whether a task's own conflict with its base goes unsaid, its open request knowing better: the host says the
+/// request merges (`host`, not merely that it has not told), at the commit this copy's upstream is at (`upstream`,
+/// empty where it is not behind it), and nothing here is not pushed. Such a copy conflicts where the request does
+/// not (a merge of the base there, not pulled); anything else the host has not seen, or is of another branch.
+fn own_clash_hidden(host: Option<bool>, host_head: &str, upstream: &str, all_pushed: bool) -> bool {
+    host == Some(false) && !upstream.is_empty() && host_head == upstream && all_pushed
+}
+
 /// A ring of 12 px, filled clockwise from the top by `fill` of a turn in
 /// `color`, on a faint whole ring of `ink`: a share of something, at a
 /// glance.

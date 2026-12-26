@@ -27,6 +27,7 @@ pub struct Postgres {
     connector: Option<MakeTlsConnector>,
     stopper: Arc<Canceller>,
     manual: bool,
+    read_only: bool,
 }
 
 struct Canceller {
@@ -159,7 +160,7 @@ impl Postgres {
         };
         let client = open(&config, &connector).map_err(|e| anyhow!("PostgreSQL: {}", describe(&e)))?;
         let stopper = Arc::new(Canceller { token: std::sync::Mutex::new(client.cancel_token()), connector: connector.clone() });
-        Ok(Postgres { client, config, connector, stopper, manual: false })
+        Ok(Postgres { client, config, connector, stopper, manual: false, read_only: false })
     }
 
     fn batch(&mut self, sql: &str) -> DbResult<()> {
@@ -299,10 +300,7 @@ impl Backend for Postgres {
         *self.stopper.token.lock().unwrap_or_else(|e| e.into_inner()) = client.cancel_token();
         self.client = client;
         self.config = config;
-        if self.manual {
-            self.batch("BEGIN")?;
-        }
-        Ok(())
+        if self.manual { self.batch(self.opening()) } else { Ok(()) }
     }
 
     fn schema(&mut self, database: &str) -> DbResult<Schema> {
@@ -371,6 +369,11 @@ impl Backend for Postgres {
         const REST: &str = "SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid = to_regclass($1)";
         const INDEXES: &str = "SELECT pg_get_indexdef(indexrelid) FROM pg_index WHERE indrelid = to_regclass($1) AND NOT indisprimary";
         let name = table.split('.').map(|part| format!("\"{}\"", part.replace('"', "\"\""))).collect::<Vec<_>>().join(".");
+        const VIEW: &str = "SELECT relkind = 'm', pg_get_viewdef(oid, true) FROM pg_class WHERE oid = to_regclass($1) AND relkind IN ('v', 'm')";
+        if let Some(view) = self.client.query_opt(VIEW, &[&name]).map_err(error)? {
+            let kind = if view.get::<_, bool>(0) { "MATERIALIZED VIEW" } else { "VIEW" };
+            return Ok(format!("CREATE {kind} {name} AS\n{}", view.get::<_, String>(1).trim()));
+        }
         let rows = self.client.query(COLUMNS, &[&name]).map_err(error)?;
         if rows.is_empty() {
             return Err(DbError::Refused(format!("No table {table}")));
@@ -393,21 +396,39 @@ impl Backend for Postgres {
     }
 
     fn set_manual(&mut self, manual: bool) -> DbResult<()> {
-        self.batch(if manual { "BEGIN" } else { "COMMIT" })?;
+        self.batch(if manual { self.opening() } else { "COMMIT" })?;
         self.manual = manual;
         Ok(())
     }
 
     fn commit(&mut self) -> DbResult<()> {
-        self.batch(if self.manual { "COMMIT; BEGIN" } else { "COMMIT" })
+        self.batch("COMMIT")?;
+        if self.manual { self.batch(self.opening()) } else { Ok(()) }
     }
 
     fn rollback(&mut self) -> DbResult<()> {
-        self.batch(if self.manual { "ROLLBACK; BEGIN" } else { "ROLLBACK" })
+        self.batch("ROLLBACK")?;
+        if self.manual { self.batch(self.opening()) } else { Ok(()) }
     }
 
     fn begin(&mut self) -> DbResult<()> {
         self.batch("BEGIN")
+    }
+
+    fn wrote(&mut self) -> Option<bool> {
+        // A transaction is given its number by its first write. Refused where one has failed: not known.
+        let told = self.client.simple_query("SELECT txid_current_if_assigned() IS NOT NULL").ok()?;
+        told.iter().find_map(|m| if let postgres::SimpleQueryMessage::Row(row) = m { Some(row.get(0)? == "t") } else { None })
+    }
+
+    fn set_read_only(&mut self, on: bool) -> DbResult<()> {
+        // Said of each transaction, never of the session: a pooler (PgBouncer) lends the server's session to
+        // others between transactions, and what was set on it would refuse their writes.
+        if self.manual {
+            self.batch("ROLLBACK")?;
+        }
+        self.read_only = on;
+        if self.manual { self.batch(self.opening()) } else { Ok(()) }
     }
 
     fn ping(&mut self) -> bool {
@@ -415,7 +436,19 @@ impl Backend for Postgres {
     }
 
     fn run(&mut self, sql: &str, sink: &mut dyn Sink) -> DbResult<()> {
-        self.run_it(sql, sink).map_err(|e| match e {
+        let alone = self.read_only && !self.manual;
+        if alone {
+            self.batch(self.opening())?;
+        }
+        let mut outcome = self.run_it(sql, sink);
+        if alone {
+            let ended = self.batch(if outcome.is_ok() { "COMMIT" } else { "ROLLBACK" });
+            // A Stop that came late ends the `COMMIT`: nothing was written, and none is to stay open.
+            if ended.is_err() && let Err(e) = self.batch("ROLLBACK") {
+                outcome = outcome.and(Err(e));
+            }
+        }
+        outcome.map_err(|e| match e {
             DbError::RefusedAt(text, chars) => DbError::RefusedAt(text, sql.char_indices().nth(chars).map_or(sql.len(), |(at, _)| at)),
             other => other,
         })
@@ -431,6 +464,10 @@ impl Backend for Postgres {
 }
 
 impl Postgres {
+    fn opening(&self) -> &'static str {
+        if self.read_only { "BEGIN READ ONLY" } else { "BEGIN" }
+    }
+
     fn run_it(&mut self, sql: &str, sink: &mut dyn Sink) -> DbResult<()> {
         if !copies(sql) {
             return self.simple(sql, sink);

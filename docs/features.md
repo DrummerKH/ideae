@@ -751,7 +751,7 @@ all: what is removed stays under `refs/ideae/variants` for two weeks.
   palette; Settings → Keys changes or clears it): one list as you type, a
   few of each kind under its heading, classes first, then files, the other
   declarations (the language servers', or the files' own where they find
-  none) and the commands. Tab narrows it to one kind (Shift+Tab back), and
+  none), the tables of your databases and the commands. Tab narrows it to one kind (Shift+Tab back), and
   to the files' text, looked through only there, each line with its file.
   With no task in view it finds commands; for a project on another machine,
   its files and the commands.
@@ -840,7 +840,8 @@ request sends none and keeps none.
 
 An environment that is production by its name (`prod…`, `live…`) is red over
 the text, is never the one chosen by itself, and a request goes there only
-after production is unlocked, with the same lock as the databases'.
+after production is unlocked for requests: a lock of their own, for as long as
+a database's.
 A server's certificate is checked, except where an environment's
 `"SSLConfiguration": {"verifyHostCertificate": false}` in the private file
 says not to, and for this machine's and a private network's hosts when
@@ -1002,7 +1003,10 @@ itself closes when the next one starts.
 - Safe pull: Pull is marked when what comes would conflict with your work,
   and is then not tried. So is the base branch, as last fetched: when it
   changed the same lines as the task, its Rebase button turns yellow with the
-  files, and the task's row says so (`⚠ conflicts with main`), before a PR would. Where a pull, rebase, pick or revert would conflict,
+  files, and the task's row says so (`⚠ conflicts with main`), before a PR would; so it does when the PR's host
+  says the PR conflicts. Where the host says the PR merges and the copy here is only behind its branch there (a
+  merge of the base there, not pulled; nothing here not pushed or not committed), the host's word stands: the branch
+  is fetched to learn that. Where a pull, rebase, pick or revert would conflict,
   nothing changes and the agent is asked to do it and resolve the conflicts.
 - A task's base branch is the one its request goes into (a fix for
   `production` is compared with `production`, not with `main`), else its
@@ -1013,6 +1017,12 @@ itself closes when the next one starts.
   commit.
 - Branches (a click on the branch name, Ctrl+Shift+\`): open one as a task,
   compare it, delete it here or on the remote, the merged ones all at once.
+- File history (a right click in the editor, on a tab, in Files or Changes): a
+  file's versions in a tab of their own, through its renames, what is not
+  committed first, each with what it changed in that file alone. Show commit
+  opens the whole commit in History; Compare with now, that version against
+  the file as it is. Shift+click takes several versions together, their
+  changes summed up in one diff; Cmd+click (Ctrl+click) compares two.
 - History of any branch, narrowed by words, `@author` and `file:path`, with
   the whole commit message; a commit is cherry-picked, reverted, or made the
   start of a new task.

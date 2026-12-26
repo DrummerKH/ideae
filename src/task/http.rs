@@ -331,12 +331,13 @@ impl FileView {
             return;
         }
         // To production only once it is unlocked, as its databases are.
-        if http.env.as_deref().is_some_and(client::is_production) && !crate::db::guard::is_open() {
+        if http.env.as_deref().is_some_and(client::is_production) && !crate::db::guard::is_open(crate::db::guard::HTTP) {
             let this = cx.weak_entity();
             let then: super::sql_guard::Then = Rc::new(move |window, cx| {
                 let _ = this.update(cx, |file, cx| file.run_requests(all, window, cx));
             });
-            return super::sql_guard::production_gate(then, window, cx);
+            let about = format!("Requests to {}", http.env.as_deref().unwrap_or_default());
+            return super::sql_guard::production_gate(super::sql_guard::Write::about(crate::db::guard::HTTP, about), then, window, cx);
         }
         let editor = self.editor.read(cx);
         let (rope, cursor) = (editor.text().clone(), editor.cursor());

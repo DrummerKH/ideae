@@ -5,6 +5,7 @@ use std::rc::Rc;
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::ButtonVariant;
+use gpui_kit::component::dialog::AlertDialog;
 use gpui_kit::*;
 
 /// Whether the action takes something away for good (deleted, dropped,
@@ -40,6 +41,32 @@ impl Ask {
         self.cancel = Some(text.into());
         self
     }
+
+    fn shown(&self, dialog: AlertDialog) -> AlertDialog {
+        let mut dialog = dialog.confirm().title(self.title.clone()).ok_text(self.ok.clone());
+        if let Some(told) = &self.told {
+            dialog = dialog.description(told.clone());
+        }
+        if let Some(cancel) = &self.cancel {
+            dialog = dialog.cancel_text(cancel.clone());
+        }
+        if self.danger == Danger::GoneForGood {
+            dialog = dialog.ok_variant(ButtonVariant::Danger);
+        }
+        dialog
+    }
+}
+
+/// Asks `ask`; its button runs `then`, whoever asked.
+pub fn ask(window: &mut Window, cx: &mut App, ask: Ask, then: impl Fn(&mut Window, &mut App) + 'static) {
+    let then = Rc::new(then);
+    window.open_alert_dialog(cx, move |dialog, _, _| {
+        let then = then.clone();
+        ask.shown(dialog).on_ok(move |_, window, cx| {
+            then(window, cx);
+            true
+        })
+    });
 }
 
 /// Asks `ask`; its button runs `then` on `owner`, if it is still there.
@@ -58,16 +85,7 @@ pub fn confirm_or<T: 'static>(
 ) {
     let (then, otherwise) = (Rc::new(then), Rc::new(otherwise));
     window.open_alert_dialog(cx, move |dialog, _, _| {
-        let mut dialog = dialog.confirm().title(ask.title.clone()).ok_text(ask.ok.clone());
-        if let Some(told) = &ask.told {
-            dialog = dialog.description(told.clone());
-        }
-        if let Some(cancel) = &ask.cancel {
-            dialog = dialog.cancel_text(cancel.clone());
-        }
-        if ask.danger == Danger::GoneForGood {
-            dialog = dialog.ok_variant(ButtonVariant::Danger);
-        }
+        let dialog = ask.shown(dialog);
         let (owner, then) = (owner.clone(), then.clone());
         let (other, otherwise) = (owner.clone(), otherwise.clone());
         dialog

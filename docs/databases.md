@@ -21,8 +21,11 @@ after `JOIN` offers the whole condition from the foreign keys. A file with a dat
 chosen that has not connected yet reads the schema when you start typing: as kept from
 before, else from the server.
 
-Under the text: **Output** (what ran, how long, what failed), **Schema** (tables
-and columns, their data and definition), **History**, and a tab for each result.
+`Ctrl+B` on a table or a column shows the table in the Database panel, its columns, keys
+and indexes under it; Show table DDL (a right click) has what creates it.
+
+Under the text: **Output** (what ran, how long, what failed), **History**, and a tab for
+each result.
 A pinned result stays when the next statement runs, and the new one opens after it.
 It remembers its connection and database: once the file is on another, it can be
 read, copied and exported as loaded, but nothing of it is run or saved there.
@@ -42,16 +45,19 @@ goes to the system's trash; where there is no trash it stays.
 ## Results
 
 A result holds at most 10,000 rows; the arrows read the next ones, and a sort of a
-result cut at that limit is asked of the server. Filter adds a `WHERE` on the
-server, Search looks through the rows here, Columns puts some away, Row shows one
-row a field a line. Export copies or saves CSV, TSV, JSON, Markdown or `INSERT`s;
-saving a result cut at the limit runs a statement that only reads again and streams
-all of its rows to the file.
+result cut at that limit is asked of the server. **of ?** beside the page counts all the
+rows, when clicked: on a large table that takes the server a while. Filter opens a
+`WHERE` line over the rows (a table's own tab always has it): Enter applies it on the
+server; the rows there and what you typed stay if it refuses, with why. Export copies
+or saves CSV, TSV, JSON, Markdown or `INSERT`s; saving a result cut at the limit runs a
+statement that only reads again and streams all of its rows to the file. The **⋯** menu
+has the rest: a search through the rows here, one row a field a line, a result kept
+when the next statement runs, and which columns show.
 
 A double click shows a value whole, JSON laid out on request. A value can be changed
 where the server says which table and column it reads and that table's primary key
 is in the result: not an expression, a view or a `UNION`. Changes wait, marked, until
-Review shows their `UPDATE`s; Apply keeps all of them or none.
+Save shows their `UPDATE`s, then keeps all of them or none. Escape leaves a cell as it was.
 
 Tx: Manual keeps nothing until Commit. Closing a file asks first when a transaction
 is open or changes wait. A connection that dropped while idle is made again before
@@ -59,26 +65,81 @@ the next statement; with a transaction open, that statement is not sent.
 
 ## Database panel
 
-The Database panel (Alt+5) lists the connections, development ones apart from
-production ones; the production heading says whether they are locked, and a click on
-it locks or unlocks them. One opened lists its databases, a
-database opened its tables and views, each read on opening on a connection of its
-own; tables already read for a file's completions come from there. Refresh reads the
-open ones again. A double click on a connection or a database opens a console, a
-scratch file on it; on a table, one with a `SELECT` of its first 100 rows. Its title
-has New connection and Import from DataGrip.
+The Database panel (Alt+5) lists the connections by name, development ones first,
+production ones under a red heading. One opened lists its databases, those the server
+keeps for itself folded under **System**; a database opened, its tables, views and
+routines; a table opened, its columns, indexes and foreign keys, both ways. Each is read
+on opening, on a connection of its own, and what was already read for a file's
+completions comes from there; Refresh reads the open ones again, and a file that read its
+database again shows here too.
+
+An arrow opens a line, a click selects it, a double click goes into it: a table's rows,
+what a connection or a database holds. With the keyboard, ↑ ↓ go over the lines, → and ←
+open and close, Enter goes in. The mark that comes under the pointer on a connection or a
+database opens a console, a scratch file on it.
+
+The search looks through connections, databases, tables and, from three letters, columns:
+of what is open here, and of every database read before, its connection closed or not.
+Search everywhere (Shift twice) finds the same tables under **Tables**.
+
+A table's rows open in a tab of its own, 500 a page, by its primary
+key: the same table opened again is the same tab, read anew. Its cells change, filter,
+sort and export as any result's do. After a restart the tab waits for **Read rows** and
+connects to nothing by itself. A right click has the rest: a console on a table, its DDL,
+a CSV file into it, and for a connection Edit, Duplicate, Remove and, on production,
+whether it takes changes.
+
+The gear opens Settings, Databases. Import from DataGrip is there, and in the panel while
+it has no connection.
+
+A connection is listed in every project, or, by **Listed in** in its form, in some spaces or
+some projects alone. In the others the panel, the choice of a connection for a file and
+Search everywhere leave it out, under a line at the end: *2 more from other projects* shows
+them. It only sorts the lists: a file that is on such a connection stays on it, and an agent
+may ask for it as for any other. One whose spaces or projects are all gone is listed
+everywhere again.
+
+## Redis keys
+
+Of a Redis connection the panel lists the databases with keys, each with how many; the rest
+are folded under **Empty**. Keys are folded by the colons of their names (`user:` → `1`, `2`),
+a thousand at a time: **More keys** at the end reads on, and a `+` after a folder's number says
+that more may be unread. They are read with `SCAN`, which does not hold the server up.
+
+The search asks the server itself, in every database with keys of the Redis connections that
+are open: `user:*` is a pattern as Redis has them (`*`, `?`, `[ab]`), any other words are found
+anywhere in a name, in either case.
+
+A key opens in a tab of its own, under its name: its type, when it expires, its size, and its
+value. A string is edited in place and saved with **Save** or `Ctrl+S`, and lives as long as it
+did; a field of a hash, an item of a list, a member of a set or a sorted set is changed by a
+double click, added by **+ Add**, removed by its right click, a stream's entries only removed;
+500 are read at a time. A click on when it expires sets that: seconds, `15m`, `2h`, `7d`, or
+nothing for a key that stays. **Delete…** deletes the key. On production each of these asks
+first, with the commands it sends, as a statement does. A change is made only while the server
+still has what the tab shows: if another client was first, the tab says so and nothing is
+written. A name or a value that is no text is shown as `redis-cli` writes it, and a string of
+over 512 KB by its beginning; these, and the types of modules, are changed in a console.
 
 ## Connections
 
-Settings, Databases, or the connection's menu in a file. They are kept in
+Settings, Databases, or the connection's menu in a file. What is changed there is kept at
+once, not at Settings' Save. They are kept in
 `connections.json` next to the app's state, readable by its owner, and never in a
-project. Passwords are in the system's keyring, under `ideae: <connection>`: out of files,
+project. **Duplicate…** (there, in that menu, and by a right click in the Database panel)
+opens the form filled in as another connection, to change only what differs: its
+password is copied too on Save, unless you type another. Passwords are in the system's keyring, under `ideae: <connection>`: out of files,
 backups and git, but any program of your user can ask for them while you are logged
 in. Import from DataGrip brings data sources and their SSH settings, not their
 passwords: DataGrip's own, and those added to a project in any JetBrains IDE (its
 `.idea`), for the projects the IDEs opened lately and ideae's. **Look in a folder…**
 adds the projects in a folder and under it, four levels down and 20,000 folders at
 most, for older ones.
+
+A URL pasted at the top of the form (`postgres://user:password@host:5432/database`,
+`mysql://`, `redis://`, `rediss://`, or a `jdbc:` one) fills the fields under it. What is
+seldom changed (agents, color, encryption) is folded under them. The form does not close
+at a click beside it, and Escape asks before it drops what you changed.
 
 ### Where a password is
 
@@ -122,18 +183,25 @@ reference is read.
 
 ## Production
 
-A connection's profile is **Development** or **Production**. Production is a safety
-catch: nothing runs on such a connection until production is unlocked, which asks
-first. Unlocked, every production connection runs for 10 minutes (5, 10, 15 or 30, in
-Settings, Databases), then they lock again by themselves; the title bar says until
-when, and a click locks at once; time asleep counts. Unlocking takes a click on the
-button, not Enter. Locked, nothing reaches the server but a Rollback: a statement, a
-Commit, saved cells, an export or an import is refused by the session itself, which
-stays connected with its transaction, and asks again; another database chosen is
-taken once unlocked, and the list of databases, a table's definition, the schema and
-the panel read nothing new. A locked production file connects only when something
-runs. A production connection is changed, made a development one, overwritten by an
-import or removed only while unlocked.
+A connection's profile is **Development** or **Production**. On a production connection
+what reads runs at once: Test, the panel, the schema, a table's rows, a `SELECT`, an
+export. Its session is read-only for the server too (`BEGIN READ ONLY` around
+each statement in PostgreSQL, `SET SESSION TRANSACTION READ ONLY` in MySQL and MariaDB), so a function
+that writes from inside a `SELECT` is refused by the server. Redis has no such mode: only
+commands known to read run.
+
+What changes something is asked first, with the statements shown as they will run; so is
+anything not recognised as reading. **Run** takes a click, not Enter, and that connection
+alone then takes changes without asking for 10 minutes (5, 10, 15 or 30, 1 or 2 hours, or
+Manual, in Settings, Databases); the title bar says until when, and a click locks it; with several unlocked, a click lists
+them, to lock one or all;
+time asleep counts. The connection's mark over a file says `read-only` or `writable
+until…`, and a click on it turns it. Locked again, the session refuses a write, saved
+cells, an import and the Commit of a transaction that wrote; a Rollback always runs.
+A function in a `SELECT` may write too: PostgreSQL is asked whether the open transaction
+did, and on MySQL, which does not tell, one with only reads waits for a Commit as well.
+
+Removing a connection asks, and so does making a production one a development one.
 
 It keeps a statement from going to production by mistake, yours or of a file left
 open; an agent cannot unlock it nor answer its question (it can only ask you to run a
@@ -245,8 +313,7 @@ few values (a name, a birth date) stands for. An IBAN keeps its country and chec
 (`LT12-MASKED:…`), a card its first six and last four digits. A token cannot be used in a
 statement: an agent filters and joins by ids. A query waiting for you runs with its
 connection as it is when you press Run (masked if it was when the agent asked; not at all if
-it was made another kind since), and the question shows it so. Changing masking on production, as any change of
-production, asks to unlock first. Masking an answer of 200 rows takes a millisecond; one of
+it was made another kind since), and the question shows it so. Masking an answer of 200 rows takes a millisecond; one of
 200 payloads of 90 KB a fraction of a second, off the window's thread.
 
 A connection is direct, or goes through a **bastion**, set up once and chosen for

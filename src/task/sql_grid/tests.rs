@@ -87,6 +87,7 @@ fn save_runs_deletes_then_updates_then_inserts() {
     rows.toggle_delete(0, "t".into(), vec![("id".into(), "1".into())]);
     rows.stage(1, 1, edit("a", "2", "z"));
     let new = rows.add_row() as u32;
+    assert_eq!(rows.read_len() + 1, rows.len(), "a page tells of what the server has");
     let mut added = edit("a", "", "n");
     added.key.clear();
     rows.stage(new, 1, added);
@@ -103,6 +104,7 @@ fn a_row_added_and_taken_back_or_discarded_leaves_nothing() {
     let mut rows = rows();
     let before = rows.len();
     let new = rows.add_row() as u32;
+    assert_eq!(rows.read_len() + 1, rows.len(), "a page tells of what the server has");
     rows.toggle_delete(new, String::new(), Vec::new());
     assert_eq!(rows.shown_len(), before);
     assert!(rows.save_statements(Driver::MySql).is_empty());

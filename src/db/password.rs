@@ -192,13 +192,13 @@ fn read_keyring(id: &str, name: &str, cx: &App) -> Task<Result<Option<String>>> 
     }
 }
 
-/// Why a password was not read, in words: the lock's and a store's as they are, the keyring's said to be its.
+/// Why a password was not read, in words: a store's as they are, the keyring's said to be its.
 pub fn told(e: &anyhow::Error) -> String {
     let said = e.to_string();
-    if said == super::guard::LOCKED || ["1Password", "KeePass", "Not read"].iter().any(|store| said.starts_with(store)) { said } else { format!("The keyring: {said}") }
+    if ["1Password", "KeePass", "Not read"].iter().any(|store| said.starts_with(store)) { said } else { format!("The keyring: {said}") }
 }
 
-/// A connection's password to connect with: a production one only while unlocked. One in a store of the user's is
+/// A connection's password to connect with. One in a store of the user's is
 /// read by the reference `connection` has, a form's not saved yet too, its store's question asked.
 pub fn read_for(connection: &super::config::Connection, cx: &App) -> Task<Result<Option<String>>> {
     read_asking(connection, Asks::User, cx)
@@ -210,9 +210,6 @@ pub fn read_unasked_for(connection: &super::config::Connection, cx: &App) -> Tas
 }
 
 fn read_asking(connection: &super::config::Connection, asks: Asks, cx: &App) -> Task<Result<Option<String>>> {
-    if let Err(locked) = super::guard::may_run(connection) {
-        return Task::ready(Err(anyhow::anyhow!(locked)));
-    }
     by_reference(connection, asks, cx)
 }
 

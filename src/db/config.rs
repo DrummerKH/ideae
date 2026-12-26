@@ -15,6 +15,8 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
+use super::seen::Seen;
+
 /// Files whose connection is remembered, the latest first.
 const FILES_KEPT: usize = 300;
 
@@ -59,6 +61,15 @@ impl Driver {
             Driver::MySql => 3306,
             Driver::Postgres => 5432,
             Driver::Redis => 6379,
+        }
+    }
+
+    /// A database the server keeps for itself.
+    pub fn is_system(self, database: &str) -> bool {
+        match self {
+            Driver::MySql => ["information_schema", "mysql", "performance_schema", "sys"].contains(&database.to_lowercase().as_str()),
+            Driver::Postgres => ["postgres", "rdsadmin", "cloudsqladmin", "azure_maintenance", "azure_sys"].contains(&database),
+            Driver::Redis => false,
         }
     }
 
@@ -149,7 +160,7 @@ pub struct Connection {
     /// A mark of [`COLORS`], to tell production from the rest at a glance.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<u8>,
-    /// Production: nothing runs on it until unlocked (`guard`).
+    /// Production: only what reads runs on it until unlocked (`guard`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub production: bool,
     /// Agents may ask to run a statement that reads on it, each shown to the user first (`for_agents`).
@@ -169,6 +180,13 @@ pub struct Connection {
     /// reference that is not right loses nothing.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub keyring_left: bool,
+    /// The spaces or projects it is listed in, where not in all.
+    #[serde(default, skip_serializing_if = "is_everywhere")]
+    pub seen: Seen,
+}
+
+fn is_everywhere(seen: &Seen) -> bool {
+    *seen == Seen::Everywhere
 }
 
 impl Connection {
@@ -179,6 +197,14 @@ impl Connection {
 }
 
 /// The marks a connection can have: name and hue.
+impl Connection {
+    /// Straight to a server of this machine: what goes there crosses no network, encrypted or not.
+    pub fn is_here(&self) -> bool {
+        let host = self.host.trim().trim_start_matches('[').trim_end_matches(']');
+        self.bastion.is_none() && self.ssh.is_none() && (host.eq_ignore_ascii_case("localhost") || host.starts_with('/') || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback()))
+    }
+}
+
 pub const COLORS: [(&str, f32); 5] = [("Red", 0.0), ("Orange", 0.08), ("Green", 0.38), ("Blue", 0.6), ("Purple", 0.77)];
 
 /// What a `.sql` file runs against.
@@ -303,12 +329,30 @@ pub fn flush() {
     }
 }
 
+/// The color a connection is marked with.
+pub fn hue(color: Option<u8>) -> Option<gpui_kit::Hsla> {
+    color.and_then(|c| COLORS.get(usize::from(c))).map(|(_, h)| gpui_kit::hsla(*h, 0.7, 0.5, 1.))
+}
+
+/// By name, development ones first: the order of every list of them.
 pub fn list() -> Vec<Connection> {
-    with(|s| s.connections.iter().map(|c| s.resolved(c)).collect())
+    let mut list: Vec<Connection> = with(|s| s.connections.iter().map(|c| s.resolved(c)).collect());
+    list.sort_by_cached_key(|c| (c.production, c.name.to_lowercase()));
+    list
 }
 
 pub fn find(id: &str) -> Option<Connection> {
     with(|s| s.connections.iter().find(|c| c.id == id).map(|c| s.resolved(c)))
+}
+
+/// What a copy of `name` is called: a name no other connection has.
+pub fn copy_name(name: &str) -> String {
+    with(|s| free_copy_name(name, &s.connections))
+}
+
+fn free_copy_name(name: &str, connections: &[Connection]) -> String {
+    let first = format!("{name} copy");
+    std::iter::once(first.clone()).chain((2..).map(|n| format!("{first} {n}"))).find(|name| connections.iter().all(|c| c.name != *name)).unwrap_or(first)
 }
 
 /// Adds it, or replaces the one with its id. One that comes with SSH
@@ -484,6 +528,7 @@ mod tests {
                 masked_columns: None,
                 password_ref: None,
                 keyring_left: false,
+                seen: Default::default(),
             }],
             bastions: vec![Bastion { id: "b1".into(), name: "Main".into(), hop: SshHop { host: "bastion.example".into(), port: 22, user: "me".into(), key: Some("/keys/id".into()) } }],
             files: vec![FileChoice { path: "/work/a.sql".into(), connection: "a1".into(), database: Some("app".into()) }],
@@ -504,6 +549,15 @@ mod tests {
             assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
         }
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_copy_has_a_name_of_its_own() {
+        let mut connections = sample().connections;
+        assert_eq!(free_copy_name("Stage", &connections), "Stage copy");
+        connections.push(Connection { name: "Stage copy".into(), ..connections[0].clone() });
+        assert_eq!(free_copy_name("Stage", &connections), "Stage copy 2");
+        assert_eq!(free_copy_name("Stage copy", &connections), "Stage copy copy");
     }
 
     #[test]
@@ -532,5 +586,17 @@ mod tests {
         assert_eq!(load_from(&path), Store::default());
         assert!(path.with_extension("json.bad").exists());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn only_a_server_of_this_machine_is_here() {
+        let at = |host: &str| Connection { host: host.into(), bastion: None, ssh: None, ..sample().connections[0].clone() };
+        for host in ["localhost", "127.0.0.1", "127.0.1.1", "::1", "[::1]", "/var/run/postgresql"] {
+            assert!(at(host).is_here(), "{host}");
+        }
+        for host in ["10.0.0.5", "db.localhost.example", "192.168.1.2", "localhost.example"] {
+            assert!(!at(host).is_here(), "{host}");
+        }
+        assert!(!Connection { bastion: Some("b".into()), ..at("localhost") }.is_here(), "the bastion's own localhost");
     }
 }

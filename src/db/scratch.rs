@@ -113,6 +113,7 @@ pub fn start() {
         refresh();
         std::thread::sleep(SWEEP_AFTER);
         sweep();
+        super::table_tab::sweep();
     });
 }
 

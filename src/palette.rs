@@ -304,7 +304,7 @@ impl Workspace {
                 .detail(crate::commands::git_hint(what))
             };
             use T::*;
-            of_task.extend([NewTerminal, NewBrowserTab, NewUserBrowserTab, ForgetUserBrowser, RestartAgent, CompareThisFile, ServerLog, RestartServer, Star, Review, CopyTitle, CopyBranchName, Rename, Note, AnotherVariant, KeepVariant, StartServices, StopServices, Pause, Archive, Defer, RemoveSide].into_iter().filter(|what| hand.is_some_and(|t| t.allows(*what))).map(task));
+            of_task.extend([NewTerminal, NewBrowserTab, NewUserBrowserTab, ForgetUserBrowser, RestartAgent, FileHistory, CompareThisFile, ServerLog, RestartServer, Star, Review, CopyTitle, CopyBranchName, Rename, Note, AnotherVariant, KeepVariant, StartServices, StopServices, Pause, Archive, Defer, RemoveSide].into_iter().filter(|what| hand.is_some_and(|t| t.allows(*what))).map(task));
             let compare = hand.is_some_and(|t| t.allows(CompareWithBranch)).then(|| {
                 Entry::new(crate::commands::sentence(CompareWithBranch.name(false)), with_task(|t, window, cx| t.compare_with_dialog(None, window, cx))).detail("git: the working tree")
             });
@@ -412,6 +412,7 @@ impl Workspace {
             keyed("Settings…", "settings", "app"),
             own("Keyboard shortcuts…", "app", |w, window, cx| w.open_settings_at(crate::settings_ui::KEYS_PAGE, window, cx)),
             own("Integrations…", "app: trackers and code hosts", |w, window, cx| w.open_settings_at(crate::settings_ui::INTEGRATIONS_PAGE, window, cx)),
+            own("Databases…", "app: connections, bastions, production", |w, window, cx| w.open_settings_at(crate::settings_ui::DATABASES_PAGE, window, cx)),
             own("Browser settings…", "app: where links open, motion in Web tabs", |w, window, cx| w.open_settings_at(crate::settings_ui::BROWSER_PAGE, window, cx)),
             own("Copy a ticket's branch name…", "task: the branch its task would have, no task made", |w, window, cx| w.copy_branch_for_ticket_dialog(window, cx)),
             own("Copy today's tasks", "task: for a stand-up, as Markdown, by ticket", |w, window, cx| w.copy_todays_tasks(window, cx)),

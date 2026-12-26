@@ -978,6 +978,7 @@ fn menus(shown: Shown) -> Vec<Menu> {
             git(GitCommand::PullRequest),
             sep(),
             checked(front == Some(FrontTab::History), in_task("History", "history")),
+            task(TaskCommand::FileHistory),
             in_task("Branches…", "branches"),
             task(TaskCommand::CompareWithBranch),
         ]),

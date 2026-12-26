@@ -101,10 +101,21 @@ pub trait Backend: Send {
     fn rollback(&mut self) -> DbResult<()>;
     /// Opens a transaction for what must be kept whole or not at all.
     fn begin(&mut self) -> DbResult<()>;
+    /// Whether the open transaction has changed anything, as the server knows it. None where it does not tell.
+    fn wrote(&mut self) -> Option<bool> {
+        None
+    }
+    /// The server refuses this session what writes, or no longer does. An open transaction is rolled back, and one
+    /// begun again in manual mode: not asked with changes waiting in it.
+    fn set_read_only(&mut self, on: bool) -> DbResult<()>;
     /// Whether the connection still answers. Asked before a statement is
     /// sent, so that one is never lost to a connection that died idle.
     fn ping(&mut self) -> bool;
     fn run(&mut self, sql: &str, sink: &mut dyn Sink) -> DbResult<()>;
+    /// Redis's own connection, for what is asked of its keys (`redis_keys`).
+    fn redis(&mut self) -> Option<&mut redis::Connection> {
+        None
+    }
     fn stopper(&self) -> Arc<dyn Stop>;
     /// Whether what goes to the server is encrypted, as this connection turned out.
     fn encrypted(&self) -> bool;
@@ -131,6 +142,13 @@ pub fn connect(connection: &Connection, tunnel: Option<&Tunnel>, password: Optio
         return connect_as(connection, tunnel, password, database);
     }
     let mut strict = connection.clone();
+    if connection.driver == super::config::Driver::Redis {
+        let (host, port) = address(connection, tunnel);
+        if super::redis_backend::speaks_plain(&host, port) {
+            strict.tls.mode = TlsMode::Off;
+            return connect_as(&strict, tunnel, password, database);
+        }
+    }
     strict.tls.mode = TlsMode::Require;
     match connect_as(&strict, tunnel, password.clone(), database.clone()) {
         Ok(db) => Ok(db),
