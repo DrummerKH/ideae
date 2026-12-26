@@ -288,6 +288,20 @@ fn agents_start_subagents(cx: &mut gpui_kit::TestAppContext) {
     let mut f = std::fs::OpenOptions::new().append(true).open(session.join("subagents/agent-c7.jsonl")).unwrap();
     std::io::Write::write_all(&mut f, format!("{}\n", serde_json::json!({"type":"assistant","message":{"stop_reason":"end_turn","content":[{"type":"text","text":"Built."}]}})).as_bytes()).unwrap();
     wait(cx, "its turn over, as its transcript says", &mut |cx| c7(cx) == Some(ChildState::Done));
+    // Its agent's turn ends and lists it: told of, at work after all, whatever its transcript's turn says.
+    let lists = HookEvent { sub: Sub { waiting: vec![Waiting { id: "c7".into(), kind: None, about: None }], ..Default::default() }, ..hook("Stop") };
+    step(cx, &mut |w, window, cx| w.on_hook(lists.clone(), window, cx));
+    assert_eq!(c7(cx), Some(ChildState::Running));
+    std::io::Write::write_all(&mut f, format!("{}\n", serde_json::json!({"type":"assistant","message":{"stop_reason":"end_turn","content":[{"type":"text","text":"Built twice."}]}})).as_bytes()).unwrap();
+    let read = |cx: &mut gpui_kit::TestAppContext| {
+        let len = std::fs::metadata(session.join("subagents/agent-c7.jsonl")).unwrap().len();
+        workspace.update(cx, |w, _| w.projects[0].tasks[0].live.child_readers.get("c7").is_some_and(|r| r.offset == len && r.turn_ended))
+    };
+    wait(cx, "its answer read again", &mut |cx| read(cx));
+    assert_eq!(c7(cx), Some(ChildState::Running), "waited for till its hooks say");
+    step(cx, &mut |w, window, cx| w.on_hook(of("SubagentStop", "c7"), window, cx));
+    assert_eq!(c7(cx), Some(ChildState::Done));
+    step(cx, &mut |w, window, cx| w.on_hook(HookEvent { message: Some("Editing form.rs".into()), ..hook("PreToolUse") }, window, cx));
 
     // Codex tells nothing of its subagents till their turn ends: while its agent works, their rollouts are read.
     let now = state::now();

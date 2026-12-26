@@ -313,8 +313,10 @@ impl Workspace {
                             entry.live.children.last_mut().expect("pushed")
                         }
                     };
+                    // Told of now: over as its hooks say. One over by its transcript's turn alone is at work after all.
+                    let by_turn = !std::mem::replace(&mut row.heard, true) && row.state == ChildState::Done && !row.child.finished;
                     // Its stop may have come first (each hook is a process of its own): not at work again.
-                    if row.state != ChildState::Done && row.state != ChildState::Interrupted {
+                    if by_turn || (row.state != ChildState::Done && row.state != ChildState::Interrupted) {
                         row.state = ChildState::Running;
                     }
                     row.child.background = true;
