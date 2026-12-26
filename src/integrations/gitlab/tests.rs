@@ -54,7 +54,10 @@ fn merge_requests_of_branches() {
     assert_eq!(review(r#","approved":true,"approvedBy":{"nodes":[]}"#).review, crate::pr::Review::Waiting, "no rule, and nobody approved");
     assert_eq!(review(r#","approvedBy":{"nodes":[{"username":"a"}]}"#).review, crate::pr::Review::Waiting, "not told whether its rules are met");
     assert_eq!(review(r#","approved":true,"approvedBy":{"nodes":[{"username":"a"}]},"detailedMergeStatus":"REQUESTED_CHANGES""#).review, crate::pr::Review::ChangesRequested);
-    assert!(review(r#","conflicts":true"#).conflicts && !review(r#","conflicts":false"#).conflicts);
+    assert_eq!((review(r#","conflicts":true"#).conflicts, review(r#","conflicts":false"#).conflicts), (Some(true), Some(false)));
+    assert_eq!(review(r#","conflicts":false,"detailedMergeStatus":"CHECKING""#).conflicts, None, "checked again: not known till then");
+    assert_eq!(review("").conflicts, None, "not told");
+    assert_eq!(review(r#","diffHeadSha":"c0ffee""#).head, "c0ffee", "the commit its branch is at there");
     // The branch it goes into.
     assert_eq!(review(r#","targetBranch":"production""#).target, "production");
 }
@@ -180,8 +183,9 @@ esac
         open_threads: 0,
         review: crate::pr::Review::Waiting,
         asks: Vec::new(),
-        conflicts: false,
+        conflicts: None,
         target: "main".into(),
+        head: String::new(),
         failed: Vec::new(),
     });
     let refs = gl.review_refs(root, &pr).unwrap();
@@ -229,7 +233,7 @@ echo '{{}}'
         ),
     );
     let gl = GitLab { program: script.display().to_string(), host: "gitlab.example.com".into(), path: "g/a".into() };
-    let pr = Pr { number: 9, url: "https://gitlab.example.com/g/a/-/merge_requests/9".into(), state: crate::pr::PrState::Open, failed: Default::default(), checks: Checks::None, open_feedback: 0, open_threads: 0, review: crate::pr::Review::Waiting, asks: Vec::new(), conflicts: false, target: "main".into() };
+    let pr = Pr { number: 9, url: "https://gitlab.example.com/g/a/-/merge_requests/9".into(), state: crate::pr::PrState::Open, failed: Default::default(), checks: Checks::None, open_feedback: 0, open_threads: 0, review: crate::pr::Review::Waiting, asks: Vec::new(), conflicts: None, target: "main".into(), head: String::new() };
     let refs = super::super::ReviewRefs { base: "b".into(), start: "s".into(), head: "h".into() };
     let comment = |line: usize, body: &str| super::super::ReviewComment { path: "a.rs".into(), line, body: body.into(), note: line, ..Default::default() };
     let comments = [comment(1, "first"), comment(2, "refused here"), comment(3, "third")];
@@ -278,7 +282,7 @@ esac
     for _ in 0..2 {
         let prs = old.prs_for_branches(Path::new("/nowhere"), &["fix".into()]).unwrap();
         let pr = prs[0].as_ref().expect("its request");
-        assert_eq!((pr.checks, pr.open_feedback, pr.review, pr.conflicts), (Checks::Failed, 1, crate::pr::Review::Waiting, false));
+        assert_eq!((pr.checks, pr.open_feedback, pr.review, pr.conflicts), (Checks::Failed, 1, crate::pr::Review::Waiting, None));
     }
     let down = gitlab("down.gitlab.example.com");
     for _ in 0..2 {

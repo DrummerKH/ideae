@@ -71,6 +71,29 @@ fn the_main_checkout_off_its_default_branch() {
     let _ = std::fs::remove_dir_all(dir.parent().unwrap());
 }
 
+/// Behind its upstream, the commit that one is at, as a request on the host names it; told again once a fetch moves it.
+#[test]
+fn a_copy_behind_its_upstream_knows_its_commit() {
+    let base = std::env::temp_dir().join(format!("ideae-upstream-oid-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    sh(&base, "git init -q --bare -b main remote.git; git clone -q remote.git a 2>/dev/null; cd a
+            git config user.email t@t; git config user.name t; echo a > f.txt; git add .; git commit -qm base
+            git push -q origin main; git checkout -qb fix; echo b > g.txt; git add .; git commit -qm fix; git push -qu origin fix
+            cd ..; git clone -q -b fix remote.git b 2>/dev/null; cd b; git config user.email t@t; git config user.name t");
+    let (a, b) = (base.join("a").canonicalize().unwrap(), base.join("b"));
+    let mut known = Known::default();
+    assert_eq!(refresh(&a, None, false, &mut known).info.upstream_oid, "", "not behind: none told");
+    let tip = |dir: &Path| git(dir, &["rev-parse", "HEAD"]).unwrap().trim().to_string();
+    for n in 1..=2 {
+        sh(&b, &format!("echo {n} > h.txt; git add .; git commit -qm 'theirs {n}'; git push -q"));
+        sh(&a, "git fetch -q");
+        let read = refresh(&a, None, false, &mut known);
+        assert_eq!((read.info.behind, read.info.upstream_oid), (n, tip(&b)), "behind by {n}");
+    }
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// A refresh of a real worktree: what it reads, and its patch of new
 /// files against the one git makes itself.
 #[test]
